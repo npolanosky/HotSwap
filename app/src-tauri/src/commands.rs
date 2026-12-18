@@ -787,7 +787,7 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
             let agent = if req.route.is_some() { req.agent } else if s.agent == "codex" { start::Agent::Codex } else { start::Agent::Claude };
             let (sid, text, ag, root2) = (s.session_id.clone(), prompt.clone(), s.agent, app.root.clone());
             tauri::async_runtime::spawn_blocking(move || deliver(&root2, &data, &sid, ag, &text)).await.map_err(err)??;
-            let run = start::Run { agent, model: if req.route.is_some() { model.clone() } else { None }, mode: req.mode, target: pane.target.clone(), pane: Some(pane.id), started_at: now_utc(), base: hotswap_core::check::head(&app.root.join(&name)), sent_back_at: None, dirty_at_start: hotswap_core::check::uncommitted_paths(&app.root.join(&name)) };
+            let run = start::Run { scheduled: false, agent, model: if req.route.is_some() { model.clone() } else { None }, mode: req.mode, target: pane.target.clone(), pane: Some(pane.id), started_at: now_utc(), base: hotswap_core::check::head(&app.root.join(&name)), sent_back_at: None, dirty_at_start: hotswap_core::check::uncommitted_paths(&app.root.join(&name)) };
             (run, "Gave the task to the running")
         }
         (Some(s), _) => {
@@ -824,7 +824,8 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     finish_start(&mut store, active, run, how, req.route.is_some(), model.as_deref())
 }
 
-fn finish_start(store: &mut Store, active: QueueRef, run: hotswap_core::start::Run, how: &str, queued: bool, model: Option<&str>) -> Res<Started> {
+fn finish_start(store: &mut Store, active: QueueRef, mut run: hotswap_core::start::Run, how: &str, queued: bool, model: Option<&str>) -> Res<Started> {
+    run.scheduled |= queued;
     record_start(store, &active, &run, queued);
     store.save().map_err(err)?;
     let agent = run.agent.key();
@@ -853,6 +854,9 @@ struct SideRun {
     agent: hotswap_core::start::Agent,
     mode: hotswap_core::start::Mode,
     objective: String,
+    /// D85: the model the scheduler hierarchy picked; None = the agent's default in Settings.
+    #[serde(default)]
+    model: Option<String>,
 }
 
 /// Start an agent on a task outside the active slot (D31: setting up a plan): it runs in the
@@ -865,7 +869,8 @@ async fn start_side(app: State<'_, App>, req: SideRun) -> Res<String> {
         let store = app.store.lock().map_err(err)?;
         let (name, meta) = store.by_id(&req.project_id).ok_or("unknown project")?;
         let agent = req.agent.key();
-        (name.clone(), meta.external, store.state.settings.agent_models.get(agent).cloned())
+        let model = req.model.clone().filter(|m| !m.is_empty());
+        (name.clone(), meta.external, model.or_else(|| store.state.settings.agent_models.get(agent).cloned()))
     };
     let dir = app.root.join(&name);
     let cli = cli_path();

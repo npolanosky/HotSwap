@@ -1,0 +1,56 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { levels, fromGrid, adminPick, localModel, describe, DEFAULTS } from '../src/hierarchy.js';
+import { route, preview } from '../src/router.js';
+
+const list = (...ids) => ids.map(id => ({ id }));
+
+test('saved rows are cleaned up; empty or missing rows use the default', () => {
+  assert.deepEqual(levels({}, 'admin'), DEFAULTS.admin);
+  assert.deepEqual(levels({ admin: [[], ['bogus']] }, 'admin'), DEFAULTS.admin);
+  assert.deepEqual(levels({ medium: [['codex', 'codex'], ['claude', 'codex']] }, 'medium'), [['codex'], ['claude']]);
+  assert.deepEqual(fromGrid({ ollama: 2, claude: 0, codex: 2 }), [['ollama', 'codex']]);
+  assert.deepEqual(fromGrid({ ollama: 1, claude: 3, codex: 0 }), [['ollama'], ['claude']]);
+  assert.equal(describe(DEFAULTS.admin), 'Ollama → Claude + Codex');
+});
+
+test('admin work prefers local Ollama and falls back to the cloud when it has no model', () => {
+  const available = new Set(['claude', 'codex', 'ollama']);
+  const models = { ollama: list('nomic-embed:1b', 'llama:8b', 'qwen3:8b') };
+  assert.deepEqual(adminPick({}, { available, models }, 'codex'), { agent: 'ollama', model: 'qwen3:8b', local: true });
+  assert.equal(adminPick({}, { available, models, ollamaModel: 'llama:8b' }).model, 'llama:8b');
+  // Server down: no models listed.
+  assert.deepEqual(adminPick({}, { available, models: { ollama: [] } }, 'codex'), { agent: 'codex', model: '' });
+  assert.equal(adminPick({}, { available, models: {} }).agent, 'claude');
+  assert.equal(adminPick({ admin: [['codex']] }, { available, models }).agent, 'codex');
+  assert.equal(adminPick({ admin: [['codex']] }, { available: new Set(['claude']), models }), null);
+  assert.equal(localModel(list('gpt-oss:120b-cloud', 'gemma:4b', 'llama:12b')), 'llama:12b');
+});
+
+function context(hierarchy) {
+  return {
+    now: 1000, busy: new Set(), failed: new Set(), available: new Set(['claude', 'codex', 'ollama']), hierarchy,
+    limits: { holds: [], paused: [], guard: { enabled: true, threshold: 97 } },
+    models: { claude: list('opus', 'haiku', 'sonnet'), codex: list('gpt-5', 'gpt-mini'), ollama: list('qwen4:32b') },
+    usage: {},
+  };
+}
+
+test('the router takes the first level that can start and balances within it', () => {
+  // Default: light work local; held or busy Ollama falls through to a cloud level.
+  assert.equal(route({ label: 'fix typo' }, null, null, context()).agent, 'ollama');
+  const busy = context();
+  busy.busy.add('ollama');
+  assert.notEqual(route({ label: 'fix typo' }, null, null, busy).agent, 'ollama');
+  // The owner puts Codex alone on top for medium work, Ollama as a last resort.
+  const h = { medium: [['codex'], ['ollama']] };
+  assert.equal(route({ label: 'implement search' }, null, null, context(h)).agent, 'codex');
+  const out = context(h);
+  out.available.delete('codex');
+  assert.deepEqual([route({ label: 'implement search' }, null, null, out).agent, route({ label: 'implement search' }, null, null, out).model], ['ollama', 'qwen4:32b']);
+  // Left out of every level: never routed, except when pinned.
+  const off = context({ tiny: [['claude']] });
+  assert.equal(route({ label: 'fix typo' }, null, null, off).agent, 'claude');
+  assert.equal(route({ label: 'fix typo' }, { agent: 'codex' }, null, off).agent, 'codex');
+  assert.equal(preview({ label: 'fix typo' }, null, null, off.models, off.hierarchy), 'tiny · haiku');
+});

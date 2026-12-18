@@ -78,6 +78,62 @@ pub struct Session {
     pub feed: Vec<FeedLine>,
     /// Messages sent from Hot Swap: waiting and recently delivered (filled in by the app).
     pub messages: Vec<crate::inbox::MessageStatus>,
+    /// Subagents this session spawned (D103). Claude's own `idle` can mean "waiting on subagents".
+    pub subagents: Subagents,
+}
+
+/// A subagent that wrote nothing for this long isn't running, though it never finished.
+const SUBAGENT_QUIET: u64 = 90;
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct Subagents {
+    /// Not finished and wrote to its transcript recently.
+    pub running: usize,
+    /// Not finished but quiet: stalled, or waiting on something.
+    pub idle: usize,
+    pub finished: usize,
+}
+
+impl Subagents {
+    pub fn is_running(&self) -> bool {
+        self.running > 0
+    }
+}
+
+/// Tally subagents from (finished, seconds since their transcript last changed).
+pub fn tally_subagents(entries: &[(bool, u64)]) -> Subagents {
+    let mut s = Subagents::default();
+    for &(done, age) in entries {
+        if done {
+            s.finished += 1;
+        } else if age <= SUBAGENT_QUIET {
+            s.running += 1;
+        } else {
+            s.idle += 1;
+        }
+    }
+    s
+}
+
+/// `<transcript dir>/<session id>/subagents/agent-*.{jsonl,meta.json}`; `finished` is in the meta.
+fn read_subagents(transcript: &Path) -> Subagents {
+    let Some(dir) = transcript.with_extension("").join("subagents").read_dir().ok() else { return Subagents::default() };
+    let now = SystemTime::now();
+    let entries: Vec<(bool, u64)> = dir
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|x| x == "jsonl"))
+        .map(|e| {
+            let p = e.path();
+            let done = fs::read_to_string(p.with_extension("meta.json"))
+                .ok()
+                .and_then(|m| serde_json::from_str::<Value>(&m).ok())
+                .and_then(|v| v.get("finished").and_then(Value::as_bool))
+                .unwrap_or(false);
+            let age = e.metadata().ok().and_then(|m| m.modified().ok()).and_then(|m| now.duration_since(m).ok()).map_or(u64::MAX, |d| d.as_secs());
+            (done, age)
+        })
+        .collect();
+    tally_subagents(&entries)
 }
 
 /// A conversation message for the thread: whole (line breaks kept), up to `MAX_MESSAGE` chars.
@@ -378,6 +434,7 @@ pub fn parse_agents(json: &str, root: &Path) -> Vec<Session> {
                 pane: None,
                 updated: None,
                 messages: Vec::new(),
+                subagents: Subagents::default(),
                 needs: None,
                 suggested_reply: None,
                 feed: Vec::new(),
@@ -453,6 +510,9 @@ fn claude_list(root: &Path, feed_lines: usize) -> Vec<Session> {
     }
     let mut sessions = parse_agents(&String::from_utf8_lossy(&out.stdout), root);
     for s in &mut sessions {
+        if let Some(p) = transcript_path(&s.session_id) {
+            s.subagents = read_subagents(&p);
+        }
         if let Some(t) = transcript_path(&s.session_id).and_then(|p| tail_cached(&p, feed_lines, root, parse_feed)) {
             s.feed = t.feed;
             s.updated = t.updated;
@@ -620,6 +680,13 @@ mod tests {
         .join("\n");
         let t = parse_feed(&text, 10, Some(Path::new("/p")));
         assert_eq!(t.touched, vec![("HotSwap".to_string(), 3), ("Delta-2".to_string(), 1), ("homeAssistant".to_string(), 1)]);
+    }
+
+    #[test]
+    fn subagents_split_running_idle_finished() {
+        let s = tally_subagents(&[(true, 5), (false, 10), (false, 600), (false, u64::MAX)]);
+        assert_eq!((s.running, s.idle, s.finished), (1, 2, 1));
+        assert!(s.is_running() && !Subagents::default().is_running());
     }
 
     #[test]

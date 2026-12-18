@@ -71,6 +71,9 @@ pub enum Mode {
 /// What Start did, kept with the active item.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Run {
+    /// Started by the queue scheduler. Old and manually started runs default to false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scheduled: bool,
     /// Model passed at launch. Unknown for old runs and handoffs to an existing session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -189,6 +192,7 @@ pub fn command(agent: Agent, mode: Mode, name: &str, prompt: &str, model: Option
 /// `harness`: "claude" or "codex", the program that runs it (only differs from the agent for Ollama).
 /// `ollama`: the Ollama server's host as typed in Settings (None = this machine's).
 pub fn command_with(agent: Agent, harness: &str, mode: Mode, name: &str, prompt: &str, model: Option<&str>, ollama: Option<&str>) -> Vec<String> {
+    let prompt = if agent == Agent::Ollama { crate::ollama_prompt::optimize(prompt) } else { prompt.to_string() };
     let codex = harness == "codex";
     let url = crate::models::ollama_url(ollama);
     let custom = ollama.is_some_and(|h| !h.trim().is_empty());
@@ -221,7 +225,7 @@ pub fn command_with(agent: Agent, harness: &str, mode: Mode, name: &str, prompt:
     if let Some(model) = model.filter(|m| !m.is_empty()) {
         c.extend(["--model".into(), model.into()]);
     }
-    c.push(prompt.into());
+    c.push(prompt);
     c
 }
 
@@ -507,7 +511,7 @@ pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: 
         if !out.status.success() {
             return Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string()));
         }
-        return Ok(Run { agent, model: model.map(str::to_owned), mode, target: "background".into(), pane: None, started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() });
+        return Ok(Run { scheduled: false, agent, model: model.map(str::to_owned), mode, target: "background".into(), pane: None, started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() });
     }
     let fail = |out: std::process::Output| io::Error::other(format!("tmux: {}", String::from_utf8_lossy(&out.stderr).trim()));
     let printed = "#{session_name}:#{window_index} #{pane_id}";
@@ -523,7 +527,7 @@ pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: 
                 return Err(fail(out));
             }
             name_window(&panes, &pane, project, item, label);
-            return Ok(Run { agent, model: model.map(str::to_owned), mode, target, pane: Some(pane), started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() });
+            return Ok(Run { scheduled: false, agent, model: model.map(str::to_owned), mode, target, pane: Some(pane), started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() });
         }
         Place::Split { window: w } => {
             // More than one argument after the options: tmux runs it directly, no shell quoting.
@@ -571,7 +575,7 @@ pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: 
     if let Some(p) = pane.as_deref() {
         name_window(&panes, p, project, item, label);
     }
-    Ok(Run { agent, model: model.map(str::to_owned), mode, target, pane, started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() })
+    Ok(Run { scheduled: false, agent, model: model.map(str::to_owned), mode, target, pane, started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() })
 }
 
 #[cfg(test)]
@@ -602,15 +606,14 @@ mod tests {
         assert!(command(Agent::Codex, Mode::Full, "n", "p", None).contains(&"--dangerously-bypass-approvals-and-sandbox".to_string()));
         assert!(command(Agent::Claude, Mode::Full, "n", "p", None).contains(&"--dangerously-skip-permissions".to_string()));
         assert_eq!(command(Agent::Claude, Mode::Default, "n", "p", Some("sonnet")), ["claude", "-n", "n", "--model", "sonnet", "p"]);
-        assert_eq!(
-            command_with(Agent::Ollama, "codex", Mode::Auto, "n", "p", Some("qwen3:8b"), None),
-            ["codex", "--add-dir", data.as_str(), "--oss", "--local-provider", "ollama", "--approve-for-me", "--model", "qwen3:8b", "p"]
-        );
+        let ollama_codex = command_with(Agent::Ollama, "codex", Mode::Auto, "n", "p", Some("qwen3:8b"), None);
+        assert_eq!(&ollama_codex[..9], ["codex", "--add-dir", data.as_str(), "--oss", "--local-provider", "ollama", "--approve-for-me", "--model", "qwen3:8b"]);
+        assert!(ollama_codex.last().unwrap().starts_with("p\n\nFor this local-model run"));
+        assert_eq!(command(Agent::Codex, Mode::Auto, "n", "p", None).last().unwrap(), "p");
         assert_eq!((Agent::Ollama.key(), Agent::Ollama.harness_with(true), Agent::Ollama.harness_with(false), Agent::Claude.harness_with(true)), ("ollama", "codex", "claude", "claude"));
-        assert_eq!(
-            command_with(Agent::Ollama, "claude", Mode::Full, "n", "p", Some("qwen3:8b"), None),
-            ["env", "ANTHROPIC_BASE_URL=http://localhost:11434", "ANTHROPIC_AUTH_TOKEN=ollama", "ANTHROPIC_API_KEY=", "claude", "-n", "n", "--dangerously-skip-permissions", "--model", "qwen3:8b", "p"]
-        );
+        let ollama_claude = command_with(Agent::Ollama, "claude", Mode::Full, "n", "p", Some("qwen3:8b"), None);
+        assert!(ollama_claude.last().unwrap().starts_with("p\n\nFor this local-model run"));
+        assert_eq!(&ollama_claude[..10], ["env", "ANTHROPIC_BASE_URL=http://localhost:11434", "ANTHROPIC_AUTH_TOKEN=ollama", "ANTHROPIC_API_KEY=", "claude", "-n", "n", "--dangerously-skip-permissions", "--model", "qwen3:8b"]);
         // A server set in Settings reaches both harnesses.
         let c = command_with(Agent::Ollama, "claude", Mode::Default, "n", "p", None, Some("10.0.0.2"));
         assert!(c.contains(&"ANTHROPIC_BASE_URL=http://10.0.0.2:11434".to_string()));

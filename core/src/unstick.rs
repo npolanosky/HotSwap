@@ -58,6 +58,11 @@ pub struct Finding {
     pub plan: Plan,
     /// What was done about it (filled in by `execute`).
     pub done: Option<String>,
+    /// The session's tmux pane and id (D88), so the report can open or close it by hand.
+    #[serde(default)]
+    pub pane: Option<String>,
+    #[serde(default)]
+    pub session_id: Option<String>,
     /// The close is the conservative one (Hot Swap's own finished session): the only kind the
     /// periodic declutter (D68) carries out by itself.
     #[serde(default)]
@@ -90,6 +95,8 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[String], now: i6
         note: note.into(),
         plan,
         done: None,
+        pane: s.pane.as_ref().map(|p| p.id.clone()),
+        session_id: Some(s.session_id.clone()),
         auto: false,
     };
     for s in sessions {
@@ -102,6 +109,12 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[String], now: i6
         } else if matches!(s.status.as_str(), "parked" | "stale") {
             let why = format!("Session {} has no process left ({}). Resume or close it.", name(s), s.status);
             find(s, "orphaned", "no process left", Plan::Owner(why))
+        } else if s.subagents.is_running() && matches!(s.status.as_str(), "idle" | "busy") {
+            // D103: the main agent is quiet because its subagents are working, not because it stopped.
+            find(s, "ok", &format!("waiting on {} running subagent(s)", s.subagents.running), Plan::None)
+        } else if s.status == "idle" && s.subagents.idle > 0 && idle_for.is_some_and(|t| t > IDLE) {
+            let why = format!("Session {} is idle waiting on {} subagent(s) that stopped writing. Look at its pane.", name(s), s.subagents.idle);
+            find(s, "stuck", "waiting on stalled subagents", Plan::Owner(why))
         } else if let (Some(p), true) = (&pane, idle_for.is_some_and(|t| t > EXCESS) && !s.messages.iter().any(|m| m.delivered_at.is_none())
             && (!open_run || s.status != "idle") && matches!(s.status.as_str(), "idle" | "busy" | "blocked") && s.kind == "interactive") {
             let hrs = idle_for.unwrap_or(0) / 3600;
@@ -144,7 +157,7 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[String], now: i6
                 ("running per the card, but no live pane or session".into(), Plan::Owner(why))
             }
         };
-        out.push(Finding { project: Some(r.project.clone()), label: r.label.clone(), state: "orphaned", note, plan, done: None, auto: false });
+        out.push(Finding { project: Some(r.project.clone()), label: r.label.clone(), state: "orphaned", note, plan, done: None, pane: r.pane.clone(), session_id: None, auto: false });
     }
     out
 }
@@ -265,7 +278,7 @@ mod tests {
             status: status.into(), cwd: "/x".into(), project: Some("p".into()), working_in: None, touched: vec![],
             started_at: Some(1_000_000), pid: None,
             pane: pane.map(|i| Pane { id: i.into(), target: "h:1.1".into(), label: "1.1".into() }),
-            updated: Some(updated.into()), needs: None, suggested_reply: None, feed: vec![], messages: vec![],
+            updated: Some(updated.into()), needs: None, suggested_reply: None, feed: vec![], messages: vec![], subagents: Default::default(),
         }
     }
 
@@ -324,5 +337,17 @@ mod tests {
         let mut held = session("s", "idle", Some("%25"), soon);
         held.name = Some("Hot Swap: p".into());
         assert_eq!(assess(&[held], &[run("%25", true)], &[], now)[0].plan, Plan::None);
+    }
+
+    #[test]
+    fn running_subagents_mean_not_idle_and_stalled_ones_are_stuck() {
+        let mut s = session("a", "idle", Some("%1"), "2026-01-01T00:00:00Z");
+        s.subagents.running = 1;
+        let now = secs(&s.updated).unwrap() + 3 * 3600;
+        let f = assess(&[s.clone()], &[], &[], now);
+        assert_eq!(f[0].state, "ok");
+        s.subagents = crate::sessions::Subagents { running: 0, idle: 2, finished: 0 };
+        let f = assess(&[s], &[], &[], now);
+        assert_eq!(f[0].state, "stuck");
     }
 }

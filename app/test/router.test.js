@@ -145,3 +145,50 @@ test('both queue modes can start another model while a pinned model is starting 
   Object.assign(c, capacity(snapshot, [], c.limits, Date.now()));
   assert.equal(assigned({ agent: 'claude', model: 'opus' }, {}, {}, 'codex', c).model, 'opus');
 });
+
+test('D102: a scheduler-wide cap holds every start until an agent finishes', () => {
+  const c = context();
+  c.running = new Map([['%1', 'claude'], ['%2', 'codex'], ['%3', 'ollama'], ['%4', 'codex']]);
+  assert.equal(pick('implement search', c).full, true);
+  assert.equal(pick('implement search', c).agent, undefined);
+  assert.equal(assigned({ agent: 'codex' }, {}, {}, 'codex', c).agent, undefined);
+  c.maxActive = 5;
+  assert.equal(pick('implement search', c).agent, 'claude');
+  c.running.delete('%4');
+  c.maxActive = null;
+  assert.equal(assigned({ agent: 'codex' }, {}, {}, 'codex', c).agent, 'codex');
+});
+
+test('D102: another run on a provider waits if its pace would exhaust the window before reset', () => {
+  const c = context();
+  // 10% used, 4h left, 10%/h with one run: a second run doubles it to 90% by reset, under 97.
+  c.usage.claude = meter(10, 50, 10);
+  c.usage.codex = meter(10, 50, 10);
+  c.running = new Map([['%1', 'claude']]);
+  assert.equal(pick('implement search', c).agent, 'claude');
+  c.usage.claude = meter(10, 60, 12.5);
+  assert.equal(pick('implement search', c).agent, 'codex');
+  // The first run on a provider is never held back by pace alone, and tiny tasks pass.
+  c.running.set('%2', 'codex');
+  c.usage.codex = meter(10, 60, 12.5);
+  assert.equal(pick('implement search', c).agent, undefined);
+  assert.equal(pick('fix typo', c).agent, 'ollama');
+  c.running.clear();
+  assert.equal(pick('implement search', c).agent, 'claude');
+});
+
+test('D102: equal providers keep a project on the one that ran its last task', () => {
+  const c = context();
+  const at = (agent) => { c.affinity = new Map([['p', agent]]); return route({ label: 'implement search', project_id: 'p' }, {}, {}, c).agent; };
+  assert.equal(at('codex'), 'codex');
+  assert.equal(at('claude'), 'claude');
+  c.usage.codex = meter(40);
+  assert.equal(at('codex'), 'claude');
+});
+
+test('D102: capacity counts a run and its own busy session once', () => {
+  const a = { project_id: 'p', run: { agent: 'claude', pane: '%5', started_at: new Date().toISOString() } };
+  const sessions = [{ pane: { id: '%5' }, status: 'busy', agent: 'claude' }, { pane: { id: '%9' }, status: 'busy', agent: 'codex' }];
+  const { running } = capacity({ active: a, also: [], handed_off: [] }, sessions, context().limits, Date.now());
+  assert.deepEqual([...running.values()].sort(), ['claude', 'codex']);
+});

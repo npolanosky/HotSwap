@@ -132,11 +132,16 @@ pub struct Settings {
     pub projects_root: Option<String>,
     /// The Ollama server agents use: `host`, `host:port` or a URL; `None` = this machine's.
     pub ollama_host: Option<String>,
+    /// Agents working at once across all projects before the queue waits (D102); `None` = the front end's default.
+    pub max_active: Option<u32>,
+    /// Scheduler hierarchy (D85): row (a task tier or `admin`) → levels of agents, best first.
+    /// A later level is used only when no agent on an earlier one can start. Empty = defaults.
+    pub hierarchy: BTreeMap<String, Vec<Vec<String>>>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { auto_route: false, theme: "hotswap".into(), sound: true, done_sound: true, camera: None, default_view: None, keys: BTreeMap::new(), agent_modes: BTreeMap::new(), agent_models: BTreeMap::new(), projects_root: None, ollama_host: None }
+        Settings { auto_route: false, theme: "hotswap".into(), sound: true, done_sound: true, camera: None, default_view: None, keys: BTreeMap::new(), agent_modes: BTreeMap::new(), agent_models: BTreeMap::new(), projects_root: None, ollama_host: None, max_active: None, hierarchy: BTreeMap::new() }
     }
 }
 

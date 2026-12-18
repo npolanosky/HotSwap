@@ -93,7 +93,7 @@ function build() {
 
 /** Show the bar while a terminal is on the page; sit above the on-screen keyboard. */
 function sync(current) {
-  const c = mobile() && document.body.classList.contains('mmodal') ? current() : null;
+  const c = mobile() && (document.body.classList.contains('mmodal') || document.body.classList.contains('pterm')) ? current() : null; // pterm: the phone app's Terminal (F1)
   if (c && !bar) build();
   if (!bar) return;
   cur = c;

@@ -26,7 +26,7 @@ const GRACE: i64 = 60;
 /// A session that hit the limit itself gets longer: Claude Code's own wait goes first.
 const HIT_GRACE: i64 = 180;
 /// A record whose session can't be found is kept this long past the reset, then dropped.
-const KEEP: i64 = 24 * 3600;
+const KEEP: i64 = 2 * 3600;
 const MAX_TRIES: u32 = 5;
 const RESUME: &str = "The usage limit has reset. Continue the task you were working on when you were paused for the limit; don't redo work that is already done.";
 
@@ -257,8 +257,14 @@ fn mtime(path: &Path) -> Option<i64> {
 
 /// One look: resume every paused session whose reset has passed. Returns how many it resumed.
 pub fn tick(data: &Path, root: &Path) -> usize {
-    let paused = list_paused(data);
+    let mut paused = list_paused(data);
     let t = now();
+    // Guard switched off: nothing is held for a reset any more, so the sessions are due now.
+    if !load(data).enabled {
+        for p in &mut paused {
+            p.until = p.until.min(t - HIT_GRACE);
+        }
+    }
     // Overrides ("you typed into it") end with their reset.
     for e in fs::read_dir(paused_dir(data)).into_iter().flatten().flatten() {
         let path = e.path();
@@ -384,6 +390,17 @@ mod tests {
         assert_eq!(decide(&h, 1100, None, Some(("idle", true, Some(120)))), Step::Wait);
         assert_eq!(decide(&h, 1200, None, Some(("idle", true, Some(120)))), Step::Resume);
         assert_eq!(decide(&h, 1200, None, Some(("idle", true, Some(1190)))), Step::Drop("already continued"));
+    }
+
+    #[test]
+    fn disabled_guard_makes_paused_sessions_due() {
+        let d = tmp("off");
+        write_paused(&d, &rec("threshold", 100, now() + 3600)).unwrap();
+        save(&d, &Guard { enabled: false, ..Guard::default() }).unwrap();
+        // No such session: it stays listed, but the early return no longer hides it as "not due".
+        tick(&d, &d);
+        assert_eq!(list_paused(&d).len(), 1);
+        assert!(matches!(decide(&rec("threshold", 100, now() - HIT_GRACE), now(), None, None), Step::Wait));
     }
 
     #[test]

@@ -109,12 +109,12 @@ Done when: the open items below are done or consciously dropped.
 - [x] D72 running agents do not always show up in the Running column.
 - [ ] D73 some permissions requests do not show up as waiting/needing attention. Call attention to sessions stuck on permissions with a yellow highlight on the running card for that task, and give it a small periodic bounce for attention
 - [x] D85 Add a scheduler hierarchy viewer/editor in settings. Prefer local ollama/herd for running scheduler and other admin/supervisor flows which are fairly lightweight. This ensures it's always available even if cloud services are at their limit. only fall back to cloud if ollama is unavailable
-- [x] D74 auto-router - respect user manual queue order changes
+- [x] D74 auto-router - respect user manual queue order changes if not already doing so
 - [ ] D75 mcp configuration menu in settings
 - [ ] D76 show agent and model selected by autorouter in the queue
 - [x] D77 Mobile view: cards try to drag (and get stuck) when trying to scroll board columns or slide between rows. Require a press and hold to pick up card and move it. Single press should open the right click context menu. Double tap should edit title. Scrolling should not do anything but scroll.
 - [ ] D79 add a button so that I can review the agent irc chat
-- [ ] D80 if a task fails because a usage limit is hit, but another provider has usage available, automatically switch it over and resume work. Add a note to the prompt that it is working progress from another agent.
+- [ ] (review) D80 if a task fails because a usage limit is hit, but another provider has usage available, automatically switch it over and resume work. Add a note to the prompt that it is working progress from another agent.
 - [ ] D81 Allow installation as a PWA
 - [x] D82 name or rename the terminal sessions to match the item they are working on. Use a short summary and the task number
 - [x] D83 Commit and deploy
@@ -132,6 +132,19 @@ Done when: the open items below are done or consciously dropped.
 - [x] D96 Top status bar "waiting on you" message should take me to the items(s) waiting on me.
 - [x] D97 allow terminal panes to be changed from read-only to read/write in case I need to manually interact for some reason. Also add a button to close it manually, with confirmation.
 - [x] D98 Show deploy tasks in queue and a "loading" animation on the Deploy button so I can tell it's running and I don't duplicate when one is in progress.
+- [x] D99 One-time aggressive unstick of idle sessions in HotSwap project.
+- [x] D100 indicate scheduler status and allow viewing/interaction with scheduler session on click
+- [x] D101 If small/simple projects pause due to limits but other session has availability, automatically switch. do not switch larger tasks unless user reassigns.
+- [x] D102 scheduler should manage number of active agents and balance productivity and task grouping and token consumption/rates of reaching limit.
+- [x] D103 account for subagents when deciding if a sessions' status is idle. Indicate if it's running subagents, and check if they are idle or running. This better informs if something is stalled/waiting on subagents/waiting on me/running normally in main agent
+- [x] D104 Codex agents failing to report back properly to hotswap on task completion.
+- [ ] D105 Highlight items in completed column which have been finished since last commit or deploy.
+- [ ] D106 remember last used page on refresh. capture back and forward mouse buttons so they act inside hotswap
+- [ ] D107 Clicking a user to-do just makes it disappear.
+- [ ] D108 Improve complexity estimation and model selection in the to-do stage for the scheduler
+- [ ] D109 Add scheduler option to queue tasks from simplest to most complex, most complex to simplest, newest to oldest, oldest to newest, grouped by category, or automatic
+- [x] D110 limit guard might not be resetting when limits reset, or holds stale entries. review limit guard code and functionality, and add a visual indicator when a task is held due to limit guard
+- [ ] (doing) D111 regular deploy failed, herd showing as unavailable for some reason. manually deploy current progress.
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
@@ -148,6 +161,8 @@ Done when:
 ## Mobile UI
 
 Done when:
+
+- [x] F1 comprehensive, ground – up mobile UI rebuild. Emphasis on managing tasks and monitoring + responding to agents
 
 ## git/admin
 

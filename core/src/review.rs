@@ -123,7 +123,7 @@ mod tests {
         g(&["commit", "-qam", "agent work"]);
         fs::write(dir.join("b"), "new").unwrap();
 
-        let run = Run { agent: Agent::Claude, model: None, mode: Mode::Default, target: "hotswap:1".into(), pane: None, started_at: "2026-12-15T11:00:00Z".into(), base: Some(base), sent_back_at: None, dirty_at_start: vec!["c".into()] };
+        let run = Run { scheduled: false, agent: Agent::Claude, model: None, mode: Mode::Default, target: "hotswap:1".into(), pane: None, started_at: "2026-12-15T11:00:00Z".into(), base: Some(base), sent_back_at: None, dirty_at_start: vec!["c".into()] };
         fs::write(dir.join("c"), "mine").unwrap();
         let r = review(&dir, &[], "p", None, &run);
         assert_eq!(r.commits.len(), 1);

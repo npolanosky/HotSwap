@@ -1,5 +1,86 @@
 # Progress
 
+## 2026-12-18 D80 Switch provider when a usage limit is hit
+
+- New `app/src/failover.js` (pure): `stranded()` finds the active single run whose session the limit guard has paused (`limit_hit` or `threshold`); `target()` runs `route()` with the old agent removed, so a pinned card, a held provider or an unavailable one gives no switch; `note()` words the hand-over.
+- `main.js` `failOver()`, called from `dispatchQueue` when auto-routing is on and the board is settled: reassigns that run to the picked agent/model through the existing `start_run` reassign path (closes the old pane after the identity check, keeps the original diff base). One try per run (10 min), so a failed switch can't loop. Toast and scheduler status say what happened.
+- `core/src/reassign.rs`: `Reassign.auto` (default false) makes the prompt say it is work in progress from another agent that stopped at its usage limit, check the tree and continue.
+- Tests: JS 29/29 (3 new), core 109 pass (1 new), front end and web server build. Not run against a real limit hit or real tmux panes.
+- Limits: only the active slot (start_run reassigns that one); runs in `also` or squads are left to wait for the reset. Needs auto-routing on. Codex limit hits are only seen if they leave a limit-guard paused record.
+- Handoff: ready for Review.
+
+## 2026-12-18 D85 Scheduler hierarchy, local first
+
+- New `app/src/hierarchy.js`: for each task tier and an `admin` row (Commit all / Deploy), ordered levels of agents. Defaults: tiny, simple and admin = Ollama → Claude + Codex; medium, high and expert = Claude + Codex. Saved in the new `Settings.hierarchy` (core/src/store.rs; empty = defaults).
+- `router.js` `route()`: an earlier level wins whenever one of its agents can start; quota, pace and project grouping balance agents within a level. An agent left off a row isn't auto-routed for that tier; a pinned card or project still uses its agent. Ollama placed on a medium+ row runs on Qwen. `preview()` follows the hierarchy.
+- Commit all / Deploy (`main.js`) now pick their agent from the admin row against a fresh inventory: local Ollama (Settings model if online, else Qwen, else the largest chat model) while its server lists a model, otherwise the cloud, preferring the project's or board's agent within a level. `start_side` takes an optional `model`.
+- Editor: Settings › General › Scheduler hierarchy (level 1–3 or off per agent per row, Defaults button). The Scheduler dialog (status bar / phone) shows the hierarchy read-only with an Edit button that opens Settings.
+- Tests: 3 new JS tests (26/26), core 108 pass (1 ignored), front end and web server build. Headless Chromium on a fixture: edited the medium row, saved value round-trips through get_settings, dialog view and Edit link, Defaults resets to `{}`.
+- Not checked: a real Commit all / Deploy run on Ollama (it would start a real agent), whether a local model handles the deploy skill well, and Ollama Herd specifically (it's used through the existing Ollama server address).
+- Handoff: ready for Review.
+
+## 2026-12-18 D74 Router and manual queue order
+
+- Traced, no code change: the auto-router (`router.js`, `route()`) only chooses an agent/model for a card; it never reorders `state.console.queue`. The queue runner in `main.js` (`advanceQueue`, scheduler loop) walks the queue top to bottom and starts the first card that is startable, so any order the user sets by drag, up/down, send-back or dock is what dispatches. Only cards that can't start (project busy, question open, retry delay, no capacity) are passed over for a later one.
+- Not built: a lock on manually moved cards, because nothing sorts the queue yet. If an auto-sort is added (e.g. D76), it should only reorder cards behind the last manually moved one, which needs a `manual` mark on `QueueRef`.
+- Handoff: ready for Review.
+
+## 2026-12-18 D88 Unstick report: View and Delete per session
+
+- `core/src/unstick.rs`: `Finding` now carries `pane` and `session_id`. `main.js` (Settings › General › Unstick report): every row with a pane gets a **View** button (opens the session's terminal viewer, the same one as the pane buttons) and a **Delete** button (confirms, then closes that tmux pane through `confirmPaneClose`, which checks the pane identity first, and drops the row). Orphaned-run rows show the run's pane when it has one but have no session id, so View is disabled there.
+- Core tests 107 pass, JS tests 23 pass, front end and web server build. Not checked in a browser or against real tmux panes; not published.
+- Handoff: ready for Review.
+
+## 2026-12-18 D98 Deploy button running state
+
+- `main.js`: Deploy records its start per project (`localStorage hotswap.deploys`). `deployRunning()` is true for 90 s after the click, then while the project has a stray (side-task) agent. While running, the button shows a spinner, reads "Deploying…" and is disabled, so a second Deploy can't be started. The deploy's agent shows as a "Deploy" card with a spinner in the In Progress column. `style.css`: `.spin`, `.act.running`.
+- Front end builds, JS tests pass. Not checked in a browser (clicking Deploy starts a real agent). Not verified: the deploy appears in the console queue; it is a side task, so it shows as a card in In Progress, not in the queue. The record is per browser, so a deploy started elsewhere isn't marked until its agent shows as a stray.
+- Handoff: ready for Review.
+
+## 2026-12-18 D100 Scheduler status and session access
+
+- The desktop status bar and phone Tasks screen show scheduler status. Clicking opens a live view of queue holds, dispatches and the tasks the scheduler started. The queue continues to dispatch while the view is open.
+- Scheduling runs inside the queue poll. The panel links to the resulting agent panes, using the existing read-only viewer and Enable typing control. New scheduler starts persist their origin in the console, including through reassignment. Older runs have no scheduler origin recorded.
+- The first JS test run caught an undefined missing-session value, corrected to null. Frontend build, JS tests, core tests (107 unit and one integration passed, one loopback test ignored), and both web tests passed. Chromium needed sandbox escalation to launch. After correcting mock fixture responses, verified desktop and phone open the right pane and send a terminal keystroke over the mocked WebSocket. Verified a queued task dispatches with the status panel open. Production agents and tmux were outside the fixture.
+- Handoff: ready for Review.
+
+## 2026-12-18 F1 Phone app rebuild
+
+- New phone UI in its own modules instead of the desktop restyled small: `app/src/phone.js` (screens, sheets, actions), `phonemodel.js` (what's shown: inbox, agent list, columns; pure, tested), `phone.css` (all under `body.phone`/`#phone`). Four tabs with their own screen stacks: **Inbox** (unanswered questions with an answer box, sessions waiting on you with Open/Screen/Terminal, runs and Review cards to accept or send back with the handoff shown, quiet runs with no handoff plus a "Nudge to log", owner to-dos), **Agents** (every live session grouped by need: waiting, working, idle; tap for Chat with quick replies and a message box, a read-only live Screen, and the Terminal with the existing key bar), **Tasks** (running runs, the queue with reorder/start/remove, projects by activity with counts; a project shows Needs you / Running / Review / Queued / To do / Done, an add-task box, and a card sheet: start now, queue last/next, mark done/blocked, edit text, description & agent, delete, review), **More** (usage meters, Settings, Unstick, desktop layout).
+- main.js keeps the data, polls and the queue runner; it hands state and actions to the phone through one `initPhone({...})` block (start, focus/promote runs, review target, open full board/settings/pane, project menu, pref dialog). Hooks: `setPhone(on)` in applyMobile, `addLayers` in mobile.js (hardware Back closes sheets and screens), mterm.js shows its key bar for the phone Terminal (`body.pterm`). The full kanban, Settings, menus and dialogs still open over the phone app.
+- Also fixed in main.js: the kanban dblclick handler threw when a double tap landed on a button (`false?.classList.contains`).
+- Checked in headless Chromium (390x844 touch, 844x390, 320x568) on a fixture with plans, a question and a held queue slot (so nothing auto-started): all four tabs, project screen, card sheets, Back closing screens/board/settings, answering a question, add card, queue next, send back with a note (front of the queue with the note), accept (plan line ticked), no horizontal overflow; desktop at 1600 wide unchanged. Screen tab viewed my own pane read-only. Tests: JS 21/21 (6 new).
+- Not checked: the Terminal tab live (it would attach to and resize a real agent's tmux window), sending a chat message or quick reply to a real session, Start now from the phone (it starts a real agent), reviewing a run in the active/also slots (only Review cards with no run were exercised), a real phone, iOS keyboard/safe areas. Not committed or released.
+
+## 2026-12-18 D103 Subagent-aware session status
+
+- `sessions.rs`: `Session.subagents {running, idle, finished}` from `<session>/subagents/agent-*.jsonl` + `.meta.json` (`finished` flag); unfinished and written within 90 s = running, else idle (stalled). Codex sessions get none.
+- `unstick.rs`: a quiet idle/busy main agent with running subagents is "ok, waiting on N subagents" (never nudged, closed or called stuck); idle main with only stalled subagents past 15 min becomes a "stuck" owner finding. `recovery.rs`: no missing-handoff reminder while subagents run.
+- `main.js`: `statusWord()` shows "waiting on N subagents", "working +N subagents" or "idle, N subagents stalled" in the session list, active slot and stray-agent tags.
+- Tests: 2 new core tests (core 107 ok), JS 15/15, front end builds. Not checked: the labels in a browser against a live run with subagents; the 90 s threshold is a guess.
+
+## 2026-12-18 D102 Scheduler: agents at once, pace and grouping
+
+- Waited for D101 (sent back to coordinate); it handed off and released `router.js`, so this run went ahead in the router.
+- Cap: `capacity()` now returns `running` (working agents keyed by pane, so a run and its own session count once; other busy sessions count too, since they burn the same windows). `route()` and `assigned()` return `{ full: true }` at the cap; the queue hint says "waiting · N agents running". Cap is the new global setting `max_active` (Settings › Agents › "Agents at once, all projects"), default 4 when unset.
+- Pace: `paced()` holds a second or later run on a provider whose current burn rate, scaled by (n+1)/n, would hit the guard threshold before either window resets. The first run on a provider and tiny tasks are never held by pace alone (pressure() still vetoes a near-full window).
+- Grouping: a project's next task gets a small score bonus for the provider of its current/last run on the board, so equal choices keep a project on one provider. Projects stay serial as before.
+- Tests: 4 new router tests; JS 15/15, core 105 passed (1 ignored), web and front end build. `max_active` round-trips through get/set_settings on a fixture server. Not checked: the Settings input in a browser, or a live queue reaching the cap.
+
+## 2026-12-18 D104 Verification of Codex completion reporting
+
+- Role: verify only; another session is implementing the recovery changes, so no implementation files were touched.
+- Read the Codex rollout files for today's runs that Hot Swap started (27). 13 ran a `hotswap log`; 14 ended their turn without one. Two patterns: the agent finished or got blocked and said so only in its closing message (D55, D95, D10, and a deploy; D56 says it logged but I found no such call, so that count may be a little high), or it stopped at a file-claim conflict or a dirty shared checkout and ended the turn (D94, D96, D101, another deploy). A few turns end with an empty message.
+- Nothing marks a Codex turn that ended without a log, so the card stays Running and the session sits idle until Unstick's 15-minute nudge (which needs the run record) or the user notices.
+- Check for the fix: a Codex session whose run has no handoff since it started and whose turn has completed should get a reminder to log or ask, and a repeat reminder after a pause, not a close; the claim-conflict stop should end with `hotswap ask` or a log, not silence.
+- Method limits: I searched tool calls for `log --tried/--outcome`, so a log made another way would be missed. No live run was started to reproduce it.
+
+## 2026-12-18 D99 Idle session cleanup
+
+- The sandbox blocked tmux access. With approved access, checked pane output and up to 50 saved records per run because Codex had no tmux scrollback. All eight turns had ended with no child processes.
+- Closed D55 (%124), D56 (%126), D82 (%204), D97 (%207), D95 (%208), D70 (%209) and deploys %205 and %211. D82 was accepted despite an incomplete handoff. The later deploy superseded the empty run.
+- Handoff for review. Verified only D99 remained among project Codex panes. Preserved the separate Claude console and shared session.
+
 ## 2026-12-18 Web release preparation
 
 - Reviewed pending changes for waiting agents, terminal names and controls, and task reassignment. Core, integration, web and frontend tests passed with one ignored core test. The frontend built with a bundle size warning.
@@ -461,3 +542,8 @@ Handoff: next is Phase D in PLAN.md. Install the racks release and try it on the
   that is active while the guard is switched off, mobile (the panel is hidden there anyway).
 - Note: `app/index.html` picked up an unrelated change (a hidden Codex meter in #vitals)
   during this session, not from this run.
+
+## 2026-12-18: D110 limit guard stale holds + held indicator
+- Review (core/src/limits.rs): usage readings already settle past-reset windows to 0, so a *hold* clears at the reset. Stale entries came from paused records: they stayed listed up to 24 h when the session was gone or had no tmux pane, and stayed until the reset after the guard was switched off. Fixed: KEEP is 2 h; with the guard off, `tick` treats every paused session as due. Test `disabled_guard_makes_paused_sessions_due`.
+- Indicator (main.js dispatchQueue, style.css): a queued task with no agent while a hold exists now reads "limit guard: <Agent> held until <time>" (amber, pause glyph, tooltip) on the queue row and in the scheduler status.
+- Checks: core limits tests 4 pass, app build ok, JS tests 23 pass. Not checked: the indicator in a real browser against a live hold; a reset passing while the app runs.

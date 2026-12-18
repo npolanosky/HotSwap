@@ -12,10 +12,16 @@ pub struct Reassign {
     pub session: Option<String>,
     pub identity: Option<String>,
     pub note: String,
+    /// D80: switched by Hot Swap after a usage limit, not by the owner.
+    #[serde(default)]
+    pub auto: bool,
 }
 
 impl Reassign {
     pub fn prompt(&self, old: &Run, prompt: &str) -> String {
+        if self.auto {
+            return format!("{prompt}\n\nTaking over from {}: work in progress from another agent, which stopped at its usage limit. Inspect the working tree and project history, preserve its edits and continue unfinished work.\nNote: {}", old.agent.key(), self.note.trim());
+        }
         format!("{prompt}\n\nTaking over from {}. Inspect the working tree and project history, preserve existing edits and continue unfinished work.\nOwner's reassignment note: {}", old.agent.key(), self.note.trim())
     }
 
@@ -113,6 +119,7 @@ impl Reassign {
 }
 
 pub fn continue_review(old: &Run, mut new: Run) -> Run {
+    new.scheduled = old.scheduled;
     new.base.clone_from(&old.base);
     new.dirty_at_start.clone_from(&old.dirty_at_start);
     new
@@ -139,6 +146,7 @@ mod tests {
             session: None,
             identity: None,
             note: "check tests".into(),
+            auto: false,
         };
         let prompt = change.prompt(&old, "original task");
         assert!(prompt.starts_with("original task"));
@@ -162,6 +170,15 @@ mod tests {
     }
 
     #[test]
+    fn automatic_switch_says_it_is_progress_from_another_agent() {
+        let old = task().run.unwrap();
+        let change = Reassign { session: None, identity: None, note: "claude hit its limit".into(), auto: true };
+        let p = change.prompt(&old, "original task");
+        assert!(p.contains("work in progress from another agent") && p.contains("claude hit its limit"));
+        assert!(!p.contains("Owner's"));
+    }
+
+    #[test]
     fn refuses_shared_panes_background_runs_and_partial_confirmation() {
         let mut store =
             Store::open(&std::env::temp_dir().join(format!("d95-{}", std::process::id()))).unwrap();
@@ -170,6 +187,7 @@ mod tests {
             session: Some("session".into()),
             identity: None,
             note: String::new(),
+            auto: false,
         };
         store.state.also.push(task.clone());
         assert!(change.stop(&store, &task).unwrap_err().contains("shared"));

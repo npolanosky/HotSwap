@@ -106,6 +106,7 @@ fn matches_card(s: &Session, a: &QueueRef, project: &str) -> bool {
 
 fn eligible(s: &Session, since: i64, now: i64) -> bool {
     s.status == "idle"
+        && !s.subagents.is_running()
         && s.needs.is_none()
         && s.updated
             .as_deref()

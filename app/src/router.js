@@ -1,3 +1,5 @@
+import { levels, rank, AGENTS } from './hierarchy.js';
+
 // D62. Local classification keeps the queue private and works without a spare provider.
 export const tiers = ['tiny', 'simple', 'medium', 'high', 'expert'];
 export function classify(ref, pref) {
@@ -34,10 +36,38 @@ function pressure(agent, tier, ctx) {
   return risk + (known === 0 ? 35 : known === 1 ? 8 : 0) + (u && now - u.updated_at > 900 ? 15 : 0);
 }
 
+// D102. Agents at once, across projects: the owner's cap, else a default that keeps
+// the machine and the providers' windows from being swamped by a long queue.
+export const DEFAULT_MAX_ACTIVE = 4;
+export function full(ctx) {
+  const max = ctx.maxActive > 0 ? ctx.maxActive : DEFAULT_MAX_ACTIVE;
+  return (ctx.running?.size ?? 0) >= max;
+}
+
+// D102. Another run on a provider adds roughly its share of the current burn rate.
+// Allow it only if the window still lasts until its reset at that rate. The first
+// run on a provider always may start (pressure() still vetoes a near-full window),
+// so throttling limits concurrency without stalling work. Tiny tasks barely count.
+function paced(agent, tier, ctx) {
+  if (agent === 'ollama' || tier < 1) return true;
+  const n = [...(ctx.running?.values() ?? [])].filter(a => a === agent).length;
+  if (!n) return true;
+  const { usage, limits, now } = ctx;
+  const guard = limits.guard;
+  const cap = guard.enabled && !(guard.resume_until > now) ? guard.threshold : 100;
+  for (const key of ['five_hour', 'seven_day']) {
+    const w = usage?.[agent]?.[key], pace = usage?.[agent]?.pace?.[key];
+    if (!(w?.resets_at > now && pace?.rate_per_hour >= 0 && Number.isFinite(w.used_percentage))) continue;
+    const hours = (w.resets_at - now) / 3600;
+    if (w.used_percentage + pace.rate_per_hour * (n + 1) / n * hours >= cap) return false;
+  }
+  return true;
+}
+
 function equivalents(agent, models, tier) {
   const ids = models.map(m => m.id);
   if (agent === 'ollama') {
-    if (tier > 1) return [];
+    // Past simple work, Ollama runs only where the hierarchy puts it, and then on Qwen.
     const chat = ids.filter(id => !/embed|rerank|vision|:cloud|-cloud/i.test(id));
     const qwen = chat.filter(id => /(?:^|\/)qwen[-_.]?4(?:[.:_-]|$)/i.test(id));
     if (qwen.length || tier) return qwen;
@@ -73,6 +103,7 @@ function occupiedModel(ctx, agent, model) {
 
 export function assigned(pref, project, settings, fallback, ctx) {
   const pick = selection(pref, project, settings, fallback);
+  if (full(ctx)) return { full: true };
   const { agent, model } = pick;
   if (!ctx.available.has(agent) || ctx.limits.holds.some(h => h.agent === agent) ||
       occupiedModel(ctx, agent, model) || ctx.failed.has(agent + '/' + model)) return {};
@@ -82,10 +113,15 @@ export function assigned(pref, project, settings, fallback, ctx) {
 
 export function route(ref, pref, project, ctx) {
   const tier = classify(ref, pref);
+  if (full(ctx)) return { tier: tiers[tier], pinned: (pref?.agent || pref?.model ? pref : project)?.agent || null, full: true };
   const pin = pref?.agent || pref?.model ? pref : project;
   const choices = [];
-  for (const agent of ['ollama', 'claude', 'codex']) {
+  // D85: the owner's hierarchy for this tier. A pinned agent is used wherever it sits.
+  const row = levels(ctx.hierarchy, tiers[tier]);
+  for (const agent of AGENTS) {
     if (pin?.agent && pin.agent !== agent) continue;
+    const level = pin?.agent ? 0 : rank(row, agent);
+    if (level < 0) continue;
     if (!ctx.available.has(agent) || occupiedModel(ctx, agent, pin?.model)) continue;
     const models = ctx.models[agent] ?? [];
     const fixed = pin?.model;
@@ -95,12 +131,16 @@ export function route(ref, pref, project, ctx) {
     if (!ids.length && agent === 'codex' && !models.length) ids.push('');
     const model = ids.find(id => !ctx.failed.has(agent + '/' + id));
     if (model === undefined) continue;
-    let score = pressure(agent, tier, ctx);
+    let score = pressure(agent, tier, ctx) + (paced(agent, tier, ctx) ? 0 : Infinity);
+    // D102: keep a project's run of tasks on the provider that did its last one.
+    if (ctx.affinity?.get(ref.project_id) === agent) score -= 5;
     if (tier === 4 && !/fable|astra|6[.-]3/i.test(model)) score += 25;
     if (agent !== 'ollama' && tier < 2) score += 50;
-    if (Number.isFinite(score)) choices.push({ agent, model, score });
+    if (Number.isFinite(score)) choices.push({ agent, model, score, level });
   }
-  const best = choices.sort((a, b) => a.score - b.score)[0];
+  // An earlier level wins whenever one of its agents can start; quota balances within it.
+  const best = choices.sort((a, b) => a.level - b.level || a.score - b.score)[0];
+  if (best) delete best.level;
   return { tier: tiers[tier], ...best, pinned: pin?.agent || pin?.model || null };
 }
 
@@ -110,7 +150,10 @@ export function capacity(snapshot, sessions, limits, now) {
   const { active, also } = snapshot;
   const runs = [active, ...also];
   const busy = new Set(), occupied = new Set(), names = new Set(), runningModels = new Map();
-  const reserve = (agent, model) => {
+  // D102: working agents by pane (or run), so a run and its session count once.
+  const running = new Map();
+  const reserve = (agent, model, key) => {
+    if (key) running.set(key, agent);
     busy.add(agent);
     if (!runningModels.has(agent)) runningModels.set(agent, new Set());
     runningModels.get(agent).add(model || '');
@@ -118,7 +161,7 @@ export function capacity(snapshot, sessions, limits, now) {
   for (const s of sessions) {
     if (!['busy', 'blocked'].includes(s.status)) continue;
     const owner = runs.find(a => a?.run?.pane && a.run.pane === s.pane?.id);
-    reserve(owner?.run.agent ?? s.agent, owner?.run.model);
+    reserve(owner?.run.agent ?? s.agent, owner?.run.model, s.pane?.id ?? s.session_id);
     names.add(s.project);
     names.add(s.working_in);
   }
@@ -129,21 +172,20 @@ export function capacity(snapshot, sessions, limits, now) {
     if (['busy', 'blocked'].includes(s?.status) || limits.paused.some(p => p.session_id === s?.session_id) ||
         (!snapshot.handed_off.includes(index) && now - Date.parse(since) < 60000)) {
       occupied.add(a.project_id);
-      reserve(a.run.agent, a.run.model);
+      reserve(a.run.agent, a.run.model, a.run.pane ?? 'run:' + index);
     } else if (!snapshot.handed_off.includes(index) && !(s?.status === "idle" && !s.needs && snapshot.stalled?.includes(index))) {
       occupied.add(a.project_id);
     }
   }
-  return { busy, occupied, names, runningModels };
+  return { busy, occupied, names, runningModels, running };
 }
 
 // Preview never samples load or writes preferences. It follows title/detail edits.
-export function preview(ref, pref, project, models) {
+export function preview(ref, pref, project, models, hierarchy) {
   const tier = classify(ref, pref);
   const pin = pref?.agent || pref?.model ? pref : project;
   const agent = pin?.agent;
   const model = pin?.model || (agent ? equivalents(agent, models[agent] ?? [], tier)[0] :
-    equivalents('ollama', models.ollama, tier)[0] || equivalents('claude', models.claude, tier)[0] ||
-    equivalents('codex', models.codex, tier)[0]);
+    levels(hierarchy, tiers[tier]).flat().map(a => equivalents(a, models[a] ?? [], tier)[0]).find(Boolean));
   return [tiers[tier], model || agent].filter(Boolean).join(' · ');
 }

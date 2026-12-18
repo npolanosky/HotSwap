@@ -199,6 +199,8 @@ const LAYERS = [ // top first: how to tell it is open, how to close it
   ['#console.sheet', (e) => e.classList.remove('sheet')],
   ['#modal.open', () => document.getElementById('mClose')?.click()],
 ];
+/** More layers, below the ones above (the phone app's sheet and screens, F1). */
+export function addLayers(list) { LAYERS.push(...list); }
 export function initBackStack() {
   let depth = 0, skip = 0, queued = false;
   const open = () => LAYERS.filter(([q]) => document.querySelector(q)).length;

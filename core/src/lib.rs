@@ -17,6 +17,7 @@ pub mod inbox;
 pub mod integrations;
 pub mod limits;
 pub mod models;
+pub mod ollama_prompt;
 pub mod pasted;
 pub mod reassign;
 pub mod records;

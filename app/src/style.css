@@ -628,6 +628,22 @@ h3 #depsRecheck { margin-left: 8px; font-weight: 400; }
 #vitals[hidden] { display: none; }
 #agentLights { display: flex; gap: 10px; font-size: 11px; font-weight: 700; letter-spacing: .04em; }
 .alight { display: inline-flex; align-items: center; gap: 5px; color: var(--dim); white-space: nowrap; }
+#schedulerStatus { font-size: 11px; }
+.schedulerView { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; width: min(460px, calc(100% - 32px)); max-height: calc(100% - 32px); }
+.schedulerView::backdrop { background: rgba(0, 0, 0, .5); }
+.schedulerView h3 { margin: 0; flex: 1; }
+.schedulerView header, .schedulerView li { display: flex; align-items: center; gap: 12px; }
+.schedulerView ul { display: grid; gap: 8px; padding: 0; }
+.schedulerView li span { flex: 1; overflow-wrap: anywhere; }
+.schedulerView li button { flex: none; }
+.schedulerView h4 { display: flex; align-items: center; gap: 8px; }
+/* D85: scheduler hierarchy, read-only in the dialog, editable in Settings › General. */
+.hierarchyView { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; font-size: 12px; }
+.hierarchyView dt { color: var(--dim); }
+.hierarchyView dd { margin: 0; }
+table.hierarchy { border-collapse: collapse; font-size: 12px; margin-bottom: 6px; }
+table.hierarchy th { font-weight: normal; color: var(--dim); text-align: left; padding: 2px 6px; }
+table.hierarchy td { padding: 2px 6px; }
 .alight i { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); opacity: .6; }
 .alight b { font-weight: 600; color: var(--dim); }
 .alight.busy i { background: var(--ok); opacity: 1; animation: lowpulse 1s ease-in-out infinite; }
@@ -980,3 +996,12 @@ li.card.lifted { transform: scale(1.03); box-shadow: 0 6px 18px #0009; transitio
 #modalAgents > ul.agents:has(.term) { display: block; overflow-y: auto; }
 #modalAgents li.ag:has(.term) { display: block; }
 #modalAgents li.ag .term { flex: none; height: 60vh; }
+
+/* D98: a running Deploy shows a spinner and can't be started twice */
+.spin { display: inline-block; width: 9px; height: 9px; margin-right: 6px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; }
+.act.running { opacity: .8; cursor: progress; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* D110: a queued task held by the limit guard */
+#queue .route.limit-held { color: #e0a030; font-weight: 600; }
+#queue .route.limit-held::before { content: '\23F8\FE0E '; }

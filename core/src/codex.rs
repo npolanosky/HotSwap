@@ -277,6 +277,7 @@ fn session(root: &Path, id: &str, cwd: PathBuf, kind: &str, status: &str) -> Ses
         suggested_reply: None,
         feed: Vec::new(),
         messages: Vec::new(),
+        subagents: Default::default(),
     }
 }
 
