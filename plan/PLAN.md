@@ -104,7 +104,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D66 add multi-user support
 - [x] D67 When clicking a specific pane linked from a session, pane should open as an expanded/fullscreen window or a virtual terminal (showing contents of that tmux session but in a web console that's easy to read and just showing requested session)
 - [x] D69 tmux pane pages sometimes seem to show multiple copies of the same thing at once. figure out why it's working like this and adjust tmux settings or make adjustments to hotswap to make sure terminal page stays as clean and clutter free as possible.
-- [ ] D70 If an agent is waiting on me always place it in Decisions
+- [x] D70 If an agent is waiting on me always place it in Decisions
 - [x] D71 usage status bars: add small logo/icons for respective services instead of CL/CX text.
 - [x] D72 running agents do not always show up in the Running column.
 - [ ] D73 some permissions requests do not show up as waiting/needing attention. Call attention to sessions stuck on permissions with a yellow highlight on the running card for that task, and give it a small periodic bounce for attention
