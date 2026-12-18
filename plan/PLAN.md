@@ -42,7 +42,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D2 Rack shadows are large and very dark on the dark table: soften or limit them
 - [x] D1 Racks collide with each other (a rack dropped on another overlaps it today)
 - [ ] (review) D3 Tidy help text still says "flat on the table" (keys.js / tutorial): mention racks
-- [ ] (doing) D4 Prove the desktop (Tauri) build: CI only runs on push to main / PRs, so open a PR (fork main or upstream) and get CI green
+- [x] D4 Prove the desktop (Tauri) build: CI only runs on push to main / PRs, so open a PR (fork main or upstream) and get CI green
 - [ ] (review) D8 New project inside a group (New project… on a group's menu creates `<group>/<name>`)
 - [x] D24 build simple mobile view - group/project list and board as main interface
 - [x] D9 Rename / move for group folders (rename is refused for groups today)
