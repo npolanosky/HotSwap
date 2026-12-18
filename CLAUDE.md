@@ -1,5 +1,9 @@
 # Hot Swap (the owner's fork): notes for agents
 
+@CLAUDE.local.md
+
+**This file is committed to a public repo.** Machine-specific details (host and server names, absolute paths, ports, the user's name) live in `CLAUDE.local.md`, which is not committed. Never write them into any tracked file (code, plan/, commit messages): use placeholders such as `<repo>`, `<harness>`, `<server-host>`. A pre-commit/pre-push hook refuses them (patterns in `.git/hooks/sensitive-patterns`).
+
 Fork of Seglectic/HotSwap: `origin` = npolanosky/HotSwap (push here), `upstream` =
 Seglectic/HotSwap. Work on branch `web-server` (or a branch off it); `main` tracks upstream.
 The plan, progress log and decisions are in `plan/` (Hot Swap's own format,

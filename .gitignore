@@ -5,3 +5,13 @@ app/dist/
 app/src-tauri/gen/
 # local desktop metadata (KDE folder colour)
 .directory
+
+# machine-specific notes and secrets never go in the repo
+CLAUDE.local.md
+*.local.md
+.env
+.env.*
+config.json
+usage.json
+usage-history.jsonl
+questions.jsonl
