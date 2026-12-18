@@ -85,7 +85,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D47 shelf collisions seem to not actually track shelves, but instead track mouse? improve this, make sure collisions and physics are real and not making assumptions.
 - [ ] D48 allow shelves to rotate or even topple over during collisions
 - [ ] D49 shelf grid size interface should tell you how many cards are currently in it and make sure you have at least that many slots available. should also be a graphical representation with mouse over effects, rather than just the numbers
-- [ ] (doing) D50 research how to pause agents when approaching limit (2-3% remaining) and auto resume
+- [x] D50 research how to pause agents when approaching limit (2-3% remaining) and auto resume
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
