@@ -9,6 +9,13 @@
 - The browser lists the server's folders (the web server's machine), readable ones only, with no restriction to home; the sign-in token still guards it.
 - Tests: core 82 pass (list/link/dup name/remove). On a fixture: browse_dir, add_project (the linked card showed 1 open item) via curl; the Settings picker opened, navigated and filled the field in headless Chromium. Not tried: the right-click Add entry in the UI, Remove link in the UI, an agent started in a linked project. Not committed or released.
 
+## 2026-12-18: D4 prove the desktop build (blocked on enabling Actions)
+
+- Two review agents (fork route, upstream route) agreed: the upstream PR can't prove D4 (ci.yml never builds Tauri, and E1 is one core file), so prove it on the fork: PR web-server → fork main, then run release.yml (the only Tauri build) by hand on web-server.
+- Done: committed the batch (fc7c197), pushed web-server to origin, opened https://github.com/npolanosky/HotSwap/pull/1 (fork-internal, base = the fork's main, nothing to upstream).
+- Blocked: the fork has Actions "enabled" but GitHub lists 0 workflows and ran no checks on the PR; a fork needs a one-time "I understand my workflows, go ahead and enable them" click in its Actions tab (no API for it). Not done: CI green, the release.yml run (it would leave a draft release tagged web-server on the fork to delete afterwards).
+- Next after the click: `gh pr checks 1 -R npolanosky/HotSwap`, then `gh workflow run release.yml -R npolanosky/HotSwap --ref web-server`, watch it, delete the draft release; mark D4 done when the Tauri jobs are green.
+
 ## 2026-12-18: D3 Tidy help text
 
 - keys.js label (Settings › Keys, shortcut help) now "Tidy (line up loose carts; shelves are packed and carts go back in)"; the tutorial's Tidy line and board.js's doc comment say the same. Wording only; build passes, not looked at in the browser. Not committed or released.
