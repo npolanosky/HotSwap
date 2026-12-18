@@ -587,28 +587,10 @@ export class GroupRacks {
     this.ride(it);
   }
 
-  /** The dragged rack goes where the pointer says (through its weight, see `update`) and pushes any
-   *  rack in its way along, chains of them, as a cart pushes carts. First contact is a hit: momentum
-   *  passes on, every cart on both racks slides in its slot, and a hard one pops carts out (D33).
-   *  A push that can't be resolved deflects the dragged rack instead. */
+  /** The pointer only sets where the dragged rack is pulled to (through its weight, see
+   *  `update`). What it hits is decided by where it actually is each frame (`collide`), so a rack
+   *  in the way is pushed by the rack's body, not by the pointer running ahead of it. */
   moveRack(it, x, z) {
-    const assigns = new Map();
-    if (!this.settle(it, x, z, 0, assigns)) {
-      assigns.clear();
-      [x, z] = this.apart(it, x, z);
-      assigns.set(it, [x, z]);
-    }
-    const now = new Set();
-    for (const [r, [px, pz]] of assigns) {
-      if (r === it) continue;
-      const moved = Math.hypot(px - r.goal.x, pz - r.goal.z);
-      if (moved < 0.001) continue;
-      now.add(r);
-      r.goal.set(px, 0, pz);
-      this.ride(r);
-      if (!it.pushing.has(r)) this.hit(it, r);
-    }
-    it.pushing = now;
     it.goal.set(x, 0, z);
   }
 
@@ -642,42 +624,54 @@ export class GroupRacks {
     }
   }
 
-  /** Place `it` at (x, z), pushing the racks it overlaps out of the way (recursively, three deep).
-   *  Fills `assigns` (rack → [x, z]); false when something can't give way. */
-  settle(it, x, z, depth, assigns) {
-    assigns.set(it, [x, z]);
-    const r = this.rect(it, x, z);
-    for (const o of this.items.values()) {
-      if (o === it || !o.rack || !o.placed || o.dragging) continue;
-      const [ox, oz] = assigns.get(o) ?? [o.goal.x, o.goal.z];
-      const ro = this.rect(o, ox, oz);
-      if (!(ro.x0 - GAPR < r.x1 && ro.x1 + GAPR > r.x0 && ro.z0 - GAPR < r.z1 && ro.z1 + GAPR > r.z0)) continue;
-      if (depth >= 3) return false;
-      const opts = [[r.x1 + GAPR - ro.x0, 0], [r.x0 - GAPR - ro.x1, 0], [0, r.z1 + GAPR - ro.z0], [0, r.z0 - GAPR - ro.z1]];
-      const [dx, dz] = opts.reduce((a, b) => (Math.abs(a[0]) + Math.abs(a[1]) <= Math.abs(b[0]) + Math.abs(b[1]) ? a : b));
-      if (!this.settle(o, ox + dx, oz + dz, depth + 1, assigns)) return false;
+  /** Real contact for the dragged rack(s): wherever the footprints overlap now, the other rack
+   *  is shoved out the short way (chains of them, three deep), the first touch being a hit (D33).
+   *  If something can't give way, the dragged rack is stopped there instead. */
+  collide() {
+    for (const it of this.items.values()) {
+      if (!it.dragging || !it.rack) continue;
+      const now = new Set();
+      const blocked = this.shove(it, 0, now);
+      if (blocked) {
+        // Back out of the rack it can't move, along the shortest way, and lose the speed into it.
+        const { dx, dz } = blocked;
+        it.pos.x -= dx; it.pos.z -= dz;
+        const len = Math.hypot(dx, dz) || 1, ux = dx / len, uz = dz / len, into = it.vel.x * ux + it.vel.z * uz;
+        if (into > 0) { it.vel.x -= into * ux; it.vel.z -= into * uz; }
+        this.apply(it); this.wakeNear(it);
+      }
+      for (const r of now) if (!it.pushing.has(r)) this.hit(it, r);
+      it.pushing = now;
     }
-    return true;
   }
 
-  /** (x, z) for rack `it`, moved the shortest way off any other rack (mat included, a small gap
-   *  kept), so racks can't be dropped on each other: a dragged one slides around the rest. */
-  apart(it, x, z) {
-    const others = [...this.items.values()].filter((o) => o !== it && o.rack && o.placed).map((o) => this.rect(o));
-    for (let pass = 0; pass < 8; pass++) {
-      const r = this.rect(it, x, z);
-      const hit = others.find((o) => o.x0 - GAPR < r.x1 && o.x1 + GAPR > r.x0 && o.z0 - GAPR < r.z1 && o.z1 + GAPR > r.z0);
-      if (!hit) break;
-      const opts = [[hit.x0 - GAPR - r.x1, 0], [hit.x1 + GAPR - r.x0, 0], [0, hit.z0 - GAPR - r.z1], [0, hit.z1 + GAPR - r.z0]];
-      const [dx, dz] = opts.reduce((a, b) => (Math.abs(a[0]) + Math.abs(a[1]) <= Math.abs(b[0]) + Math.abs(b[1]) ? a : b));
-      x += dx; z += dz;
+  /** Move every rack that overlaps `a` (at its real position) out of the way, recursively.
+   *  Returns null when all gave way, else { o, dx, dz }: the rack that couldn't, and the
+   *  push it needed. Racks moved are added to `now`. */
+  shove(a, depth, now) {
+    const r = this.rect(a, a.pos.x, a.pos.z);
+    for (const o of this.items.values()) {
+      if (o === a || !o.rack || !o.placed || o.dragging) continue;
+      const ro = this.rect(o, o.pos.x, o.pos.z);
+      if (!(ro.x0 - GAPR < r.x1 && ro.x1 + GAPR > r.x0 && ro.z0 - GAPR < r.z1 && ro.z1 + GAPR > r.z0)) continue;
+      const opts = [[r.x1 + GAPR - ro.x0, 0], [r.x0 - GAPR - ro.x1, 0], [0, r.z1 + GAPR - ro.z0], [0, r.z0 - GAPR - ro.z1]];
+      const [dx, dz] = opts.reduce((p, q) => (Math.abs(p[0]) + Math.abs(p[1]) <= Math.abs(q[0]) + Math.abs(q[1]) ? p : q));
+      if (depth >= 3) return { o, dx, dz };
+      const was = [o.pos.x, o.pos.z, o.goal.x, o.goal.z];
+      o.pos.x += dx; o.pos.z += dz; o.goal.set(o.pos.x, 0, o.pos.z); // it stays where it was shoved
+      const stuck = this.shove(o, depth + 1, now);
+      if (stuck) { [o.pos.x, o.pos.z, o.goal.x, o.goal.z] = was; return { o, dx, dz }; }
+      now.add(o);
+      o.moving = true;
+      this.apply(o); this.ride(o); this.wakeNear(o);
     }
-    return [x, z];
+    return null;
   }
 
   putDown(it) {
     it.dragging = false;
     it.pushing = new Set();
+    it.goal.set(it.pos.x, 0, it.pos.z); // it rests where it got to, not where the pointer was
     this.clear(it);
     this.b.pendingSave = this.b.pendingSave || 1e-6;
   }
@@ -722,6 +716,7 @@ export class GroupRacks {
       this.apply(it);
       this.wakeNear(it);
     }
+    this.collide();
     return moving;
   }
 
