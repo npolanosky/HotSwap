@@ -74,7 +74,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D36 Add Decisions column between Running and Review, to show anything specifically waiting on the user to make a decision. use existing decision/answers flow for this, just shows it easily on the board page instead of on the home screen. Review items with decisions go here, other review items stay same
 - [x] D37 commit and push update to server after D33 complete
 - [x] D38 Review repo for sensitive information, then push to fork main on github
-- [ ] (doing) D39 check if hotswap can hit ollama at the Herd URL (https://<herd-host>) without the port number or if it needs it. verify url handling for local LLM works as intended. Add Test Connection button for local sources.
+- [x] D39 check if hotswap can hit ollama at the Herd URL (https://<herd-host>) without the port number or if it needs it. verify url handling for local LLM works as intended. Add Test Connection button for local sources.
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
