@@ -31,12 +31,50 @@ fn pty_size(cols: u16, rows: u16) -> PtySize {
     PtySize { rows: rows.max(2), cols: cols.max(10), pixel_width: 0, pixel_height: 0 }
 }
 
-/// (session, window id) of a pane (`%12`).
-fn locate(pane_id: &str) -> io::Result<(String, String)> {
+fn validate_pane(pane_id: &str) -> io::Result<()> {
     let ok = pane_id.len() > 1 && pane_id.starts_with('%') && pane_id[1..].chars().all(|c| c.is_ascii_digit());
     if !ok {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a tmux pane id"));
     }
+    Ok(())
+}
+
+#[derive(serde::Serialize)]
+pub struct Snapshot {
+    pub identity: String,
+    pub text: String,
+}
+
+/// A grouped tmux client shares the entire window and its active pane. A
+/// capture reads just this split, without changing focus, zoom or geometry.
+pub fn capture(pane_id: &str) -> io::Result<Snapshot> {
+    validate_pane(pane_id)?;
+    let out = Command::new("tmux")
+        .args(["display-message", "-p", "-t", pane_id, "#{pid}:#{pane_pid}:#{pane_id}", ";",
+               "capture-pane", "-p", "-J", "-S", "-500", "-t", pane_id])
+        .env_remove("TMUX").output()?;
+    let raw = String::from_utf8_lossy(&out.stdout);
+    let (identity, body) = raw.split_once('\n')
+        .filter(|(id, _)| out.status.success() && id.rsplit(':').next() == Some(pane_id))
+        .ok_or_else(|| io::Error::other(format!("Pane {pane_id} is no longer available")))?;
+    let text = body.trim_end().lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+    Ok(Snapshot { identity: identity.into(), text })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn capture_only_accepts_exact_pane_ids() {
+        assert!(super::validate_pane("%12").is_ok());
+        for bad in ["", "%", "0.1", "%1.2", "session:1", "%2;display", "-a"] {
+            assert_eq!(super::capture(bad).err().unwrap().kind(), std::io::ErrorKind::InvalidInput);
+        }
+    }
+}
+
+/// (session, window id) of a pane (`%12`).
+fn locate(pane_id: &str) -> io::Result<(String, String)> {
+    validate_pane(pane_id)?;
     let out = Command::new("tmux").args(["display-message", "-p", "-t", pane_id, "#{session_name}\t#{window_id}"]).env_remove("TMUX").output()?;
     let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
     match t.split_once('\t') {

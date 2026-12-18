@@ -98,6 +98,7 @@ pub struct Run {
 /// live there and the prompt only names it.
 /// `feedback` is the note from a send-back whose session had ended, so the new run picks it up.
 pub fn prompt(project: &str, objective: &str, item: Option<&str>, external: bool, cli: &str, feedback: Option<&str>, skill: bool) -> String {
+    let owner = format!("\nFor a nonblocking action only the owner can take, use \"{cli}\" todo add \"…\"{} and keep working.", item.map(|k| format!(" --item \"{k}\"")).unwrap_or_default());
     if skill {
         // One line; the skill holds the conventions, and every delivery adds the `[Hot Swap]`
         // prefix: `D17 Edit cards (plan/PLAN.md#D17, own project)`.
@@ -109,6 +110,8 @@ pub fn prompt(project: &str, objective: &str, item: Option<&str>, external: bool
         if let Some(f) = feedback {
             p.push_str(&format!("\nSent back earlier: {f}"));
         }
+        p.push_str(&format!("\nRun \"{cli}\" chat read now and follow the hotswap skill’s project chat protocol."));
+        p.push_str(&owner);
         return p;
     }
     let mut p = format!("Objective (from Hot Swap, project {project}): {objective}");
@@ -125,6 +128,8 @@ pub fn prompt(project: &str, objective: &str, item: Option<&str>, external: bool
         "Work from plan/ (PLAN.md for the item, decisions/ for context) and log the session in plan/PROGRESS.md as the format in its header says, failed attempts included, ending with a handoff. Don't commit or push unless the user asks."
     });
     p.push_str(&format!(" When you finish or get stuck, post back with `{cli} log --tried … --outcome … --next …`; put every question for the user (blocking ones, and any \"should I…?\" you'd end a reply with) through `{cli} ask \"…\"`, since they may be reading Hot Swap rather than this terminal, and wait for the answer, which arrives as a [Hot Swap] message."));
+    p.push_str(&owner);
+    p.push_str(&format!("\n{}", crate::chat::instructions(cli)));
     p
 }
 
@@ -494,9 +499,10 @@ mod tests {
         assert!(own.contains("plan/PROGRESS.md") && own.contains("plan/PLAN.md#D1") && own.contains("`/x/hotswap log"));
         let ext = prompt("beta", "fix the build", None, true, "hotswap", Some("tests fail"), false);
         let short = prompt("HotSwap", "D1 Start", None, false, "/x/hotswap", None, true);
-        assert_eq!(short, "D1 Start (own project)");
-        assert_eq!(prompt("HotSwap", "D17 Edit cards", Some("plan/PLAN.md#D17"), false, "h", Some("too small"), true), "D17 Edit cards (plan/PLAN.md#D17, own project)\nSent back earlier: too small");
-        assert_eq!(prompt("beta", "x", None, true, "h", None, true), "x (external project)");
+        assert!(short.starts_with("D1 Start (own project)") && short.contains("chat read"));
+        assert!(own.contains("chat claim") && ext.contains("chat read"));
+        assert!(prompt("HotSwap", "D17 Edit cards", Some("plan/PLAN.md#D17"), false, "h", Some("too small"), true).starts_with("D17 Edit cards (plan/PLAN.md#D17, own project)\nSent back earlier: too small"));
+        assert!(prompt("beta", "x", None, true, "h", None, true).starts_with("x (external project)"));
         assert!(ext.contains("sent back: tests fail") && !own.contains("sent back"));
         assert!(ext.contains("Add no plan/ files") && !ext.contains("PROGRESS.md"));
         let c = command(Agent::Claude, Mode::Auto, "n", "p", None);

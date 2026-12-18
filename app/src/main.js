@@ -4,6 +4,7 @@ import '@fontsource/audiowide/latin-400.css'; // the title's face, bundled with 
 import { renderMarkdown, inline as inlineMd } from './markdown.js';
 import { route, capacity, preview, selection, assigned } from './router.js';
 import { api } from './api.js';
+import { showPane } from './pane.js';
 import { wantMobile, renderMobileList, decorateKanban, setMobileBadge, mobileModal, initBackStack } from './mobile.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
 import { mountTerms, focusedTerm, sweepTerms, onViewEnd, resetPane } from './term.js';
@@ -933,6 +934,22 @@ function renderModal() {
   if (mobileOn()) decorateKanban($('#modal'));
 }
 
+// Owner actions have no plan status, drag handles or console controls.
+function ownerRows(todos, showPhase) {
+  const groups = new Map();
+  for (const t of todos) {
+    const key = showPhase ? t.phase : null;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(t);
+  }
+  return [...groups].map(([phase, tasks]) => `
+    <li class="owner-divider">For you${phase ? ' · ' + esc(phase) : ''}</li>
+    ${tasks.map(t => `<li class="owner-task"><label>
+      <input type="checkbox" data-owner="${esc(t.id)}" ${t.done ? 'checked' : ''}>
+      <span>${esc(t.title)}${t.item ? `<small class="dim">${esc(t.item)}</small>` : ''}</span>
+    </label></li>`).join('')}`).join('');
+}
+
 function renderModalNow() {
   const card = state.selected;
   const m = $('#modal');
@@ -948,11 +965,17 @@ function renderModalNow() {
   const phases = r?.phases ?? [];
   const target = addTarget(r, filter, p);
 
+  const owners = d?.owner_todos ?? [];
+  // Unassigned or retired phases remain reachable from the default view.
+  const visible = owners.filter(t => filter === 'all' || (filter === 'active'
+    ? t.phase === p.name || !phases.some(x => x.name === t.phase)
+    : t.phase === filter));
   const squad = squadOf(card);
   const col = ([status, label]) => {
     let list = shown.filter((i) => columnOf(i, ticketFor(squad, i)) === status);
     // Queued is in line order: the active slot first, then the queue.
     if (status === 'Queued') list.sort((a, b) => (consoleSpot(a) ?? 1e9) - (consoleSpot(b) ?? 1e9));
+    const mine = visible.filter(t => status === (t.done ? 'Done' : 'Ready'));
     const total = list.length;
     // Done is in the order items were ticked (D29), newest first unless flipped; never by hand.
     if (status === 'Done') {
@@ -962,14 +985,14 @@ function renderModalNow() {
     }
     const canAdd = !locked && status === 'Ready' && target; // new cards start in To do (D42, D44)
     return `<div class="col drop" data-col="${status}">
-      <h3>${label} <span class="n">${total}</span>${status === 'Done' && total > 1 ? `<button class="small addcard" id="doneOrder" title="${state.doneAsc ? 'Oldest first: show newest first' : 'Newest first: show oldest first'} (by when each was ticked)">${state.doneAsc ? '↑' : '↓'}</button>` : ''}${canAdd ? `<button class="small addcard" data-add="${status}" title="New card in ${esc(label)}">＋</button>` : ''}</h3>
+      <h3>${label} <span class="n">${total + mine.length}</span>${status === 'Done' && total > 1 ? `<button class="small addcard" id="doneOrder" title="${state.doneAsc ? 'Oldest first: show newest first' : 'Newest first: show oldest first'} (by when each was ticked)">${state.doneAsc ? '↑' : '↓'}</button>` : ''}${canAdd ? `<button class="small addcard" data-add="${status}" title="New card in ${esc(label)}">＋</button>` : ''}</h3>
       ${state.adding === status && canAdd ? `<form class="adder"><input type="text" placeholder="Title. Then details, a sentence each…" title="New card in ${esc(short(target.phase ?? target.source, 40))}: the first sentence is its title, each further sentence a bullet" maxlength="300" autocomplete="off" aria-label="New card title"></form>` : ''}
-      <ul class="items">${list.map((i) => itemCard(i, { ticket: ticketFor(squad, i), kanban: true })).join('')}${(squad?.tickets ?? []).filter((tk) => !tk.item_id && (SQUAD_COLUMN[tk.stage] ?? (tk.worktree ? 'Done' : null)) === status).map(ticketCard).join('')}</ul>
+      <ul class="items">${list.map((i) => itemCard(i, { ticket: ticketFor(squad, i), kanban: true })).join('')}${(squad?.tickets ?? []).filter((tk) => !tk.item_id && (SQUAD_COLUMN[tk.stage] ?? (tk.worktree ? 'Done' : null)) === status).map(ticketCard).join('')}${ownerRows(mine, filter === 'all' || mine.some(t => !phases.some(x => x.name === t.phase)))}</ul>
       ${status === 'Done' && total > list.length ? `<div class="dim small">latest ${list.length} shown</div>` : ''}
     </div>`;
   };
 
-  const elsewhere = filter === 'all' ? 0 : all.length - shown.length;
+  const elsewhere = filter === 'all' ? 0 : all.length - shown.length + owners.length - visible.length;
   m.innerHTML = `
     <div class="mhead">
       ${titleRow(card)}
@@ -981,16 +1004,18 @@ function renderModalNow() {
       </nav>
       <button class="icon" id="mClose" title="Close (Esc)">✕</button>
     </div>
-    ${state.modalTab === 'board' && (phases.length || archived.length) ? phaseTabs(phases, p, filter, elsewhere, locked, archived.length) : ''}
+    ${state.modalTab === 'board' && (phases.length || archived.length) ? phaseTabs(phases, p, filter, elsewhere, locked, archived.length, owners) : ''}
     ${locked ? '<div class="banner">External project: read-only here. Items can still go to the console.</div>' : ''}
+    ${d?.owner_error ? `<div class="banner">Could not load owner tasks · ${esc(d.owner_error)}</div>` : ''}
     ${state.modalTab === 'board' ? `<div class="mbody">
       ${!r ? '<div class="notice">Loading…</div>'
         : filter === 'archived' ? archivedView(r, locked)
-        : all.length ? `<div class="kanban">${COLUMNS.map(col).join('')}</div>`
+        : all.length ? ''
         : `<div class="notice">No checklist found in this project.
             ${locked ? '' : `<div class="row"><select id="setupAgent" class="small" aria-label="Agent"><option value="claude" ${startPick().agent === 'claude' ? 'selected' : ''}>Claude</option><option value="codex" ${startPick().agent === 'codex' ? 'selected' : ''}>Codex</option><option value="ollama" ${startPick().agent === 'ollama' ? 'selected' : ''}>Ollama</option></select>
               <button class="primary" id="setupPlan" title="Start an agent that looks at what's in the project and writes plan/PLAN.md in Hot Swap's format. It runs alongside the active item, without a Review.">Set up a plan ▸</button></div>`}
             <div class="dim small">Or write <code>plan/PLAN.md</code> yourself: phases as <code>##</code> headings, items as <code>- [ ]</code> lines (HotSwap/docs/plan-template.md).</div></div>`}
+      ${r && filter !== 'archived' && (all.length || owners.length) ? `<div class="kanban">${COLUMNS.map(col).join('')}</div>` : ''}
     </div>` : state.modalTab === 'agents' ? '<div id="modalAgents"></div>' : `<div class="mhist">
       <section>
         <h3>Plan log ${r?.log_source ? `<span class="dim">${esc(r.log_source)}</span>` : ''}</h3>
@@ -1103,6 +1128,18 @@ function renderModalNow() {
     input.onkeydown = (e) => { if (e.key === 'Escape') { e.preventDefault(); closeAdder(); } };
     adder.onsubmit = (e) => { e.preventDefault(); addCard(state.adding, input.value, target, all); };
   }
+  m.querySelectorAll('[data-owner]').forEach(box => {
+    box.onchange = async () => {
+      box.disabled = true;
+      try {
+        await api.setOwnerDone(card.id, box.dataset.owner, box.checked);
+        if (state.selected?.id === card.id) await loadDetail();
+      } catch (e) {
+        box.checked = !box.checked;
+        toast(String(e));
+      } finally { box.disabled = false; }
+    };
+  });
   $('#mClose').onclick = closeModal;
   m.querySelectorAll('[data-mtab]').forEach((b) => { b.onclick = () => { state.modalTab = b.dataset.mtab; renderModal(); }; });
   m.querySelectorAll('[data-pf]').forEach((b) => { b.onclick = () => { state.phaseFilter = b.dataset.pf; renderModal(); }; });
@@ -1378,7 +1415,7 @@ function phaseParts(name) {
 
 /** The phase picker: one tab per phase (the active one marked ●) and All. Click to view a
  *  phase; drop a card on a tab to move it there (D13). */
-function phaseTabs(phases, active, filter, elsewhere, locked, archived = 0) {
+function phaseTabs(phases, active, filter, elsewhere, locked, archived = 0, owners = []) {
   const ed = state.phaseEdit;
   const input = (value, label) => `<form class="ptab pedit"><input type="text" value="${esc(value)}" maxlength="120" size="${Math.max(14, value.length + 2)}" autocomplete="off" aria-label="${label}" placeholder="Phase name"></form>`;
   const tab = (x) => {
@@ -1391,7 +1428,7 @@ function phaseTabs(phases, active, filter, elsewhere, locked, archived = 0) {
     const value = x === active ? 'active' : x.name;
     const on = filter === value || (filter === x.name);
     return `<button class="ptab drop ${on ? 'on' : ''}" data-pf="${esc(value)}" data-phase="${esc(x.name)}" title="${esc(x.name)}${x.done_when ? `\nDone when: ${esc(x.done_when)}` : ''}">
-      ${x === active ? '<span class="cur">●</span>' : ''}${num ? `<span class="num">${esc(num)}</span>` : ''}<span class="lbl">${esc(short(label, 28))}</span><span class="n">${x.open}</span></button>`;
+      ${x === active ? '<span class="cur">●</span>' : ''}${num ? `<span class="num">${esc(num)}</span>` : ''}<span class="lbl">${esc(short(label, 28))}</span><span class="n">${x.open + owners.filter(t => !t.done && t.phase === x.name).length}</span></button>`;
   };
   const last = phases[phases.length - 1];
   const plus = locked || !last ? '' : `<button class="ptab" id="addPhase" title="New phase">＋</button>`;
@@ -1541,12 +1578,18 @@ async function reorderCard(item, target, after, col) {
   loadBoard();
 }
 
-/** A running card, double-clicked (D46): the kanban's Terminal tab, on the agent running it
- *  (the active run's session, else any agent in the project). */
+/** A running card opens its exact pane. Only cards without a pane link
+ *  fall back to the project Terminal tab. */
 function openRunningTerminal(item) {
   const a = [state.console.active, ...state.console.also].find(r => sameRef(r, { project_id: state.selected?.id, item_id: itemKey(item) }));
   const pane = a?.run?.pane;
-  const session = (pane && state.sessions.find((x) => x.pane?.id === pane)) ?? liveHere(state.selected?.id);
+  if (pane) {
+    const session = state.sessions.find(s => s.pane?.id === pane);
+    if (session) openSessionPane(session.session_id, pane);
+    else toast('That session is no longer in this pane');
+    return;
+  }
+  const session = liveHere(state.selected?.id);
   if (session) state.openSession = session.session_id;
   state.modalTab = 'agents';
   renderModal();
@@ -1887,11 +1930,11 @@ function drawConsole() {
       <div><span class="dim">${esc(nameOf(active.project_id))}</span> · ${esc(active.label)}</div>
       ${run ? `<div class="run st-${esc(runSession?.status ?? 'gone')}"><i class="dot"></i>
           ${esc(run.agent)}${run.model ? ' / ' + esc(run.model) : ''} · ${esc(runSession ? (STATUS_WORDS[runSession.status] ?? runSession.status) : 'not running')}${runSession?.pane ? '' : ` · ${esc(run.target)}`}${run.mode === 'auto' ? ' · auto' : run.mode === 'full' ? ' · full access' : ''}
-          ${run.pane && runSession ? paneButton(runSession, active.project_id) : ''}</div>
+          ${run.pane && runSession ? paneButton(runSession) : ''}</div>
           ${rs.ready ? reviewBlock(active, rs) : ''}`
         : `${active.feedback ? `<div class="small sentback">Sent back: ${esc(active.feedback)}</div>` : ''}
         ${here ? `<div class="run st-${esc(here.status)}"><i class="dot"></i>
-            ${esc(here.agent)} · ${esc(STATUS_WORDS[here.status] ?? here.status)} · ${esc(here.name ?? here.pane.label)} ${paneButton(here, active.project_id)}</div>
+            ${esc(here.agent)} · ${esc(STATUS_WORDS[here.status] ?? here.status)} · ${esc(here.name ?? here.pane.label)} ${paneButton(here)}</div>
           <div class="row"><button id="sendHere" class="primary" title="Give this card to the ${esc(here.agent)} already running in ${esc(here.pane.label)}">Send to ${esc(here.agent)} ▸</button></div>` : ''}
         <div class="row startrow">
           <select id="startAgent" class="small" aria-label="Agent"><option value="claude" ${pick.agent === 'claude' ? 'selected' : ''}>Claude</option><option value="codex" ${pick.agent === 'codex' ? 'selected' : ''}>Codex</option><option value="ollama" ${pick.agent === 'ollama' ? 'selected' : ''}>Ollama</option></select>
@@ -2541,7 +2584,7 @@ async function dispatchQueue() {
   }
   const { active, queue } = snapshot;
   const paused = () => settings.auto_route !== state.settings.auto_route || state.touring || state.advancing || state.savingConsole ||
-    state.reviewNote || state.reviewItem || queueSel().length > 1 || state.editing || drag || document.querySelector('dialog[open]');
+    state.reviewNote || state.reviewItem || queueSel().length > 1 || state.editing || drag || document.querySelector('dialog[open]:not(.paneView)');
   if (!queue.length || paused() || active && (!active.run || active.squad)) return;
   if (!inventory || inventory.host !== settings.ollama_host || Date.now() - inventoryAt > 30000) {
     const [models, deps] = await Promise.all([api.agentModels(), api.checkDeps()]);
@@ -2726,28 +2769,16 @@ function wireQuestions(root, drafts = state.qDrafts ?? {}) {
 /** The path in a `git status --porcelain` line (`XY path`, `XY old -> new`). */
 const porcelainPath = (l) => { const p = l.slice(3); const i = p.lastIndexOf(' -> '); return i >= 0 ? p.slice(i + 4) : p; };
 
-/** `projectId`: the button opens that project's Terminal tab on this agent (the Active slot),
- *  instead of switching tmux to the pane. */
-function paneButton(s, projectId = null) {
+function paneButton(s) {
   if (!s.pane) return '';
-  if (projectId) return `<button class="small" data-open-term="${esc(projectId)}" data-sid="${esc(s.session_id)}" title="Open ${esc(nameOf(projectId))}'s Terminal tab on this agent (tmux ${esc(s.pane.target)})">pane ${esc(s.pane.label)}</button>`;
-  return `<button class="small" data-pane="${esc(s.pane.id)}" data-label="${esc(s.pane.label)}" title="Switch tmux to ${esc(s.pane.target)}">pane ${esc(s.pane.label)}</button>`;
+  return `<button class="small" data-pane="${esc(s.pane.id)}" data-sid="${esc(s.session_id)}" title="View only pane ${esc(s.pane.target)} fullscreen">pane ${esc(s.pane.label)}</button>`;
 }
 
-/** The kanban's Terminal tab for a project, on one of its agents (from the Active slot); clicking again closes it. */
-function openTerminalFor(projectId, sessionId) {
-  const card = state.cards.get(projectId);
-  if (!card) { toast('That project is gone'); return; }
-  // Already showing this project's Terminal tab: a second click closes the panel.
-  if (state.modal && state.selected?.id === card.id && state.modalTab === 'agents' && !settingsOpen()) { closeModal(); return; }
-  closeSettings();
-  if (card.group && state.sandbox !== card.group) openSandbox(card.group);
-  else if (!card.group && state.sandbox) openSandbox(null);
-  if (state.selected?.id !== card.id) board.select(card.id);
-  if (!state.selected) return;
-  state.openSession = sessionId;
-  state.modalTab = 'agents';
-  if (state.modal) renderModal(); else openModal();
+function openSessionPane(id, pane) {
+  const current = () => state.sessions.find(s => s.session_id === id && s.pane?.id === pane);
+  const session = current();
+  if (!session) { toast('That session is no longer in this pane'); return; }
+  showPane(session, current);
 }
 
 const TOAST_VIA = { queue: 'Queued in Codex', 'queue-closed': 'Queued in Codex: that session isn’t open, so it gets it when you resume it', tmux: 'Typed into the session' };
@@ -2894,9 +2925,10 @@ function renderAgentsInto(el, card) {
   const termFocus = focusedTerm(el);
   // `live` false: the same markup with the status left out, to tell a status change (patched
   // in place below) from a real change (redrawn).
+  const expanded = mine.find(s => s.session_id === state.openSession) ?? (state.openSession === '' ? null : mine[0]);
   const build = (live) => `<ul class="agents">${mine.map((s) => {
       const status = live ? s.status : '';
-      const open = state.openSession === s.session_id || (state.openSession !== '' && s === mine[0]);
+      const open = s === expanded;
       const term = open && s.pane && el.id === 'modalAgents';
       const waiting = s.messages.filter((m) => !m.delivered_at);
       const lastSent = [...s.messages].reverse().find((m) => m.delivered_at);
@@ -2991,10 +3023,8 @@ document.addEventListener('wheel', (e) => {
 }, { passive: false });
 
 document.addEventListener('click', (e) => {
-  const open = e.target.closest('[data-open-term]');
-  if (open) { e.stopPropagation(); openTerminalFor(open.dataset.openTerm, open.dataset.sid); return; }
   const pane = e.target.closest('[data-pane]');
-  if (pane) { e.stopPropagation(); guard(api.focusPane(pane.dataset.pane)).then(() => toast(`tmux: switched to pane ${pane.dataset.label ?? pane.dataset.pane}`)); return; }
+  if (pane) { e.stopPropagation(); openSessionPane(pane.dataset.sid, pane.dataset.pane); return; }
   const head = e.target.closest('[data-session]');
   if (head) {
     // '' = explicitly closed (null = default: a lone session starts open)

@@ -910,3 +910,41 @@ body.mobile #newProject label, body.mobile #newProject .row { min-height: 44px; 
 #vitals { display: inline-flex; gap: 10px; align-items: center; }
 #vitals .meter[hidden] { display: none; }
 #vitals.duo .meter { grid-template-columns: 18px 56px 30px 10px; gap: 4px; }
+
+/* D67: one tmux split, independent of the dashboard and the host's terminal. */
+dialog.paneView {
+  margin: 0; padding: 0; border: 0; color: var(--ink); background: var(--bg);
+  width: 100%; max-width: none; height: 100%; height: 100dvh; max-height: none;
+}
+.paneView[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.paneView header, .paneView footer, .paneTools { display: flex; align-items: center; gap: 8px; }
+.paneView header, .paneView footer { background: var(--panel); padding: 12px 18px; }
+.paneView header { border-bottom: 1px solid var(--line); gap: 16px; }
+.paneWho { min-width: 0; flex: 1; }
+.paneWho > * { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.paneView button { min-height: 36px; min-width: 36px; }
+.paneView button[aria-pressed=true] { color: var(--accent); border-color: var(--accent); }
+.paneView pre {
+  margin: 0; padding: 16px 20px; font-family: inherit; line-height: 1.45; overflow: auto;
+  white-space: pre-wrap; overflow-wrap: anywhere; overscroll-behavior: contain;
+  user-select: text; -webkit-user-select: text; outline-offset: -2px;
+}
+.paneView pre.nowrap { white-space: pre; }
+.paneView footer { justify-content: space-between; border-top: 1px solid var(--line); font-size: 12px; padding-block: 7px; }
+.paneView [role=status] { color: var(--accent); }
+@media (max-width: 650px) {
+  .paneView header { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
+  .paneView button { min-height: 42px; }
+  .paneTools { order: 1; width: 100%; }
+  .paneTools button { flex: 1; }
+  .paneView pre { padding: 10px 12px; }
+}
+
+.col ul.items li.owner-divider {
+  margin-top: 14px; padding: 8px 0 2px; border: 0; border-top: 1px solid var(--accent);
+  background: none; color: var(--accent); font-size: 12px; font-weight: 600; overflow-wrap: anywhere;
+}
+.owner-task label { display: flex; gap: 6px; align-items: flex-start; cursor: pointer; width: 100%; font-size: 13px; overflow-wrap: anywhere; }
+.owner-task input { flex: none; accent-color: var(--accent); }
+.owner-task small { display: block; margin-top: 3px; }
+.owner-task input:checked + span { text-decoration: line-through; }

@@ -54,6 +54,7 @@ function webTermOpen(pane, cols, rows, onEvent) {
 
 export const api = {
   board: () => invoke('get_board'),
+  setOwnerDone: (id, todo, done) => invoke('set_owner_done', { id, todo, done }),
   detail: (id) => invoke('project_detail', { id }),
   setGroupLayout: (id, layout) => invoke('set_group_layout', { id, layout }),
   browseDir: (path, hidden = false) => invoke('browse_dir', { path, hidden }),
@@ -141,7 +142,7 @@ export const api = {
   undoAccept: () => invoke('undo_accept'),
   questions: () => invoke('get_questions'),
   answerQuestion: (id, text) => invoke('answer_question', { id, text }),
-  focusPane: (pane) => invoke('focus_pane', { pane }),
+  capturePane: (pane) => invoke('capture_pane', { pane }),
   addHistory: (entry) => invoke('add_history', { entry }),
   /** Web server only: its release, updates and auto-update (null in the desktop app). */
   server: () => (web ? fetch('/api/_server', { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : null)) : Promise.resolve(null)),

@@ -55,6 +55,7 @@ fn main() {
     let store = Store::open(&default_data_dir()).expect("could not open the Hot Swap data dir");
     let settings_root = store.state.settings.projects_root.clone();
     let root = hotswap_core::resolve_root(settings_root.as_deref());
+    hotswap_core::irc::spawn(store.dir());
     hotswap_core::limits::spawn_watchdog(store.dir().to_path_buf(), root.clone(), home());
     tauri::Builder::default()
         .manage(App { store: Mutex::new(store), root, terms: Mutex::default() })
@@ -81,6 +82,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_board,
             project_detail,
+            set_owner_done,
             set_next_step,
             set_hidden,
             check_root,
@@ -145,6 +147,7 @@ fn main() {
             limit_guard,
             set_limit_guard,
             limit_resume_now,
+            capture_pane,
             focus_pane,
             add_history
         ])

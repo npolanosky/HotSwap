@@ -4,7 +4,10 @@
 
 pub mod board;
 pub mod browse;
+pub mod chat;
+pub mod owner;
 pub mod check;
+pub mod irc;
 pub mod cli;
 pub mod codex;
 pub mod create;

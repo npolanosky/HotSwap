@@ -1,4 +1,4 @@
-//! `hotswap log|ask|questions`: how agents post back to Hot Swap. The app binary runs this
+//! `hotswap log|ask|questions|chat`: how agents post back to Hot Swap. The app binary runs this
 //! instead of opening its window when given one of these commands. Appends to the project
 //! history and the question list in Hot Swap's data dir; it never touches a repo or `state.json`.
 
@@ -9,6 +9,13 @@ use crate::{default_data_dir, sessions::project_of, store::now_utc, HistoryEntry
 
 const USAGE: &str = "hotswap: post back to Hot Swap (the user's project board)
 
+  hotswap todo add TEXT [--item ID | --phase NAME]    nonblocking task for the owner
+  hotswap todo list
+  hotswap chat [read|watch|info]
+      Current project claims and recent messages, live updates or local IRC connection details.
+  hotswap chat say TEXT
+  hotswap chat claim PATH... | release [PATH...]
+      Coordinate project-relative edits. Refresh claims within 15 minutes.
   hotswap log --tried TEXT [--outcome TEXT] [--next TEXT] [--item ID] [--link REF]
       Add to the project's history: what you tried or changed, what happened, what's next.
   hotswap ask TEXT
@@ -35,7 +42,7 @@ fn die(msg: &str) -> ! {
 /// If the process was started with a CLI command, run it and exit. Otherwise return.
 pub fn run_if_command() {
     let cmd = std::env::args().nth(1).unwrap_or_default();
-    if ["log", "ask", "questions", "squad", "--help", "help"].contains(&cmd.as_str()) {
+    if ["log", "ask", "questions", "todo", "chat", "squad", "--help", "help"].contains(&cmd.as_str()) {
         main();
         exit(0);
     }
@@ -51,7 +58,7 @@ fn main() {
             Some(k) if ["here", "wait"].contains(&k) => {
                 flags.insert(k.to_string(), String::from("1"));
             }
-            Some(k) if ["tried", "outcome", "next", "item", "link", "project", "actor", "worker", "model", "file", "base", "job", "kind", "note", "lines"].contains(&k) => {
+            Some(k) if ["tried", "outcome", "next", "item", "link", "project", "actor", "worker", "model", "file", "base", "job", "kind", "note", "lines", "phase"].contains(&k) => {
                 let v = args.next().unwrap_or_else(|| die(&format!("--{k} needs a value")));
                 flags.insert(k.to_string(), v);
             }
@@ -59,14 +66,18 @@ fn main() {
             None => words.push(a),
         }
     }
-    if !["log", "ask", "questions", "squad"].contains(&cmd.as_str()) {
+    if !["log", "ask", "questions", "todo", "chat", "squad"].contains(&cmd.as_str()) {
         return println!("{USAGE}");
     }
     let get = |k: &str| flags.get(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
 
     let store = Store::open(&default_data_dir()).unwrap_or_else(|e| die(&format!("can't open Hot Swap's data: {e}")));
     let root = crate::resolve_root(store.state.settings.projects_root.as_deref());
+    let worker = if cmd == "chat" || cmd == "todo" {
+        std::env::current_dir().ok().and_then(|cwd| crate::chat::worker(store.dir(), &cwd))
+    } else { None };
     let name = get("project")
+        .or_else(|| worker.as_ref().and_then(|(id, _)| store.by_id(id).map(|(name, _)| name.clone())))
         .or_else(|| std::env::current_dir().ok().and_then(|d| project_of(&root, &d)))
         .unwrap_or_else(|| die("not inside a project folder; use --project NAME"));
     let id = store.state.projects.get(&name).map(|m| m.id.clone()).unwrap_or_else(|| die(&format!("Hot Swap has no project called {name}")));
@@ -82,6 +93,24 @@ fn main() {
         _ => codex.or(claude),
     };
 
+    let pane = env("TMUX_PANE");
+    let nick = match worker {
+        Some((_, job)) => crate::chat::worker_nick(&job),
+        None => crate::chat::nick(&actor, session.as_deref().or(pane.as_deref())),
+    };
+    if cmd == "chat" {
+        if let Err(e) = crate::chat::command(store.dir(), &id, &nick, &words) { die(&e.to_string()); }
+        return;
+    }
+    if cmd == "todo" {
+        let records = crate::records::read(&root.join(&name));
+        let current = running(&store, &id).and_then(|a| a.item_id.as_deref());
+        let result = crate::owner::command(store.dir(), &id, &records, &words, get("item"), get("phase"), current);
+        return match result {
+            Ok(msg) => println!("{msg}"),
+            Err(e) => die(&e.to_string()),
+        };
+    }
     if cmd == "squad" {
         let external = store.state.projects.get(&name).is_some_and(|m| m.external);
         match squad(&name, &id, &root.join(&name), external, &actor, &words, &get) {
@@ -103,6 +132,7 @@ fn main() {
                 None => running(&store, &id),
             };
             let item = active.and_then(|a| a.item_id.clone()).or(requested);
+            let status = format!("Handoff {}. Claims released.", item.as_deref().unwrap_or("project task"));
             store.append_history(&HistoryEntry {
                 at: now_utc(),
                 actor,
@@ -113,11 +143,18 @@ fn main() {
                 next: get("next").unwrap_or_default(),
                 link: get("link"),
             }).map(|()| {
+                crate::chat::event(store.dir(), &id, &nick, &status, true);
                 snapshot(&store, &id, &root.join(&name), active);
                 format!("Logged to {name}.{}", to_review(active, &root.join(&name)))
             })
         }
-        "ask" => store.ask(&id, &actor, session.as_deref(), get("item").or_else(|| running(&store, &id).and_then(|a| a.item_id.clone())).as_deref(), &words.join(" ")).map(|_| format!("Asked on {name}. The answer will be sent to you.")),
+        "ask" => {
+            let item = get("item").or_else(|| running(&store, &id).and_then(|a| a.item_id.clone()));
+            store.ask(&id, &actor, session.as_deref(), item.as_deref(), &words.join(" ")).map(|_| {
+                crate::chat::event(store.dir(), &id, &nick, &format!("{} waiting for the user", item.as_deref().unwrap_or("Project task")), false);
+                format!("Asked on {name}. The answer will be sent to you.")
+            })
+        }
         _ => Ok(store
             .questions()
             .into_iter()
@@ -193,6 +230,9 @@ fn squad(name: &str, id: &str, repo: &std::path::Path, external: bool, actor: &s
         }
         "say" => {
             sq.post(actor, &get("job").unwrap_or_default(), &get("kind").unwrap_or_else(|| "say".into()), &rest(1))?;
+            if get("kind").as_deref().is_none_or(|k| k == "say") {
+                crate::chat::event(&default_data_dir(), id, "hotswap", &format!("Squad {actor} · {}", rest(1)), false);
+            }
             "posted".into()
         }
         "move" => {

@@ -39,6 +39,8 @@ async fn get_board(app: State<'_, App>) -> Res<BoardReply> {
 
 #[derive(Serialize)]
 struct Detail {
+    owner_todos: Vec<hotswap_core::owner::Todo>,
+    owner_error: Option<String>,
     records: Records,
     history: Vec<HistoryEntry>,
     /// When each Done item was ticked (`source#id` → Unix seconds), for the Done column's order.
@@ -50,11 +52,22 @@ async fn project_detail(app: State<'_, App>, id: String) -> Res<Detail> {
     let store = app.store.lock().map_err(err)?;
     let (name, _) = store.by_id(&id).ok_or("unknown project")?;
     let dir = app.root.join(name);
+    let owners = hotswap_core::owner::read(store.dir(), &id);
+    let owner_error = owners.as_ref().err().map(err);
     let history = store.history().into_iter().filter(|h| h.project_id == id).collect();
     drop(store);
     let records = records::read(&dir);
     let done_at = records::done_times(&dir, &records.items);
-    Ok(Detail { records, history, done_at })
+    let mut owner_todos = owners.unwrap_or_default();
+    hotswap_core::owner::resolve(&mut owner_todos, &records);
+    Ok(Detail { records, history, done_at, owner_todos, owner_error })
+}
+
+#[tauri::command]
+fn set_owner_done(app: State<'_, App>, id: String, todo: String, done: bool) -> Res<()> {
+    let store = app.store.lock().map_err(err)?;
+    store.by_id(&id).ok_or("unknown project")?;
+    hotswap_core::owner::set_done(store.dir(), &id, &todo, done).map_err(err)
 }
 
 /// Change one project's meta and save.
@@ -781,6 +794,8 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     record_start(&mut store, &active, &run, req.route.is_some());
     store.save().map_err(err)?;
     let agent = run.agent.key();
+    hotswap_core::chat::event(store.dir(), &active.project_id, "hotswap",
+        &format!("Started {agent} on {}", active.item_id.as_deref().unwrap_or("project task")), false);
     store
         .append_history(&HistoryEntry {
             at: now_utc(),
@@ -837,6 +852,7 @@ async fn start_side(app: State<'_, App>, req: SideRun) -> Res<String> {
     let ollama = app.store.lock().map_err(err)?.state.settings.ollama_host.clone();
     let run = tauri::async_runtime::spawn_blocking(move || start::start(&dir, &n, agent, mode, &prompt, model.as_deref(), ollama.as_deref())).await.map_err(err)?.map_err(err)?;
     let who = req.agent.key();
+    hotswap_core::chat::event(&data_dir(&app)?, &req.project_id, "hotswap", &format!("Started {who} on a side task"), false);
     app.store
         .lock()
         .map_err(err)?
@@ -1081,7 +1097,7 @@ async fn decide_run(app: State<'_, App>, d: Decision) -> Res<String> {
             let agent = run.agent.harness();
             // Name the card: a session may have worked on several.
             let card = active.item_id.as_deref().and_then(|k| k.split('#').nth(1)).map(|id| format!(" ({id})")).unwrap_or_default();
-            let text = format!("Review: sent back{card}. {note}");
+            let text = format!("Review: sent back{card}. {note}\n{}", hotswap_core::chat::instructions(&cli_path()));
             let sid = sid.clone();
             let sent = tauri::async_runtime::spawn_blocking(move || deliver(&root, &data, &sid, agent, &text)).await.map_err(err)??;
             said = format!(" Sent to the session ({}).", sent.via);
@@ -1104,6 +1120,8 @@ async fn decide_run(app: State<'_, App>, d: Decision) -> Res<String> {
         }
     }
     store.save().map_err(err)?;
+    hotswap_core::chat::event(store.dir(), &active.project_id, "hotswap",
+        &format!("{} {}", if d.accept { "Accepted" } else { "Sent back" }, active.item_id.as_deref().unwrap_or("project task")), false);
     let range = match (&run.base, hotswap_core::check::head(&app.root.join(&name))) {
         (Some(b), Some(h)) if *b != h => Some(format!("{}..{}", &b[..b.len().min(9)], &h[..h.len().min(9)])),
         _ => None,
@@ -1260,6 +1278,11 @@ fn set_limit_guard(app: State<'_, App>, enabled: bool, threshold: f64) -> Res<ho
 fn limit_resume_now(app: State<'_, App>) -> Res<hotswap_core::limits::Guard> {
     let dir = data_dir(&app)?;
     hotswap_core::limits::resume_now(&dir, &hotswap_core::usage::read_all(&dir)).map_err(err)
+}
+
+#[tauri::command]
+fn capture_pane(pane: String) -> Res<hotswap_core::term::Snapshot> {
+    hotswap_core::term::capture(&pane).map_err(err)
 }
 
 /// Switch tmux to a session's pane. Types nothing into it.
@@ -1556,7 +1579,12 @@ async fn edit_phase(app: State<'_, App>, action: String, change: PhaseEdit) -> R
     let phase = change.phase.as_deref();
     match (action.as_str(), phase) {
         ("add", _) => records::add_phase(&dir, &change.source, phase, &change.name).map(|_| "added".into()),
-        ("rename", Some(p)) => records::rename_phase(&dir, &change.source, p, &change.name).map(|_| "renamed".into()),
+        ("rename", Some(p)) => {
+            let renamed = records::rename_phase(&dir, &change.source, p, &change.name).map_err(err)?;
+            hotswap_core::owner::rename_phase(store.dir(), &change.project_id, p, &renamed.name)
+                .map_err(|e| format!("Phase renamed but owner tasks could not be updated ({e})"))?;
+            return Ok("renamed".into());
+        }
         ("remove", Some(p)) => records::remove_phase(&dir, &change.source, p).map(|r| if r == records::Removed::Archived { "archived" } else { "removed" }.into()),
         _ => return Err("unknown phase edit".into()),
     }
@@ -1631,7 +1659,7 @@ async fn review_item(app: State<'_, App>, r: ItemReview) -> Res<String> {
     };
     if let (false, Some(sid)) = (r.accept, &r.session_id) {
         let (root, data) = (app.root.clone(), data_dir(&app)?);
-        let text = format!("Review: sent back ({id}). {note}");
+        let text = format!("Review: sent back ({id}). {note}\n{}", hotswap_core::chat::instructions(&cli_path()));
         let sid = sid.clone();
         let sent = tauri::async_runtime::spawn_blocking(move || deliver(&root, &data, &sid, "claude", &text)).await.map_err(err)??;
         said.push_str(&format!(" Sent to the session ({}).", sent.via));
@@ -1658,6 +1686,8 @@ async fn review_item(app: State<'_, App>, r: ItemReview) -> Res<String> {
             store.save().map_err(err)?;
         }
     }
+    hotswap_core::chat::event(&data_dir(&app)?, &r.project_id, "hotswap",
+        &format!("{} {id}", if r.accept { "Accepted" } else { "Sent back" }), false);
     app.store.lock().map_err(err)?.append_history(&HistoryEntry {
         at: now_utc(),
         actor: "me".into(),

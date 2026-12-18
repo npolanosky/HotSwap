@@ -1,5 +1,35 @@
 # Progress
 
+## 2026-12-18 D65 Owner to-dos
+
+- Added `hotswap todo add` and `todo list`, agent guidance and a separate per-project file for owner actions. Explicit card links follow phase moves. Locked updates protect simultaneous writes and retries skip matching open tasks.
+- The board separates owner actions under For you in To do and Done. Checking and reopening them leaves plan files, agent scheduling and decisions alone.
+- An initial build caught a prompt quoting error. Fixed it and preserved plan setup when only owner tasks exist. The sandbox blocked loopback, so the browser checks ran with a temporary project on an isolated loopback server.
+- Passed 98 Rust tests (one ignored), eight router tests, the web builds and Chromium checks for phase filtering, renaming, missing plans, escaped titles, completion and reopening.
+- Handoff for review. Desktop runtime unverified. No install or deployment.
+
+## 2026-12-18 D67 Fullscreen view of a single pane
+
+- D67 already had a done marker, but the earlier handoff concerned a release. Reproduced the missing behavior in Chromium. Opening the active pane link attached a whole-window terminal and changed the host's selected split.
+- Pane links now open a fullscreen, read-only viewer backed by exact tmux pane captures with up to 500 lines of scrollback. Added wrapping, adjustable text, pause and resume, and automatic pause for scrollback and selection. It stops on session or pane changes. The project Terminal tab remains interactive and expands only one session at a time.
+- Verified with an isolated tmux server, two real splits and fixture session metadata in Chromium. Checked live updates, text safety, neighbor exclusion, focus, no extra tmux sessions, desktop and phone widths, pause/resume, size, wrapping, closing a pane and Escape. Both builds (web and frontend), 96 standard Rust tests and eight JS tests passed. The separate IRC socket test was skipped in this run.
+- Handoff. Left the existing done marker intact. Native desktop shell and physical mobile devices were not tested. No commit or deployment.
+
+
+## 2026-12-18 D60 Follow-up on peer updates
+
+- Two deliveries of the card were logged before its first handoff. D60 was marked done during this pass. Left its status intact.
+- The CLI now returns new peer messages on successful posts, claims and releases, with a separate position per agent and project. A failed claim or passive watch cannot consume pending reports. Read includes retained unread messages beyond the normal 20 and warns on history rollover. Updated the agent skill and README.
+- Handoff. Passed 95 standard Rust tests, the separate two-client IRC test and the web build. Exercised the built CLI with two simulated agents, a conflicting claim and 24 reports. No live provider run or deployment. Agents still need to check in or watch for ongoing updates.
+
+
+## 2026-12-18 D60 Project IRC and agent coordination
+
+- Added a password-protected loopback IRC listener to both app entry points. Each project ID maps to one channel. The CLI and IRC clients share a bounded local journal. Agents can read, watch, post, claim related paths atomically, renew claims and release them. Claims expire after 15 minutes and are advisory.
+- Updated the bundled skills, start and send-back prompts, and squad workers. Codex squad workers receive write access to the chat directory. Lifecycle events post automatically, including handoffs and squad transitions. Worktree commands locate the parent project. Peer messages are untrusted reports.
+- Verified 94 core, fixture and web tests plus a separately run loopback test with two clients. Tested concurrent claims, replay, authentication, channel isolation, worker CLI access, release on handoff and the web build. Desktop build unavailable here because WebKitGTK 4.1 is absent.
+- Handoff for review. The skill asks agents to check and post throughout each task. The app cannot force ongoing agent participation or prevent edits outside the claim protocol. No real agent run, installed skill change, commit or deployment.
+
 ## 2026-12-18 D58 Duplicate delivery follow-up
 
 - The board logged two sends for D58 two seconds apart before the first handoff. The cause of those historical sends is unconfirmed. Found a gap where a stale board could restore a pre-launch queue after a manual Start or Send. Both now advance the same persisted counter as automatic launches. Manual requests verify the selected card and counter before applying the user’s choices.

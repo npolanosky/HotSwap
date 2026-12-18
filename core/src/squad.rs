@@ -91,6 +91,8 @@ pub fn valid_job(job: &str) -> bool {
 
 /// One project's squad.
 pub struct Squad {
+    data: PathBuf,
+    project_id: String,
     pub dir: PathBuf,
     pub repo: PathBuf,
     /// Worker binaries; tests point these at fakes.
@@ -104,6 +106,8 @@ pub struct Squad {
 impl Squad {
     pub fn new(data_dir: &Path, project_id: &str, repo: &Path) -> Squad {
         Squad {
+            data: data_dir.into(),
+            project_id: project_id.into(),
             dir: data_dir.join("squad").join(project_id),
             repo: repo.to_path_buf(),
             codex_bin: "codex".into(),
@@ -230,6 +234,8 @@ impl Squad {
             t.note = note.into();
             t.history.push((stage.into(), now_utc(), note.into()));
         })?;
+        crate::chat::event(&self.data, &self.project_id, &crate::chat::worker_nick(job),
+            &format!("Squad {job} → {stage}"), stage != "running");
         let kind = match stage { "running" => "start", "review" | "done" => "done", "failed" => "error", _ => "stage" };
         self.post(by, job, kind, &format!("{job} → {stage}{}", if note.is_empty() { String::new() } else { format!(" · {note}") }))?;
         Ok(t)
@@ -373,7 +379,7 @@ impl Squad {
     fn command(&self, t: &Ticket, wt: &Path, prompt: &str) -> Vec<String> {
         let last = self.ticket_dir(&t.job).join("last.txt").to_string_lossy().into_owned();
         let mut cmd = match t.worker {
-            Worker::Codex => vec![self.codex_bin.clone(), "exec".into(), "--json".into(), "-s".into(), "workspace-write".into(), "-C".into(), wt.to_string_lossy().into_owned(), "-o".into(), last],
+            Worker::Codex => vec![self.codex_bin.clone(), "exec".into(), "--json".into(), "-s".into(), "workspace-write".into(), "-C".into(), wt.to_string_lossy().into_owned(), "--add-dir".into(), self.data.join("chat").to_string_lossy().into_owned(), "-o".into(), last],
             // Auto mode as D7: routine steps go ahead, never a full bypass.
             Worker::Claude => vec![self.claude_bin.clone(), "-p".into(), "--output-format".into(), "stream-json".into(), "--verbose".into(), "--permission-mode".into(), "auto".into()],
         };
@@ -393,7 +399,9 @@ impl Squad {
         }
         let wt = PathBuf::from(t.worktree.clone().expect("prepared"));
         let td = self.ticket_dir(job);
-        let prompt = format!("{}{RULES}", fs::read_to_string(td.join("ticket.md")).unwrap_or_else(|_| t.title.clone()));
+        let cli = crate::cli::exe_path().unwrap_or_else(|| "hotswap".into());
+        let prompt = format!("{}{RULES}\n{} Run chat commands from this worktree. Only the lead logs the board handoff.",
+            fs::read_to_string(td.join("ticket.md")).unwrap_or_else(|_| t.title.clone()), crate::chat::instructions(&cli));
         let agent = format!("{}:{job}", if t.worker == Worker::Codex { "codex" } else { "claude" });
         self.update(job, |t| t.pid = Some(std::process::id()))?;
         self.set_stage(job, "running", "", "squad")?;

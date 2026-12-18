@@ -92,6 +92,7 @@ fn main() {
     let store = Store::open(&default_data_dir()).expect("could not open the Hot Swap data dir");
     let settings_root = store.state.settings.projects_root.clone();
     let root = hotswap_core::resolve_root(settings_root.as_deref());
+    hotswap_core::irc::spawn(store.dir());
     hotswap_core::limits::spawn_watchdog(store.dir().to_path_buf(), root.clone(), home());
     let app: &'static App = Box::leak(Box::new(App {
         store: Mutex::new(store),

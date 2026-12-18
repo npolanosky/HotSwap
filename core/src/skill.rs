@@ -150,6 +150,10 @@ mod tests {
         assert!(s.claude && s.codex && s.current && s.extras);
         let text = fs::read_to_string(home.join(".claude/skills/hotswap/SKILL.md")).unwrap();
         assert!(text.contains("\n/x/hotswap log --tried") && !text.contains("{cli}") && text.starts_with("---\nname: hotswap"));
+        assert!(text.contains("/x/hotswap chat read") && text.contains("/x/hotswap chat claim"));
+        for skill in ["hotswap-commit-all", "hotswap-deploy"] {
+            assert!(render_skill(skill, "/x/hotswap").contains("/x/hotswap chat read"));
+        }
         // A new command path makes it stale until reinstalled; reinstalling is fine.
         assert!(!status(&home, "/y/hotswap").current);
         assert!(install(&home, "/y/hotswap").unwrap().current);
