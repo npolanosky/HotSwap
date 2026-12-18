@@ -12,6 +12,7 @@ pub mod deps;
 pub mod directory;
 pub mod inbox;
 pub mod integrations;
+pub mod limits;
 pub mod models;
 pub mod pasted;
 pub mod records;

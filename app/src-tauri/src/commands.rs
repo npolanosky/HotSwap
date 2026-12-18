@@ -1059,6 +1059,25 @@ fn get_usage(app: State<'_, App>) -> Res<hotswap_core::usage::AllUsage> {
     Ok(hotswap_core::usage::read_all(&dir))
 }
 
+/// The limit guard (D50): settings, agents held at the limit, sessions paused for it.
+#[tauri::command]
+fn limit_guard(app: State<'_, App>) -> Res<hotswap_core::limits::Status> {
+    let dir = data_dir(&app)?;
+    Ok(hotswap_core::limits::status(&dir, &hotswap_core::usage::read_all(&dir)))
+}
+
+#[tauri::command]
+fn set_limit_guard(app: State<'_, App>, enabled: bool, threshold: f64) -> Res<hotswap_core::limits::Guard> {
+    hotswap_core::limits::set(&data_dir(&app)?, enabled, threshold).map_err(err)
+}
+
+/// Stop pausing until the current limit resets, and resume the paused sessions now.
+#[tauri::command]
+fn limit_resume_now(app: State<'_, App>) -> Res<hotswap_core::limits::Guard> {
+    let dir = data_dir(&app)?;
+    hotswap_core::limits::resume_now(&dir, &hotswap_core::usage::read_all(&dir)).map_err(err)
+}
+
 /// Switch tmux to a session's pane. Types nothing into it.
 #[tauri::command]
 fn focus_pane(pane: String) -> Res<()> {

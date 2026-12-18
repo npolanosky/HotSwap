@@ -1715,6 +1715,9 @@ function quietFor(rs) {
 async function advanceQueue(prev) {
   const next = state.console.queue[0];
   if (!next || state.console.active?.run) return false;
+  const held = prev?.agent ?? startPick().agent;
+  if (limitHeld(held)) { state.queueHeld = { prev, agent: held }; return false; } // D50: waits for the reset
+  state.queueHeld = null;
   state.console.queue.shift();
   park(); // docked, never started: still next
   state.console.active = next;
@@ -2333,7 +2336,12 @@ function renderUsagePanel() {
       <div class="resets">${esc(resetText(key, u[key]))}${u.pace?.[key] ? `<br>${esc(paceText(u.pace[key]))}` : ''}</div>`).join('')}
   </section>`; };
   const panel = $('#usagePanel');
-  panel.innerHTML = shown.map(section).join('');
+  panel.innerHTML = shown.map(section).join('') + limitPanelHtml();
+  $('#limitResume')?.addEventListener('click', async (e) => {
+    e.target.disabled = true;
+    try { await guard(api.limitResumeNow()); toast('Resuming the paused sessions'); state.limits = await api.limitGuard(); } catch {}
+    renderUsagePanel();
+  });
   panel.querySelectorAll('section').forEach((sec) => {
     const u = all[sec.dataset.agent];
     sec.querySelectorAll('.meter[data-k]').forEach((m) => { fillMeter(m, u?.[m.dataset.k]); fillPace(m.querySelector('.pace'), u?.pace?.[m.dataset.k]); });
@@ -2354,7 +2362,9 @@ function renderVitals(all) {
   fillMeter($('#vitals .meter'), w);
   const pace = src ? all[src[0]].pace?.five_hour : null;
   fillPace($('#vitals .pace'), pace);
-  vitals.title = w ? `${src[1]} 5-hour: ${resetText('five_hour', w)}${pace ? `\n${paceText(pace)}` : ''}\nClick for the rest.` : 'Plan usage: click for details';
+  const lim = limitSummary();
+  vitals.classList.toggle('limitpaused', !!lim);
+  vitals.title = (w ? `${src[1]} 5-hour: ${resetText('five_hour', w)}${pace ? `\n${paceText(pace)}` : ''}\nClick for the rest.` : 'Plan usage: click for details') + (lim ? `\n\nLimit guard: ${lim}` : '');
   if (usageOpen()) renderUsagePanel();
 }
 
@@ -2374,7 +2384,43 @@ document.addEventListener('pointerdown', (e) => {
 });
 
 async function pollUsage() {
+  try { state.limits = await api.limitGuard(); } catch { /* keep the last */ }
   try { renderVitals(await api.usage()); } catch { renderVitals(null); }
+}
+
+// ---------- limit guard (D50) ----------
+// The server pauses agents near the plan's usage limit (a Claude Code hook) and types a resume
+// prompt into each once the limit resets. Here: the queue waits meanwhile, and the state shows.
+
+const AGENT_NAMES = { claude: 'Claude', codex: 'Codex' };
+/** Is `agent`'s usage past the guard's threshold? Then queued items wait for the reset. */
+const limitHeld = (agent) => !!state.limits?.holds?.some((h) => h.agent === (agent === 'ollama' ? '' : agent ?? 'claude'));
+/** Was this session paused for the limit (waiting to be resumed)? */
+const limitPaused = (session) => !!session && !!state.limits?.paused?.some((p) => p.session_id === session.session_id);
+const clock = (sec) => new Date(sec * 1000).toLocaleString([], { weekday: sec - Date.now() / 1000 > 86400 ? 'short' : undefined, hour: 'numeric', minute: '2-digit' });
+
+function limitSummary() {
+  const L = state.limits;
+  if (!L) return '';
+  const held = L.holds.map((h) => `${AGENT_NAMES[h.agent] ?? h.agent} ${h.window === 'five_hour' ? '5-hour' : 'weekly'} at ${Math.round(h.used)}%: paused until ${clock(h.until)} (in ${untilText(h.until)})`);
+  const n = L.paused.length;
+  return [...held, n ? `${n} session${n === 1 ? '' : 's'} waiting to resume${L.paused[0] ? ` (next at ${clock(L.paused[0].until)})` : ''}` : ''].filter(Boolean).join('\n');
+}
+
+function limitPanelHtml() {
+  const L = state.limits;
+  if (!L) return '';
+  const g = L.guard;
+  const busy = L.holds.length || L.paused.length;
+  const kinds = { paused: 'paused', hit: 'hit the limit', override: 'you took over', resumed: 'resumed', dropped: 'not resumed' };
+  const sess = (id) => { const s = state.sessions?.find((x) => x.session_id === id); return s ? (workingIn(s) ?? s.name ?? id.slice(0, 8)) : id.slice(0, 8); };
+  const ev = L.events.slice(0, 4).map((e) => `<li>${esc(since(new Date(e.at * 1000).toISOString()))} · ${esc(sess(e.session_id))} ${esc(kinds[e.kind] ?? e.kind)}${e.note ? ` <span class="dim">(${esc(e.note)})</span>` : ''}</li>`).join('');
+  return `<section class="limitguard">
+    <h4>Limit guard <span class="dim">${g.enabled ? `on · pauses at ${g.threshold}%` : 'off'}</span></h4>
+    <div class="resets">${busy ? esc(limitSummary()).replace(/\n/g, '<br>') : g.enabled ? 'Agents are paused just before the limit and resumed after it resets.' : 'Turn it on in Settings › General.'}</div>
+    ${busy ? '<div class="row"><button class="small" id="limitResume" title="Stop pausing until this reset and resume the paused sessions now (they may hit the limit)">Resume now</button></div>' : ''}
+    ${ev ? `<ul class="limitev small dim">${ev}</ul>` : ''}
+  </section>`;
 }
 
 let pollingSessions = false;
@@ -2425,6 +2471,13 @@ async function pollSessionsOnce() {
   await loadQuestions();
   await loadSquad();
   for (const q of state.questions) if (state.cards.has(q.project_id)) live.set(q.project_id, 'blocked');
+  // The queue waited for a usage-limit reset with nothing running (D50): start it now.
+  const qh = state.queueHeld;
+  if (qh && !limitHeld(qh.agent) && !state.console.active?.run && state.console.queue.length && !state.advancing) {
+    state.advancing = true;
+    toast('Usage limit reset · starting the next queued item');
+    try { await advanceQueue(qh.prev); } finally { state.advancing = false; }
+  }
   if (state.console.active?.run) {
     await loadReview();
     const rs = runState(state.console.active);
@@ -2433,7 +2486,7 @@ async function pollSessionsOnce() {
     // item, or in an external project, it waits for you as before.
     const a = state.console.active;
     const handedOff = rs.ready && (state.review?.handoffs.length ?? 0) > 0;
-    if (handedOff && a.item_id && !a.squad && !state.cards.get(a.project_id)?.external && state.console.queue.length && !state.advancing) {
+    if (handedOff && a.item_id && !a.squad && !state.cards.get(a.project_id)?.external && state.console.queue.length && !state.advancing && !limitHeld(a.run.agent)) {
       state.advancing = true;
       lastRun = { agent: a.run.agent, mode: a.run.mode, pane: a.run.pane, project_id: a.project_id };
       state.console.active = null;
@@ -2447,7 +2500,8 @@ async function pollSessionsOnce() {
     // plan item, external, a finished run nobody reviewed) or has sat idle / waiting on you for
     // four minutes would hold the whole queue (not while you're typing a review note). It's set aside under "Also running", still
     // there to review or send back, and the next queued item starts.
-    if (!a.squad && state.console.queue.length && !state.advancing && !state.reviewNote && quietFor(rs) > STUCK_AFTER) {
+    // Not while it's paused for the usage limit (D50): it resumes after the reset.
+    if (!a.squad && state.console.queue.length && !state.advancing && !state.reviewNote && !limitHeld(a.run.agent) && !limitPaused(rs.session) && quietFor(rs) > STUCK_AFTER) {
       state.advancing = true;
       lastRun = { agent: a.run.agent, mode: a.run.mode, pane: null, project_id: a.project_id };
       park();
@@ -3518,8 +3572,16 @@ function renderSettings() {
           ${done ? '<span class="small okmark">✓ set up</span>' : `<button class="small" id="${id}">Set up</button>`} ${extra ?? ''}</div>`;
         return `${row('integLine', 'Usage meters', 'the 5-hour and weekly bars, from a Claude Code status line', g.statusline === 'ours',
           g.statusline === 'other' ? `<span class="small warnmark" data-tip="You already have a status line:\n${esc(g.statusline_other)}\nHot Swap leaves it alone. To feed the meters, make it also run the script in Hot Swap's data folder (tools/statusline.py).">you already have one</span>` : '')}
-          ${row('integHook', 'Message hook', 'lets messages reach an agent that is busy working', g.hook, '')}
+          ${row('integHook', 'Message hook', 'lets messages reach an agent that is busy working; the limit guard needs it too', g.hook, '')}
           <div class="dim small">Each button edits <code>${esc(g.settings)}</code> (adding only its own entry, keeping a backup copy next to it) and needs Python 3. Click twice to confirm.</div>`;
+      })()}
+      <h3>Usage limit</h3>
+      ${(() => {
+        const L = state.limits?.guard;
+        if (!L) return '<div class="dim small">Checking…</div>';
+        return `<div class="row"><label><input type="checkbox" id="limitOn" ${L.enabled ? 'checked' : ''}> Pause agents near the limit and resume them after it resets</label>
+          <label class="small">at <input type="number" id="limitAt" min="50" max="99.5" step="0.5" value="${L.threshold}" style="width:4.5em">% used</label></div>
+          <div class="dim small">Claude sessions stop cleanly after their current tool call once the 5-hour or weekly window reaches this; Hot Swap types a resume prompt into each one after the reset, and the queue waits meanwhile. A prompt you type into a paused session lets it carry on. Needs the message hook and the usage meters above. Codex isn't paused (its queue still waits).</div>`;
       })()}`,
     about: `
       <h3>Paths</h3>
@@ -3568,7 +3630,13 @@ function renderSettings() {
     renderSettings();
   });
   armed($('#integLine'), 'Adds a statusLine entry to ~/.claude/settings.json', () => api.installStatusline());
-  armed($('#integHook'), 'Adds hooks for PostToolUse, Stop and UserPromptSubmit to ~/.claude/settings.json', () => api.installHook());
+  armed($('#integHook'), 'Adds hooks for PostToolUse, Stop, UserPromptSubmit and StopFailure to ~/.claude/settings.json', () => api.installHook());
+  const saveLimit = async () => {
+    try { await guard(api.setLimitGuard($('#limitOn').checked, Number($('#limitAt').value) || 97)); state.limits = await api.limitGuard(); } catch {}
+    renderSettings();
+  };
+  $('#limitOn')?.addEventListener('change', saveLimit);
+  $('#limitAt')?.addEventListener('change', saveLimit);
   $('#depsRecheck')?.addEventListener('click', async () => { await recheckDeps(); renderSettings(); });
   $('#rootBrowse')?.addEventListener('click', async () => {
     const path = await pickFolder({ title: 'Projects folder', start: $('#rootInput').value.trim() || state.paths?.root || '', action: 'Use this folder' });

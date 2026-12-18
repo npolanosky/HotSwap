@@ -54,8 +54,10 @@ fn main() {
     hotswap_core::deps::fix_path(&home());
     let store = Store::open(&default_data_dir()).expect("could not open the Hot Swap data dir");
     let settings_root = store.state.settings.projects_root.clone();
+    let root = hotswap_core::resolve_root(settings_root.as_deref());
+    hotswap_core::limits::spawn_watchdog(store.dir().to_path_buf(), root.clone(), home());
     tauri::Builder::default()
-        .manage(App { store: Mutex::new(store), root: hotswap_core::resolve_root(settings_root.as_deref()), terms: Mutex::default() })
+        .manage(App { store: Mutex::new(store), root, terms: Mutex::default() })
         .setup(|app| {
             #[cfg(target_os = "linux")]
             {
@@ -140,6 +142,9 @@ fn main() {
             install_statusline,
             install_hook,
             get_usage,
+            limit_guard,
+            set_limit_guard,
+            limit_resume_now,
             focus_pane,
             add_history
         ])

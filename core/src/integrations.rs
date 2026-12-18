@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 const STATUSLINE: &str = include_str!("../../tools/statusline.py");
 const HOOK: &str = include_str!("../../tools/inbox_hook.py");
-const HOOK_EVENTS: [&str; 3] = ["PostToolUse", "Stop", "UserPromptSubmit"];
+/// StopFailure: a turn cut off by the usage limit, for the limit guard (D50).
+const HOOK_EVENTS: [&str; 4] = ["PostToolUse", "Stop", "UserPromptSubmit", "StopFailure"];
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Integrations {
@@ -101,10 +102,11 @@ pub fn install_hook(home: &Path, data: &Path) -> io::Result<Integrations> {
     if !v["hooks"].is_object() {
         v["hooks"] = json!({});
     }
-    for event in HOOK_EVENTS {
-        if v["hooks"][event].to_string().contains("inbox_hook.py") {
-            continue;
-        }
+    let missing: Vec<&str> = HOOK_EVENTS.iter().copied().filter(|e| !v["hooks"][e].to_string().contains("inbox_hook.py")).collect();
+    if missing.is_empty() {
+        return Ok(status(home)); // the settings file isn't rewritten for nothing
+    }
+    for event in missing {
         let entry = json!({ "hooks": [{ "type": "command", "command": command(&path) }] });
         match v["hooks"][event].as_array_mut() {
             Some(list) => list.push(entry),
@@ -113,6 +115,19 @@ pub fn install_hook(home: &Path, data: &Path) -> io::Result<Integrations> {
     }
     write_settings(home, &v)?;
     Ok(status(home))
+}
+
+/// At startup: if the hook is set up, bring its script up to date and add events a newer Hot
+/// Swap hooks (StopFailure for the limit guard). Nothing is set up that the user hadn't, and
+/// only a hook that runs this data folder's script is touched (a test server on another data
+/// folder leaves the settings alone).
+pub fn refresh_hook(home: &Path, data: &Path) -> io::Result<()> {
+    let ours = command(&data.join("tools").join("inbox_hook.py"));
+    let v = read_settings(home)?;
+    if HOOK_EVENTS.iter().any(|e| v["hooks"][e].to_string().contains(&serde_json::to_string(&ours).unwrap_or_default().trim_matches('"').to_string())) {
+        install_hook(home, data)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -147,6 +162,19 @@ mod tests {
         install_hook(&home, &data).unwrap();
         let v: Value = serde_json::from_str(&fs::read_to_string(home.join(".claude/settings.json")).unwrap()).unwrap();
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 2);
+        // An older install without StopFailure gets it on refresh; no hook, no change.
+        let mut v = v;
+        v["hooks"].as_object_mut().unwrap().remove("StopFailure");
+        fs::write(home.join(".claude/settings.json"), v.to_string()).unwrap();
+        refresh_hook(&home, &data).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(home.join(".claude/settings.json")).unwrap()).unwrap();
+        assert!(v["hooks"]["StopFailure"].to_string().contains("inbox_hook.py"));
+        let bare = tmp("a-bare");
+        refresh_hook(&bare, &data).unwrap();
+        assert!(!bare.join(".claude/settings.json").exists());
+        let before = fs::read_to_string(home.join(".claude/settings.json")).unwrap();
+        refresh_hook(&home, &tmp("a-other-data")).unwrap();
+        assert_eq!(fs::read_to_string(home.join(".claude/settings.json")).unwrap(), before, "another data folder's hook");
     }
 
     #[test]
