@@ -1984,6 +1984,8 @@ function markInsert(index) {
 function dropTarget(e) {
   const el = document.elementFromPoint(e.clientX, e.clientY);
   const col = el?.closest('.col[data-col]');
+  // A card waiting in Review can only be dragged to Done (D44): a mistake, or no longer needed.
+  if (drag.item?.status === 'Review' && columnOf(drag.item) === 'Review' && col?.dataset.col !== 'Done') return null;
   // Running and Review are reached only through an agent (Start, its handoff): a card dropped
   // there by hand would claim a run that doesn't exist (D42, D44). They show red while hovered.
   if (AGENT_COLUMNS.includes(col?.dataset.col) && !(col.dataset.col === 'Review' && drag.item?.status === 'Done' && !state.selected?.external)) return null;
@@ -2042,10 +2044,16 @@ function endDrag(cancel = false) {
   drag = cancel ? null : drag;
 }
 
+/** A plain Review card (status Review, no squad ticket) may be dragged to Done (D44). */
+function reviewDraggable(li) {
+  const item = itemByKey(li.dataset.key);
+  return !!item && item.status === 'Review' && !ticketFor(squadOf(state.selected), item) && !state.selected?.external;
+}
+
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || e.target.closest('button, input, textarea, select, a')) return;
   const li = e.target.closest('li[data-key], li[data-qi]');
-  if (li && !li.classList.contains('inreview')) drag = { li, x: e.clientX, y: e.clientY, started: false };
+  if (li && (!li.classList.contains('inreview') || reviewDraggable(li))) drag = { li, x: e.clientX, y: e.clientY, started: false };
 });
 
 // The press that may become a drag starts no text selection: otherwise WebKit begins one on
