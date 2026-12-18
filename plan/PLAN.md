@@ -99,6 +99,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D61 add "working" indictor in top bar for each provider. I want to easily see what's idle, running, or errored
 - [ ] D62 run a lightweight 'classifier' agent on any queued tasks so that we can add an auto-router as an option
 - [ ] D63 add an "unstick" button in the settings to have a lightweight agent check on any open sessions and see how progress is going, if anything is idle/orphaned/stuck and attempt to unstick or reconcile it
+- [ ] D64 Make the Commit all / Deploy agent reliable. (1) Permissions: the run must have what it needs (git commit, the project's publish script, push to the fork when the project's docs say so) in whatever mode it starts in, or else drop a card in Decisions via `hotswap ask` asking for the explicit go-ahead, instead of stalling silently. (2) Queue awareness: before committing, look at queued and running items for the project; if in-process work conflicts (uncommitted changes from a running agent, files a queued item is about to touch), wait for a stopping point, or commit/deploy only the finished items, rather than sweeping half-done work into a release. (3) Optionally push to the fork after deploy when the project's docs say so. Detect "stuck" runs and report them.
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
