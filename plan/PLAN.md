@@ -47,7 +47,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D6 PR to upstream: hotswap-web (web/, commands.rs split, api.js transport, tools/web/)
 - [ ] D7 PR to upstream: groups + racks (after D4; split 2D and 3D if that reads easier)
 - [ ] D8 New project inside a group (New project… on a group's menu creates `<group>/<name>`)
-- [ ] (doing) D24 build simple mobile view - group/project list and board as main interface
+- [x] D24 build simple mobile view - group/project list and board as main interface
 - [ ] D9 Rename / move for group folders (rename is refused for groups today)
 - [x] D10 Empty <projects>/HotSwap folder shows as a project: delete it or hide it (checked 2026-12-18: the folder no longer exists)
 - [x] D11 Rack labels and cartridge labels both seem to have z-fighting issues
