@@ -916,7 +916,7 @@ export class Board {
   tidy({ animate = true } = {}) {
     if (animate) this.commit();
     const list = [...this.carts.values()]
-      .filter((c) => c.group.visible || !c.card.hidden)
+      .filter((c) => c.group.visible || (!c.card.hidden && this.activeOk(c.card))) // not the ones the date filter hides (D46)
       .sort((a, b) => a.card.name.toLowerCase().localeCompare(b.card.name.toLowerCase()));
     let cols = Math.max(1, Math.ceil(Math.sqrt(list.length * 1.5)));
     let rows = Math.ceil(list.length / cols);
