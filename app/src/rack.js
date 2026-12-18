@@ -379,7 +379,8 @@ export class Rack {
     const mk = (geo, mat, name, shadow = true) => {
       const m = new THREE.Mesh(geo, mat);
       m.name = name;
-      m.castShadow = m.receiveShadow = shadow;
+      m.receiveShadow = shadow;
+      m.castShadow = false; // a tall rack threw a huge near-black shadow over the dark table (D2); the carts in it still cast theirs
       this.object.add(m);
       this.pickables.push(m);
       return m;

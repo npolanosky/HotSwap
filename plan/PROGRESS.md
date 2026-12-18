@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-12-18: D33 rack physics
+
+- Dragging a rack now behaves like dragging a cart (racks.js): it pushes other racks along (chains up to three deep) instead of being deflected around them; the old deflection stays only as a fallback when a push can't resolve. Racked carts are locked to their rack while it is dragged or gliding, and are loosely anchored: a knock gives a cart a velocity along the push, a spring (K 60, damping 7) pulls it back to its slot, so carts slide and settle; the struck rack's carts lag behind, the dragged rack's carry on a little (30%). A cart slid more than 0.8 from its slot pops out: it becomes an ordinary free cart with the velocity it had and falls to the table (Tidy, or putting it back, undoes that; one that lands over its own rack is absorbed back as before). Impact speed is capped at 50 units/s per move.
+- Picking a cart out of a rack lights its old slot faintly (`updateGhost`) while it's in the hand.
+- Checked in headless Chromium on a fixture (port 8689, stopped): a slow drag of Shop Admin into Machines pushed Machines from z 0.1 to -4.6, carts slid up to 0.19 and none popped; a fast flick slid them up to 0.74 and 3 carts popped, Tidy re-racked them; picking a cart lit the ghost slot. Screenshots in /tmp/<scratch>/hs-d33/. Not checked: whether the numbers feel right by hand (the constants SLIDE, SLIDE_K, SLIDE_C, POP at the top of racks.js are the knobs), three racks in a row, a rack pushed into a wall of carts on the table (loose carts still get cleared on drop as before), touch. Not committed or released.
+
 ## 2026-12-18: D28 folder browser
 
 - New core/src/browse.rs + commands `browse_dir`, `add_project`, `remove_project_link`; front end `pickFolder()` dialog (breadcrumb path box + Up/Go, folder list with ◆ on folders that look like projects, hidden-folders toggle).
@@ -8,6 +14,11 @@
 - Trade-off to know: the board's source of truth for outside projects is a symlink in the projects folder (visible in a file manager), not a list in Hot Swap's settings. Not supported on Windows (symlinks).
 - The browser lists the server's folders (the web server's machine), readable ones only, with no restriction to home; the sign-in token still guards it.
 - Tests: core 82 pass (list/link/dup name/remove). On a fixture: browse_dir, add_project (the linked card showed 1 open item) via curl; the Settings picker opened, navigated and filled the field in headless Chromium. Not tried: the right-click Add entry in the UI, Remove link in the UI, an agent started in a linked project. Not committed or released.
+
+## 2026-12-18: D2 rack shadows
+
+- Cause: the rack's tall frame cast a huge shadow across the table, and with only the hemisphere light filling it the shadow was near black. Fix: rack meshes no longer cast shadows (rack.js `mk`; they still receive the carts' shadows), and the sun's shadow intensity is 0.65 (board.js), so the carts' own shadows are softer too. This also softens cart shadows everywhere, not just near racks.
+- Checked in headless Chromium on a fixture (port 8688, stopped; screenshots /tmp/<scratch>/hs-d2/after*.png): the big dark parallelograms are gone; a small soft wedge from the racked carts remains beside the Machines rack. Not checked: other themes or a light table colour, or whether you'd rather keep a faint rack shadow. Not committed or released.
 
 ## 2026-12-18: D4 prove the desktop build (blocked on enabling Actions)
 

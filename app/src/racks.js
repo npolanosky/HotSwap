@@ -19,6 +19,11 @@ const MAT = 0.5;       // the mat's border around a rack
 const LIFT = 0.5;
 const PLINTH = 0.8;    // height of the solid block under a rack (physics only)      // a dragged rack floats this high, passing over carts until let go
 
+const GAPR = 0.3;      // racks keep this far apart (mats included)
+const SLIDE = 0.1;     // carts' slide per unit of a rack's impact speed (D33)
+const SLIDE_K = 60, SLIDE_C = 7; // the spring and damping that pull a slid cart back to its slot
+const POP = 0.8;       // a cart slid this far from its slot pops out and falls
+
 const byName = (a, b) => a.toLowerCase().localeCompare(b.toLowerCase());
 
 export class GroupRacks {
@@ -332,12 +337,37 @@ export class GroupRacks {
   follow(c, k) {
     const pose = this.slotPose(c);
     if (!pose) { c.racked = false; c.slot = null; this.b.drop(c, c.group.position.x, c.group.position.z); return; }
-    c.group.position.lerp(pose.pos, k);
-    c.group.quaternion.slerp(pose.quat, k);
+    const it = this.items.get(c.slot.top);
+    // Loosely anchored: a knock slides it in its slot and a spring pulls it back; a hard one pops it out.
+    const s = c.slide;
+    if (s) {
+      const dt = this.dt || 0.016;
+      s.vx += (-SLIDE_K * s.x - SLIDE_C * s.vx) * dt;
+      s.vz += (-SLIDE_K * s.z - SLIDE_C * s.vz) * dt;
+      s.x += s.vx * dt;
+      s.z += s.vz * dt;
+      if (Math.hypot(s.x, s.z) > POP) { this.pop(c, s); return; }
+      if (Math.hypot(s.x, s.z) < 0.003 && Math.hypot(s.vx, s.vz) < 0.05) c.slide = null;
+      else pose.pos.x += s.x, pose.pos.z += s.z;
+    }
+    if (it.dragging || it.moving) { c.group.position.copy(pose.pos); c.group.quaternion.copy(pose.quat); } // locked to its rack
+    else { c.group.position.lerp(pose.pos, k); c.group.quaternion.slerp(pose.quat, k); }
     c.pbody.position.set(c.group.position.x, c.group.position.y, c.group.position.z);
     c.pbody.quaternion.set(c.group.quaternion.x, c.group.quaternion.y, c.group.quaternion.z, c.group.quaternion.w);
-    const it = this.items.get(c.slot.top);
-    if (!it.dragging && !it.moving && c.group.position.distanceTo(pose.pos) < 0.02 && c.group.quaternion.angleTo(pose.quat) < 0.02) this.seat(c);
+    if (!c.slide && !it.dragging && !it.moving && c.group.position.distanceTo(pose.pos) < 0.02 && c.group.quaternion.angleTo(pose.quat) < 0.02) this.seat(c);
+  }
+
+  /** A hard knock: the cart leaves its slot, flying the way it slid, and falls to the table. */
+  pop(c, s) {
+    const pos = c.group.position.clone(), quat = c.group.quaternion.clone();
+    const len = Math.hypot(s.x, s.z) || 1, speed = 3 + Math.hypot(s.vx, s.vz);
+    this.release(c);
+    c.fromSlot = null;
+    c.slide = null;
+    this.b.placeBody(c, pos, quat);
+    c.pbody.velocity.set((s.x / len) * speed, 2, (s.z / len) * speed);
+    c.pbody.angularVelocity.set((Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6);
+    this.b.pendingSave = this.b.pendingSave || 1e-6;
   }
 
   /** Stand a cart in its slot: static, like a planted cart, until picked up. */
@@ -350,9 +380,11 @@ export class GroupRacks {
 
   /** A cart leaves its rack (picked up, nudged, rewound elsewhere): the rest close up. */
   release(c) {
-    if (!c.racked) return;
+    if (!c.racked) { c.fromSlot = null; return; }
     this.freeze(c);
     c.racked = false;
+    c.fromSlot = c.slot; // lit up while it's in the hand, so it's clear where it goes back
+    c.slide = null;
     c.slot = null;
     this.needSync = true;
   }
@@ -544,15 +576,63 @@ export class GroupRacks {
     this.ride(it);
   }
 
+  /** The dragged rack goes where the pointer says and pushes any rack in its way along, chains of
+   *  them, as a cart pushes carts; each pushed rack's carts slide in their slots, and a hard enough
+   *  hit pops carts out (D33). A push that can't be resolved deflects the dragged rack instead. */
   moveRack(it, x, z) {
-    const [rx, rz] = this.apart(it, x, z);
-    it.goal.set(rx, 0, rz);
+    const now = performance.now();
+    const dt = Math.max(0.008, Math.min(0.1, (now - (it.lastMove ?? now - 16)) / 1000));
+    it.lastMove = now;
+    const assigns = new Map();
+    if (!this.settle(it, x, z, 0, assigns)) {
+      assigns.clear();
+      [x, z] = this.apart(it, x, z);
+      assigns.set(it, [x, z]);
+    }
+    for (const [r, [px, pz]] of assigns) {
+      if (r === it) continue;
+      const moved = Math.hypot(px - r.goal.x, pz - r.goal.z);
+      if (moved < 0.001) continue;
+      const dx = (px - r.goal.x) / moved, dz = (pz - r.goal.z) / moved, v = Math.min(50, moved / dt);
+      r.goal.set(px, 0, pz);
+      this.ride(r);
+      this.kickCarts(r, -dx * v, -dz * v);        // the struck rack's carts lag behind it…
+      this.kickCarts(it, dx * v * 0.3, dz * v * 0.3); // …and the dragged one's carry on a little
+    }
+    it.goal.set(x, 0, z);
+  }
+
+  /** Place `it` at (x, z), pushing the racks it overlaps out of the way (recursively, three deep).
+   *  Fills `assigns` (rack → [x, z]); false when something can't give way. */
+  settle(it, x, z, depth, assigns) {
+    assigns.set(it, [x, z]);
+    const r = this.rect(it, x, z);
+    for (const o of this.items.values()) {
+      if (o === it || !o.rack || !o.placed || o.dragging) continue;
+      const [ox, oz] = assigns.get(o) ?? [o.goal.x, o.goal.z];
+      const ro = this.rect(o, ox, oz);
+      if (!(ro.x0 - GAPR < r.x1 && ro.x1 + GAPR > r.x0 && ro.z0 - GAPR < r.z1 && ro.z1 + GAPR > r.z0)) continue;
+      if (depth >= 3) return false;
+      const opts = [[r.x1 + GAPR - ro.x0, 0], [r.x0 - GAPR - ro.x1, 0], [0, r.z1 + GAPR - ro.z0], [0, r.z0 - GAPR - ro.z1]];
+      const [dx, dz] = opts.reduce((a, b) => (Math.abs(a[0]) + Math.abs(a[1]) <= Math.abs(b[0]) + Math.abs(b[1]) ? a : b));
+      if (!this.settle(o, ox + dx, oz + dz, depth + 1, assigns)) return false;
+    }
+    return true;
+  }
+
+  /** Give every racked cart of a rack a nudge of speed `(ax, az)` × SLIDE along its slot. */
+  kickCarts(it, ax, az) {
+    for (const c of this.b.carts.values()) {
+      if (!c.racked || c.slot?.top !== it.key || !c.group.visible) continue;
+      const s = c.slide ??= { x: 0, z: 0, vx: 0, vz: 0 };
+      s.vx += ax * SLIDE;
+      s.vz += az * SLIDE;
+    }
   }
 
   /** (x, z) for rack `it`, moved the shortest way off any other rack (mat included, a small gap
    *  kept), so racks can't be dropped on each other: a dragged one slides around the rest. */
   apart(it, x, z) {
-    const GAPR = 0.3;
     const others = [...this.items.values()].filter((o) => o !== it && o.rack && o.placed).map((o) => this.rect(o));
     for (let pass = 0; pass < 8; pass++) {
       const r = this.rect(it, x, z);
@@ -593,7 +673,9 @@ export class GroupRacks {
   /** Glide racks toward their goals (and a dragged one up). True while any moves. */
   update(dt) {
     const k = 1 - Math.exp(-dt * 14);
+    this.dt = Math.min(dt, 0.05);
     let moving = this.stepLifts(k);
+    this.updateGhost();
     for (const it of this.items.values()) {
       const ty = it.dragging ? LIFT : 0;
       if (it.pos.distanceTo(it.goal) < 0.01 && Math.abs(it.lift - ty) < 0.01) {
@@ -607,6 +689,31 @@ export class GroupRacks {
       this.apply(it);
     }
     return moving;
+  }
+
+  /** A faint light on the slot a cart in the hand came out of. */
+  updateGhost() {
+    const held = [...this.b.carts.values()].find((c) => c.mode === 'held' && c.fromSlot);
+    const want = held && this.items.get(held.fromSlot.top)?.rack?.slots[held.fromSlot.tier]?.[held.fromSlot.i];
+    const it = held && this.items.get(held.fromSlot.top);
+    const sig = want ? `${held.fromSlot.top}:${held.fromSlot.tier}:${held.fromSlot.i}` : null;
+    if (this.ghost && (this.ghost.sig !== sig || this.ghost.mesh.parent !== it?.rack?.object)) {
+      this.ghost.mesh.parent?.remove(this.ghost.mesh);
+      this.ghost.mesh.geometry.dispose(); this.ghost.mesh.material.dispose();
+      this.ghost = null;
+      this.b.invalidate();
+    }
+    if (!this.ghost && want) {
+      const { W, D } = this.b.dims();
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(W + 0.12, 0.2, D + 0.12),
+        new THREE.MeshBasicMaterial({ color: new THREE.Color(this.theme.accent).lerp(new THREE.Color('#ffffff'), 0.5), transparent: true, opacity: 0.22, depthTest: false }));
+      mesh.renderOrder = 5;
+      mesh.quaternion.copy(want.quaternion);
+      mesh.position.copy(want.position);
+      it.rack.object.add(mesh);
+      this.ghost = { sig, mesh };
+      this.b.invalidate();
+    }
   }
 
   /** Lay a rack's carts flat in a block over the spot it stood on (racks switched off). */
