@@ -95,7 +95,7 @@ fn main() {
             let tried = get("tried").or_else(|| Some(words.join(" ")).filter(|w| !w.is_empty())).unwrap_or_else(|| die("say what was tried: --tried TEXT"));
             // The active run's item, unless --item says otherwise: a card reviewed later finds
             // its handoffs by item (F7).
-            let active = store.state.active.as_ref().filter(|a| a.project_id == id && a.run.is_some());
+            let active = running(&store, &id);
             let item = get("item").or_else(|| active.and_then(|a| a.item_id.clone()));
             store.append_history(&HistoryEntry {
                 at: now_utc(),
@@ -128,7 +128,7 @@ fn main() {
 
 /// Keep the active run's review as it is now, at its handoff (F7): best effort.
 fn snapshot(store: &Store, id: &str, dir: &std::path::Path) {
-    let Some(a) = store.state.active.as_ref().filter(|a| a.project_id == id) else { return };
+    let Some(a) = running(store, id) else { return };
     let (Some(run), Some(item)) = (a.run.as_ref(), a.item_id.clone()) else { return };
     let review = crate::review::review(dir, &store.history(), id, run);
     let _ = store.append_review(&crate::review::Snapshot { at: now_utc(), project_id: id.into(), item, review });
@@ -138,7 +138,7 @@ fn snapshot(store: &Store, id: &str, dir: &std::path::Path) {
 /// done), so the card shows where the user reviews it whether or not the agent edited the line.
 fn to_review(store: &Store, id: &str, dir: &std::path::Path) -> String {
     use crate::records::{self, Status};
-    let Some(a) = store.state.active.as_ref().filter(|a| a.project_id == id && a.run.is_some()) else { return String::new() };
+    let Some(a) = running(store, id) else { return String::new() };
     let Some((source, iid)) = a.item_id.as_deref().and_then(|k| k.split_once('#')) else { return String::new() };
     match records::read(dir).items.into_iter().find(|i| i.source == source && i.id == iid) {
         Some(i) if !matches!(i.status, Status::Review | Status::Done) => match records::set_status(dir, source, iid, i.line, Status::Review, None) {
@@ -271,3 +271,11 @@ pub fn exe_path() -> Option<String> {
     Some(p.strip_suffix(" (deleted)").map(str::to_string).unwrap_or(p))
 }
 
+
+/// The started run in this project that is talking: with several going (D30), the one in the
+/// caller's tmux pane, else the active slot's, else the first. None when nothing is running here.
+fn running<'a>(store: &'a Store, id: &str) -> Option<&'a crate::QueueRef> {
+    let mine: Vec<&crate::QueueRef> = store.state.active.iter().chain(store.state.also.iter()).filter(|a| a.project_id == id && a.run.is_some()).collect();
+    let pane = std::env::var("TMUX_PANE").ok();
+    mine.iter().copied().find(|a| pane.is_some() && a.run.as_ref().and_then(|r| r.pane.as_ref()) == pane.as_ref()).or_else(|| mine.first().copied())
+}

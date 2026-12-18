@@ -48,10 +48,28 @@ pub struct Card {
     pub parent: Option<String>,
     /// A group folder: drawn as the area its projects sit in, not as a cartridge.
     pub is_group: bool,
+    /// For a folder added from elsewhere (D28): where it really is. The board holds a link to it.
+    pub linked: Option<String>,
+    /// Unix seconds of the newest sign of work here: a commit, a plan edit, a handoff in Hot Swap
+    /// (D27). None when there is none.
+    pub last_active: Option<i64>,
     /// Project-level behaviour set in Hot Swap (D20).
     pub settings: crate::store::ProjectSettings,
     /// A group's shelf grid and cell order (D22).
     pub layout: crate::store::GroupLayout,
+}
+
+/// The newest of: the repo's last commit/checkout (`.git/logs/HEAD`), the plan and record files,
+/// and the project's latest entry in Hot Swap's history.
+fn last_active(dir: &Path, sources: &[String], handoff: Option<&HistoryEntry>) -> Option<i64> {
+    let mtime = |p: std::path::PathBuf| {
+        std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64)
+    };
+    let mut best = mtime(dir.join(".git/logs/HEAD"));
+    for s in sources {
+        best = best.max(mtime(dir.join(s)));
+    }
+    best.max(handoff.and_then(|h| crate::store::parse_utc(&h.at)))
 }
 
 /// Scan `root`, give new folders ids (saved), and build the cards.
@@ -90,6 +108,8 @@ pub fn build(store: &mut Store, root: &Path) -> io::Result<Vec<Card>> {
                     "none"
                 };
                 let open = rec.items.iter().filter(|i| i.status.is_open()).count();
+                let linked = crate::browse::link_target(root, &e.name).map(|p| p.display().to_string());
+                let active = last_active(&e.path, &rec.sources, last.get(&meta.id));
                 Card {
                     active_phase: rec.active_phase.clone(),
                     description: rec.description.clone(),
@@ -116,6 +136,8 @@ pub fn build(store: &mut Store, root: &Path) -> io::Result<Vec<Card>> {
                     parent: e.parent,
                     is_group: e.is_group,
                     settings: meta.settings.clone(),
+                    last_active: active,
+                    linked,
                     layout: meta.layout.clone(),
                 }
             })

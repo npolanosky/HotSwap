@@ -6,6 +6,7 @@ import * as CANNON from 'cannon-es';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { GroupZones, tidyLayout, ZONE } from './groups.js';
 import { GroupRacks } from './racks.js';
+import { Isolate } from './isolate.js';
 
 export const SHELL_COLORS = {
   neutral: 0x5b6270, red: 0xc9473f, orange: 0xd9822b, yellow: 0xcbb340, green: 0x4a9a5a,
@@ -273,6 +274,7 @@ export class Board {
     this.multi = new Set();   // every selected id, primary included
     this.query = '';
     this.showHidden = false;
+    this.within = 0; // only projects active in the last this many seconds (0 = all), D27
     this.sound = true;
     this.pendingSave = 0; // seconds since the last change that needs saving (0 = nothing pending)
     this.rest = null;     // cart poses as of the last history step
@@ -280,7 +282,7 @@ export class Board {
     this.redoStack = [];
     this.space = false;   // held carts stay low and collide
 
-    const r = this.renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true }); // stencil: selection outline
+    const r = this.renderer = new THREE.WebGLRenderer({ antialias: true, stencil: true, alpha: true }); // stencil: selection outline
     // Full sharpness at rest; 1x while the view moves (see frame), which keeps panning smooth on HiDPI.
     this.fullRatio = Math.min(window.devicePixelRatio, 2);
     r.setPixelRatio(this.fullRatio);
@@ -324,7 +326,9 @@ export class Board {
     this.accent = new THREE.Color(0x6fd3c4);
     this.zones = new GroupZones(scene, SHELL_COLORS); // group areas on the table (groups.js)
     this.racks = new GroupRacks(this, scene);         // …or racks (racks.js), the default
+    this.zones.isActive = (n) => this.groupActive(n);  // the activity filter hides empty group areas too
     this.groupStyle = 'racks';
+    this.iso = new Isolate(this); // one group open alone (isolate.js, D25)
     this.zones.root.visible = false;
     this.setTheme({ background: '#121418', table: '#1b1f26', grid: '#232831', grid2: '#1f232a', accent: '#6fd3c4' });
 
@@ -376,10 +380,14 @@ export class Board {
     c.addEventListener('dblclick', (e) => {
       this.setPointer(e);
       const cart = this.pick();
-      if (cart) this.h.onOpen?.(cart.card);
+      if (cart) { this.h.onOpen?.(cart.card); return; }
+      // A group's rectangle, or a shelf's name sign: open that group alone.
+      const zone = this.iso.on || this.groupStyle === 'none' ? null : this.groupStyle === 'racks' ? this.racks.pick(this.raycaster) : this.zones.pick(this.raycaster);
+      if (zone?.card && (zone.tab || !zone.rack)) this.iso.enter(zone.card.key ?? zone.card.name);
     });
     // Pressing or releasing a modifier mid-drag rearranges without waiting for the mouse to move.
     const onKey = (e) => {
+      if (e.key === 'Escape' && e.type === 'keydown' && this.iso.on && !this.press && !/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) && !document.querySelector('dialog[open], .modal:not([hidden])') && this.iso.up()) { e.preventDefault(); return; }
       if (e.code === 'Space') {
         this.space = e.type === 'keydown';
         if (this.press) e.preventDefault();
@@ -515,6 +523,7 @@ export class Board {
    *  `none` (not at all: every cart is loose and Tidy ignores groups). */
   setGroupStyle(style) {
     if (this.groupStyle === style) return;
+    this.iso.leave();
     this.groupStyle = style;
     this.zones.root.visible = style === 'zones';
     for (const it of this.zones.items.values()) it.sig = ''; // carts moved while they were away
@@ -901,7 +910,8 @@ export class Board {
     for (const [c, [x, z]] of lay) { c.hasPos = true; this.setDown(c, x + dx, z + dz); }
   }
 
-  /** Line up visible cartridges by name, flat on the table. Saved once they land. */
+  /** Line up visible cartridges by name, flat on the table; group shelves are packed as blocks and
+   *  their carts go back in. Saved once they land. */
   tidy({ animate = true } = {}) {
     if (animate) this.commit();
     const list = [...this.carts.values()]
@@ -914,7 +924,7 @@ export class Board {
       // With groups: each group's carts as a block (groups.js); hidden ones still go below.
       // As racks, every member goes back in and each rack is one block.
       const racks = this.racks.active() ? this.racks.prepareTidy(animate) : null;
-      const lay = tidyLayout(list, [...this.zones.nodes.values()].filter((n) => this.showHidden || !this.zones.hiddenChain(n)).map((n) => n.card), this.dims(), racks);
+      const lay = tidyLayout(list, [...this.zones.nodes.values()].filter((n) => (this.showHidden || !this.zones.hiddenChain(n)) && this.groupActive(n)).map((n) => n.card), this.dims(), racks);
       let maxZ = 0;
       for (const [c, xz] of lay) {
         if (typeof c === 'string') { this.racks.placeTidy(c, xz, animate); maxZ = Math.max(maxZ, xz[1] + racks.get(c).h); continue; }
@@ -948,11 +958,26 @@ export class Board {
 
   // ---------- filter / selection ----------
 
-  setFilter({ query = this.query, showHidden = this.showHidden } = {}) {
+  setFilter({ query = this.query, showHidden = this.showHidden, within = this.within } = {}) {
     this.query = query.trim().toLowerCase();
     this.showHidden = showHidden;
+    this.within = within;
     this.zones.showHidden = showHidden;
     this.applyFilter();
+  }
+
+  /** Active recently enough (D27)? Projects with no sign of work at all count as old. */
+  activeOk(card) {
+    return !this.within || (card.last_active ?? 0) >= Date.now() / 1000 - this.within;
+  }
+
+  /** Does a group (or subgroup) have a project that passes the activity filter? Empty ones go too. */
+  groupActive(n) {
+    if (!this.within) return true;
+    for (const c of this.carts.values()) {
+      if (this.activeOk(c.card) && (c.card.parent === n.key || c.card.parent?.startsWith(`${n.key}/`))) return true;
+    }
+    return false;
   }
 
   matches(card) {
@@ -964,10 +989,10 @@ export class Board {
   applyFilter() {
     let shown = 0, matched = 0;
     for (const c of this.carts.values()) {
-      const visible = !c.card.hidden || this.showHidden;
+      const visible = (!c.card.hidden || this.showHidden) && this.activeOk(c.card);
       c.group.visible = visible;
       // Hidden carts leave the simulation (anything on them falls); shown ones come back.
-      if (visible && !c.inWorld) { this.world.addBody(c.pbody); c.inWorld = true; c.pbody.wakeUp(); }
+      if (visible && !c.inWorld && this.iso.has(c)) { this.world.addBody(c.pbody); c.inWorld = true; c.pbody.wakeUp(); }
       if (!visible && c.inWorld) { this.world.removeBody(c.pbody); c.inWorld = false; for (const o of this.carts.values()) if (o.inWorld) o.pbody.wakeUp(); }
       this.paintLed(c);
       if (!visible) continue;
@@ -988,7 +1013,7 @@ export class Board {
   }
 
   visibleCarts() {
-    return [...this.carts.values()].filter((c) => c.group.visible);
+    return [...this.carts.values()].filter((c) => c.group.visible && this.iso.has(c));
   }
 
   /** Select one cart (or none), clearing any multi-selection. */
@@ -1318,7 +1343,7 @@ export class Board {
     // Ctrl on an already selected group falls through: dragging moves it (onUp still toggles on a click).
     const dragGroup = cart && this.multi.size > 1 && this.multi.has(cart.card.id);
     // A group's name tab (or rack sign): select every cart in it (then drag any of them to move the group).
-    const zone = hit || this.groupStyle === 'none' ? null : this.groupStyle === 'racks' ? this.racks.pick(this.raycaster) : this.zones.pick(this.raycaster);
+    const zone = hit || this.iso.on || this.groupStyle === 'none' ? null : this.groupStyle === 'racks' ? this.racks.pick(this.raycaster) : this.zones.pick(this.raycaster);
     // Ctrl-click adds the whole group to the selection; a plain press on the tab or sign drags the
     // group like the rest of it (a click without a drag selects it).
     if (e.button === 0 && !cart && zone?.tab && zone.card && add) {
@@ -1429,7 +1454,7 @@ export class Board {
       return;
     }
     const cart = this.pick();
-    const rack = !cart && this.groupStyle === 'racks' && this.racks.pick(this.raycaster);
+    const rack = !cart && !this.iso.on && this.groupStyle === 'racks' && this.racks.pick(this.raycaster);
     this.renderer.domElement.style.cursor = cart || (rack && !rack.tab) ? 'grab' : rack ? 'pointer' : 'default';
     this.h.onHover?.(cart ? cart.card : null, e.clientX, e.clientY);
   }
@@ -1440,7 +1465,7 @@ export class Board {
       this.boxSel = null;
       this.boxEl.hidden = true;
       if (!b.moved && b.cart) this.toggleSelected(b.cart.card.id);
-      else if (!b.moved && !b.add) this.select(null); // plain click on the table clears the selection
+      else if (!b.moved && !b.add) { this.select(null); this.iso.up(); } // plain click on the table clears the selection (and goes up a level when a group is open)
       return;
     }
     if (this.orbit) {
@@ -1668,7 +1693,7 @@ export class Board {
       if (this.sandbox) this.camera.position.y = Math.max(this.camera.position.y, sandHeight(this.camera.position.x, this.camera.position.z) + 1.5); // never under a dune
       this.camera.lookAt(this.camTarget);
       const t0 = performance.now();
-      this.renderer.render(this.scene, this.camera);
+      if (this.iso.on) this.iso.render(); else this.renderer.render(this.scene, this.camera);
       this.stats.ms += performance.now() - t0;
       this.stats.frames++;
       this.lastRender = now;

@@ -4,7 +4,7 @@ the owner's fork of Seglectic/HotSwap (`origin` = npolanosky/HotSwap, `upstream`
 run as a website on <machine> at <server-url>. Fork-only files: `plan/`, `CLAUDE.md`
 (leave them out of upstream PRs). Working branch: `web-server`.
 
-Active phase: **Phase D: Polish and upstream**
+Active phase: **Phase D: the owner's customizations and upgrades**
 Objective: racks feel finished, the desktop build is proven, and the fork's work is in upstreamable PRs
 
 ## Phase A: Web server
@@ -35,18 +35,15 @@ Done when: groups show as display racks with slots, physics off-rack, and a sett
 - [x] C2 Rack board integration: slots, pull out / put back, rack drag, Tidy, persistence (racks.js)
 - [x] C3 Setting: Groups as Racks / Floor areas (Settings › Appearance › Board)
 
-## Phase D: Polish and upstream
+## Phase D: the owner's customizations and upgrades
 
 Done when: the open items below are done or consciously dropped.
 
-- [ ] D5 PR to upstream: fix/kill-group (one commit on upstream main, ready; no PR open yet, checked 2026-12-18)
 - [ ] D2 Rack shadows are large and very dark on the dark table: soften or limit them
 - [x] D1 Racks collide with each other (a rack dropped on another overlaps it today)
-- [ ] D3 Tidy help text still says "flat on the table" (keys.js / tutorial): mention racks
-- [ ] D4 Prove the desktop (Tauri) build: CI only runs on push to main / PRs, so open a PR (fork main or upstream) and get CI green
-- [ ] D6 PR to upstream: hotswap-web (web/, commands.rs split, api.js transport, tools/web/)
-- [ ] D7 PR to upstream: groups + racks (after D4; split 2D and 3D if that reads easier)
-- [ ] D8 New project inside a group (New project… on a group's menu creates `<group>/<name>`)
+- [ ] (review) D3 Tidy help text still says "flat on the table" (keys.js / tutorial): mention racks
+- [ ] (doing) D4 Prove the desktop (Tauri) build: CI only runs on push to main / PRs, so open a PR (fork main or upstream) and get CI green
+- [ ] (review) D8 New project inside a group (New project… on a group's menu creates `<group>/<name>`)
 - [x] D24 build simple mobile view - group/project list and board as main interface
 - [x] D9 Rename / move for group folders (rename is refused for groups today)
 - [x] D10 Empty <projects>/HotSwap folder shows as a project: delete it or hide it (checked 2026-12-18: the folder no longer exists)
@@ -65,7 +62,24 @@ Done when: the open items below are done or consciously dropped.
 - [x] D23 check todo items are up to date and not redundant/already completed
 - [x] D25 Isolate a group (from D22): double-click a group's rectangle or shelf title to open it alone: shelf hidden, carts flat as last left there, surroundings pushed away and blurred; click outside or Esc to go up a level
 - [x] D26 Shelf drops (from D22): the upper-centre 'stack' drop, and the lift animation of neighbours while a cart hovers a drop spot
+- [x] D27 option to show only projects active in the last X time
+- [x] D28 file browser for adding projects outside of the main directory. Also use file browser in settings for selecting main project directory instead of only being able to enter the path in text.
+- [x] D29 bug: project directories don't seem to work as the main project if the directory name contains spaces. Putting it all in quotes also fails.
+- [x] D30 On console section and in Running tab, support multiple cards as "active" simultaneously. Currently only shows 1 for some reason.
+- [x] D31 update server with recent batch of updates including uncommitted changes
+- [ ] (review) D32 Claude usage rate indicator
+- [ ] D33 cartridge and rack physics do not match when dragging a rack. adjust rack physics to match card physics feel, and lock cards to rack when it's being dragged. Allow racks to collide with each other like cards do, and make all the cards slide around on rack to rack collisions.
+- [ ] D34 When writing feedback to a review card, every few seconds it shrinks the text box back down if it were previously resized and it loses focus so I have to click into it again before continuing to type.
+- [ ] D35 hotswap agents can get stuck in certain cases and hold up queue
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
 - Releases are manual (auto-update off by choice): publish, then Settings › About › Server › Install.
+
+## PRs to upstream
+
+Done when:
+
+- [ ] E1 PR to upstream: fix/kill-group (one commit on upstream main, ready; no PR open yet, checked 2026-12-18)
+- [ ] E2 PR to upstream: hotswap-web (web/, commands.rs split, api.js transport, tools/web/)
+- [ ] E3 PR to upstream: groups + racks (after D4; split 2D and 3D if that reads easier)

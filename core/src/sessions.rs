@@ -105,7 +105,16 @@ pub(crate) fn one_line(s: &str) -> String {
 pub fn project_of(root: &Path, cwd: &Path) -> Option<String> {
     let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let cwd = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
-    let rel = cwd.strip_prefix(&root).ok()?;
+    let Ok(rel) = cwd.strip_prefix(&root) else {
+        // A folder added from elsewhere (D28) is a link in the projects folder: an agent working
+        // in the real folder still belongs to it.
+        let (name, inside) = fs::read_dir(&root).ok()?.flatten().find_map(|e| {
+            let real = fs::canonicalize(e.path()).ok()?;
+            fs::symlink_metadata(e.path()).ok()?.file_type().is_symlink().then_some(())?;
+            cwd.strip_prefix(&real).ok().map(|r| (e.file_name().to_string_lossy().into_owned(), r.to_path_buf()))
+        })?;
+        return crate::scan::key_for(std::iter::once(name).chain(inside.components().map(|c| c.as_os_str().to_string_lossy().into_owned())));
+    };
     // Inside the Sandbox case or a group, the project is a subfolder (`Sandbox/<sub>`, `<group>/<sub>`).
     crate::scan::key_for(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()))
 }

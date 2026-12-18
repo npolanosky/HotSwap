@@ -33,7 +33,7 @@ const SIZES = { left: ['--left-w', 360, 280, 0.5], console: ['--console-w', 340,
 const state = {
   sandbox: null, // the Sandbox case whose board is open (F1), or null on the main board
   cards: new Map(),     // id → card
-  console: { queue: [], active: null },
+  console: { queue: [], active: null, also: [] }, // also: runs going beside the active slot (D30)
   selected: null,       // card
   detail: null,         // { records, history } of the selected card
   modal: false,         // kanban open for the selected card
@@ -100,7 +100,7 @@ function queueMany(cards) {
   let added = 0;
   for (const card of cards) {
     const ref = makeRef(card);
-    if (state.console.queue.some((r) => sameRef(r, ref)) || sameRef(state.console.active, ref)) continue;
+    if (inConsole(ref)) continue;
     state.console.queue.push(ref);
     added++;
   }
@@ -307,7 +307,7 @@ const mobileOn = () => document.body.classList.contains('mobile');
 function renderMobile() {
   if (!mobileOn()) return;
   renderMobileList($('#mlist'), {
-    cards: state.cards, sandbox: state.sandbox, query: $('#search').value, selectedId: state.selected?.id,
+    cards: state.cards, sandbox: state.sandbox, query: $('#search').value, selectedId: state.selected?.id, within: state.within,
     color: (c) => `#${(SHELL_COLORS[c.shell] ?? SHELL_COLORS.neutral).toString(16).padStart(6, '0')}`,
     onOpen: (card) => {
       if (!card) { openSandbox(null); renderMobile(); return; }
@@ -541,6 +541,7 @@ function consoleSpot(item) {
   const ref = { project_id: state.selected?.id, item_id: itemKey(item) };
   const a = state.console.active;
   if (a && sameRef(a, ref)) return a.run ? 'running' : 0;
+  if (state.console.also?.some((r) => sameRef(r, ref))) return 'running';
   const i = state.console.queue.findIndex((r) => sameRef(r, ref));
   return i < 0 ? null : i + 1;
 }
@@ -799,13 +800,13 @@ function renderLeft() {
 function startBox(card) {
   const pick = startPick();
   const text = state.leftDraft?.id === card.id ? state.leftDraft.text : (card.next_step ?? '');
-  const busy = state.console.active?.run;
+  const busy = false; // runs go on side by side (D30)
   return `<form id="leftStart" class="startbox">
     <textarea rows="2" maxlength="4000" placeholder="What should the agent do in ${esc(card.name)}?" aria-label="Task for a new agent">${esc(text)}</textarea>
     <div class="row">
       <select id="leftAgent" class="small" aria-label="Agent"><option value="claude" ${pick.agent === 'claude' ? 'selected' : ''}>Claude</option><option value="codex" ${pick.agent === 'codex' ? 'selected' : ''}>Codex</option><option value="ollama" ${pick.agent === 'ollama' ? 'selected' : ''}>Ollama</option></select>
       <select id="leftMode" class="small" aria-label="Permissions"><option value="default" ${pick.mode === 'default' ? 'selected' : ''}>your defaults</option><option value="auto" ${pick.mode === 'auto' ? 'selected' : ''}>auto</option><option value=\"full\" ${pick.mode === 'full' ? 'selected' : ''}>full access</option></select>
-      <button type="submit" class="primary" ${busy ? 'disabled' : ''} title="${busy ? 'A run is active in the console: finish or send it back first' : 'Put this in the active slot and start an agent on it'}">Start ▸</button>
+      <button type="submit" class="primary" ${busy ? 'disabled' : ''} title="Put this in the active slot and start an agent on it (a run already going stays beside it)">Start ▸</button>
     </div>
   </form>`;
 }
@@ -1153,6 +1154,7 @@ function wireItemReview(rv) {
       toast(await guard(api.reviewItem({ project_id: rv.project_id, source: rv.item.source, item_id: rv.item.id, line: rv.item.line, accept, note: note.value, session_id: to?.session_id ?? null })));
       state.console = await api.getConsole(); // the core frees the active slot if it held this item
       if (accept && held && !state.console.active) { state.undoAccept = true; state.acceptedAt = Date.now(); }
+      if (!state.console.active && !(!accept && !to)) promoteRun();
       if (!accept && !to) {
         const ref = { project_id: rv.project_id, item_id: rv.key, label: itemLabel(rv.item), feedback: note.value.trim() };
         state.console.queue = state.console.queue.filter((r) => !sameRef(r, ref));
@@ -1209,7 +1211,7 @@ function togetherSlot(sel) {
   const b = problem ? null : togetherBase(sel[0].project_id);
   const n = b?.uncommitted_total ?? 0;
   const pick = startPick();
-  const busy = state.console.active?.run;
+  const busy = false;
   const workers = (state.qworkers ??= {});
   const row = (r, at) => `<li class="on"><span class="ord">${at + 1}</span>
       <span class="t" title="${esc(r.label)}">${esc(r.label)}</span>
@@ -1240,12 +1242,10 @@ function wireTogether(sel) {
   $('#tgCancel').onclick = () => { state.qsel = []; renderConsole(); };
   [$('#tgAgent'), $('#tgMode')].forEach((s) => { s.onchange = (e) => pickChanged($('#tgAgent'), $('#tgMode'), e); });
   $('#tgStart').onclick = async (e) => {
-    const active = state.console.active;
-    if (active?.run) { toast('Finish or send back the active run first'); return; }
     const batch = { items: sel.map((r) => ({ item_id: r.item_id, label: r.label, worker: state.qworkers[r.item_id] ?? 'codex' })), base: state.qbase?.base?.head ?? null };
     const ref = { project_id: sel[0].project_id, item_id: sel[0].item_id, label: `Squad: ${sel[0].label}${sel.length > 1 ? ` (+${sel.length - 1})` : ''}`, squad: batch };
     state.console.queue = state.console.queue.filter((q) => !sel.some((r) => sameRef(q, r)));
-    if (active) state.console.queue.unshift({ ...active, run: undefined });
+    park();
     state.console.active = ref;
     state.qsel = [];
     state.offer = null;
@@ -1506,7 +1506,7 @@ function makeRef(card, item = null) {
 }
 
 function queueInsert(ref, index = state.console.queue.length) {
-  if (state.console.queue.some((r) => sameRef(r, ref)) || sameRef(state.console.active, ref)) {
+  if (inConsole(ref)) {
     toast('Already in the console');
     return false;
   }
@@ -1522,12 +1522,46 @@ function queueAdd(card, item = null) {
 /** Put a ref in the active slot, taking it out of the queue if it's there. */
 function dockRef(ref) {
   if (sameRef(state.console.active, ref)) { toast('Already active'); return; }
+  const going = state.console.also?.find((r) => sameRef(r, ref));
+  if (going) { focusRun(going); return; }
   state.console.queue = state.console.queue.filter((r) => !sameRef(r, ref));
   dock(ref);
 }
 
+const inConsole = (ref) => state.console.queue.some((r) => sameRef(r, ref)) || sameRef(state.console.active, ref) || !!state.console.also?.some((r) => sameRef(r, ref));
+
+/** Whatever holds the active slot steps aside (D30): a started run keeps going beside it, an
+ *  unstarted one goes back to the front of the queue. */
+function park() {
+  const a = state.console.active;
+  if (!a) return;
+  if (a.run) (state.console.also ??= []).push(a);
+  else state.console.queue.unshift({ ...a, run: undefined });
+  state.console.active = null;
+}
+
+/** Bring a run going beside the slot into it (to review it, send it back, see its pane). */
+function focusRun(ref) {
+  state.console.also = (state.console.also ?? []).filter((r) => !sameRef(r, ref));
+  park();
+  state.console.active = ref;
+  state.offer = null;
+  resetReview();
+  saveConsole();
+}
+
+/** The slot is free (accepted, cleared) and a run is going beside it: it takes the slot. */
+function promoteRun() {
+  const c = state.console;
+  if (c.active || !c.also?.length) return false;
+  c.active = c.also.shift();
+  resetReview();
+  saveConsole();
+  return true;
+}
+
 function dock(ref) {
-  if (state.console.active) state.console.queue.unshift({ ...state.console.active, run: undefined });
+  park();
   state.console.active = ref;
   state.offer = null;
   resetReview();
@@ -1604,7 +1638,7 @@ async function advanceQueue(prev) {
   const next = state.console.queue[0];
   if (!next || state.console.active?.run) return false;
   state.console.queue.shift();
-  if (state.console.active) state.console.queue.unshift({ ...state.console.active, run: undefined }); // docked, never started: still next
+  park(); // docked, never started: still next
   state.console.active = next;
   state.offer = null;
   resetReview();
@@ -1647,11 +1681,10 @@ function setStartPick(agent, mode) {
 async function startFromLeft(card, text, item, btn) {
   text = text.trim();
   if (!text) return;
-  const active = state.console.active;
-  if (active?.run) { toast('Finish or send back the active run first'); return; }
   const ref = item && text === card.next_step ? makeRef(card, item) : { project_id: card.id, item_id: null, label: text };
   state.console.queue = state.console.queue.filter((r) => !sameRef(r, ref));
-  if (active && !sameRef(active, ref)) state.console.queue.unshift({ ...active, run: undefined });
+  if (sameRef(state.console.active, ref) && state.console.active.run) { toast('Already running: it is in the console'); return; }
+  if (!sameRef(state.console.active, ref)) park();
   state.console.active = ref;
   state.offer = null;
   resetReview();
@@ -1680,9 +1713,28 @@ function renderConsole() {
   n.scrollTop = keep.scroll;
 }
 
+/** Runs going beside the active slot (D30): one row each, click to bring it into the slot. */
+function drawAlso() {
+  const list = state.console.also ?? [];
+  const box = $('#also');
+  box.hidden = !list.length;
+  box.innerHTML = list.length ? `<div class="slotlabel">ALSO RUNNING</div><ul class="plain">${list.map((r, i) => {
+    const rs = runState(r), st = rs?.session?.status ?? 'gone';
+    return `<li class="alsorun st-${esc(st)}" data-ai="${i}" tabindex="0" title="Bring it into the active slot"><i class="dot"></i>
+      <span class="dim p">${esc(nameOf(r.project_id))}</span> · <span class="t">${esc(r.label)}</span>
+      <span class="dim small">${esc(rs?.session ? (STATUS_WORDS[st] ?? st) : 'not running')}</span></li>`;
+  }).join('')}</ul>` : '';
+  box.querySelectorAll('li[data-ai]').forEach((li) => {
+    const go = () => focusRun(state.console.also[+li.dataset.ai]);
+    li.onclick = go;
+    li.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+  });
+}
+
 function drawConsole() {
   const { queue, active } = state.console;
   if (active) state.undoAccept = false;
+  drawAlso();
   const a = $('#active');
   const sel = queueSel();
   a.classList.toggle('filled', !!active || sel.length > 1);
@@ -1725,8 +1777,8 @@ function drawConsole() {
       ${run ? '' : '<div class="row"><button id="activeBack">Back to queue</button><button id="activeClear">Clear</button></div>'}
       ${ext ? '<div class="small ext">External project: the agent will follow its own conventions.</div>' : ''}`;
     const strip = (r) => ({ ...r, run: undefined });
-    $('#activeBack')?.addEventListener('click', () => { state.console.queue.unshift(strip(active)); state.console.active = null; resetReview(); saveConsole(); });
-    $('#activeClear')?.addEventListener('click', () => { state.console.active = null; saveConsole(); });
+    $('#activeBack')?.addEventListener('click', () => { state.console.queue.unshift(strip(active)); state.console.active = null; resetReview(); promoteRun(); saveConsole(); });
+    $('#activeClear')?.addEventListener('click', () => { state.console.active = null; promoteRun(); saveConsole(); });
     // A typed note reads as "not yet": Send back becomes the main button, and Accept needs a
     // second click so a note isn't accepted by mistake.
     const noteSays = () => {
@@ -1749,6 +1801,7 @@ function drawConsole() {
         state.undoAccept = accept;
         state.acceptedAt = Date.now();
         state.console = await api.getConsole();
+        promoteRun();
         renderConsole();
         toast(msg);
         if (accept) { loadBoard(); if (state.selected?.id === active.project_id) loadDetail(true); }
@@ -1809,7 +1862,7 @@ function drawConsole() {
   }
 
   const lb = $('#leftStart button[type=submit]');
-  if (lb) lb.disabled = !!state.console.active?.run;
+  if (lb) lb.disabled = false;
   $('#queue').innerHTML = queue.length
     ? queue.map((r, i) => `<li data-qi="${i}" class="${sel.some((x) => sameRef(x, r)) ? 'sel' : ''}" title="Click to select; select two or more to run them together">
         <span class="t"><span class="proj">${esc(nameOf(r.project_id))}</span> ${esc(r.label)}</span>
@@ -2130,6 +2183,29 @@ function fillMeter(el, w) {
   el.classList.toggle('low', !!w && left < 20);
 }
 
+const dur = (sec) => {
+  const m = Math.max(1, Math.round(sec / 60));
+  return m < 60 ? `${m}m` : m < 1440 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${Math.floor(m / 1440)}d ${Math.floor((m % 1440) / 60)}h`;
+};
+
+/** What the pace dot says (D32): on track, near, or running out before the reset. */
+function paceText(p) {
+  if (!p) return 'Pace: not enough history yet';
+  const rate = `${p.rate_per_hour < 10 ? p.rate_per_hour.toFixed(1) : Math.round(p.rate_per_hour)}%/h${p.basis === 'recent' ? ' recently' : ' on average'}`;
+  if (p.eta_secs != null) return `At this pace (${rate}) the limit is hit in ${p.eta_secs ? dur(p.eta_secs) : 'no time'}, before it resets`;
+  return `${p.state === 'near' ? 'Close: ' : 'On track: '}ending near ${Math.round(p.projected)}% at the reset (${rate})`;
+}
+
+/** The dot beside a meter: green when usage will last until the reset, through yellow to red when it won't. */
+function fillPace(el, p) {
+  if (!el) return;
+  el.hidden = !p;
+  if (!p) return;
+  el.style.background = `hsl(${Math.round(120 * (1 - p.level))} 70% 50%)`;
+  el.title = paceText(p);
+  el.classList.toggle('over', p.state === 'over');
+}
+
 function resetText(key, w) {
   if (!w) return 'no reading';
   const used = `${Math.round(w.used_percentage)}% used`;
@@ -2151,14 +2227,14 @@ function renderUsagePanel() {
   const section = ([k, name]) => { const u = all[k]; return `<section data-agent="${k}">
     <h4>${name} <span class="dim">as of ${ago(u)}</span></h4>
     ${WINDOWS.map(([key, lbl, cls]) => `
-      <div class="meter ${cls}" data-k="${key}"><span class="lbl">${lbl}</span><div class="track"><i></i></div><span class="val"></span></div>
-      <div class="resets">${esc(resetText(key, u[key]))}</div>`).join('')}
+      <div class="meter ${cls}" data-k="${key}"><span class="lbl">${lbl}</span><div class="track"><i></i></div><span class="val"></span><b class="pace" hidden></b></div>
+      <div class="resets">${esc(resetText(key, u[key]))}${u.pace?.[key] ? `<br>${esc(paceText(u.pace[key]))}` : ''}</div>`).join('')}
   </section>`; };
   const panel = $('#usagePanel');
   panel.innerHTML = shown.map(section).join('');
   panel.querySelectorAll('section').forEach((sec) => {
     const u = all[sec.dataset.agent];
-    sec.querySelectorAll('.meter[data-k]').forEach((m) => fillMeter(m, u?.[m.dataset.k]));
+    sec.querySelectorAll('.meter[data-k]').forEach((m) => { fillMeter(m, u?.[m.dataset.k]); fillPace(m.querySelector('.pace'), u?.pace?.[m.dataset.k]); });
   });
 }
 
@@ -2174,7 +2250,9 @@ function renderVitals(all) {
   if (!any) return;
   const w = src ? all[src[0]].five_hour : null;
   fillMeter($('#vitals .meter'), w);
-  vitals.title = w ? `${src[1]} 5-hour: ${resetText('five_hour', w)}\nClick for the rest.` : 'Plan usage: click for details';
+  const pace = src ? all[src[0]].pace?.five_hour : null;
+  fillPace($('#vitals .pace'), pace);
+  vitals.title = w ? `${src[1]} 5-hour: ${resetText('five_hour', w)}${pace ? `\n${paceText(pace)}` : ''}\nClick for the rest.` : 'Plan usage: click for details';
   if (usageOpen()) renderUsagePanel();
 }
 
@@ -2646,17 +2724,20 @@ function openContext(cards, x, y) {
       </div>
       <div class="ctx-sep"></div>
       ${item('hide', allHidden ? 'Unhide' : 'Hide', 'H')}
-      ${one && !one.case && !one.external && !one.is_group ? item('rename', 'Rename…') : ''}
+      ${one && !one.case && !one.external ? item('rename', one.is_group ? 'Rename group…' : 'Rename…') : ''}
       ${one && (one.is_group || canGroup(one)) ? item('group', one.is_group ? 'Ungroup (back to one project)' : one.parent ? 'Make it a subgroup' : 'Make it a group') : ''}
       ${one?.group ? item('promote', 'Upgrade Project (move to ~/Projects)') : ''}
       ${one && !one.group && !one.case && !one.external && !one.parent && !one.is_group && [...state.cards.values()].some((c) => c.case) ? item('demote', 'Move to the sandbox') : ''}
       ${one && !one.is_group && !one.case ? item('psettings', 'Project settings…') : ''}
+      ${one?.is_group ? item('newInGroup', 'New project here…') : ''}
       ${one?.is_group ? item('grid', 'Shelf grid size…') : ''}
       ${one ? item('external', `${one.external ? '✓ ' : ''}External (not mine)`) : ''}
+      ${one?.linked ? item('unlink', 'Remove from the board (keeps the folder)') : ''}
       ${one ? item('folder', 'Open in file browser') : ''}
       ${one ? item('copy', 'Copy path') : ''}`
     : `<div class="ctx-head">Board</div>
       ${item('newProject', state.sandbox ? 'New experiment…' : 'New project…')}
+      ${state.sandbox ? '' : item('addFolder', 'Add a folder from elsewhere…')}
       ${item('selectAll', 'Select all')}
       ${item('tidy', 'Tidy', 'T')}
       ${item('fit', 'Frame all', 'F')}
@@ -2674,14 +2755,58 @@ function openContext(cards, x, y) {
   m.querySelector('button')?.focus({ preventScroll: true });
 }
 
+/** A folder picker (D28): browse the folders on this machine (the server's, in a browser) and
+ *  choose one. Resolves to its path, or null. */
+function pickFolder({ title = 'Choose a folder', start = '', action = 'Choose this folder' } = {}) {
+  return new Promise((resolve) => {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'prefdlg pickdlg';
+    dlg.innerHTML = `<form method="dialog"><h3>${esc(title)}</h3>
+      <div class="row pickpath"><button type="button" data-up title="Up one folder">↑</button><input type="text" id="pickPath" aria-label="Folder" spellcheck="false"><button type="button" data-go>Go</button></div>
+      <div class="picklist" id="pickList" tabindex="0"></div>
+      <div class="row"><label class="small"><input type="checkbox" id="pickHidden"> hidden folders</label><span class="dim small" id="pickErr"></span></div>
+      <div class="row"><button value="ok" class="primary" id="pickOk">${esc(action)}</button><button value="cancel" formnovalidate>Cancel</button></div></form>`;
+    document.body.append(dlg);
+    let cur = '';
+    const go = async (path) => {
+      try {
+        const l = await api.browseDir(path, dlg.querySelector('#pickHidden').checked);
+        cur = l.path;
+        dlg.querySelector('#pickPath').value = l.path;
+        dlg.querySelector('#pickErr').textContent = '';
+        dlg.querySelector('#pickList').innerHTML = l.dirs.map((d) => `<button type="button" class="pickrow" data-p="${esc(d.path)}">${d.project ? '◆' : '▸'} ${esc(d.name)}</button>`).join('') || '<div class="dim small">No folders here.</div>';
+        dlg.querySelectorAll('.pickrow').forEach((b) => { b.ondblclick = () => go(b.dataset.p); b.onclick = () => go(b.dataset.p); });
+        dlg.querySelector('[data-up]').onclick = () => l.parent && go(l.parent);
+      } catch (e) { dlg.querySelector('#pickErr').textContent = String(e); }
+    };
+    dlg.querySelector('[data-go]').onclick = () => go(dlg.querySelector('#pickPath').value);
+    dlg.querySelector('#pickPath').onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); go(e.target.value); } };
+    dlg.querySelector('#pickHidden').onchange = () => go(cur);
+    dlg.onclose = () => { const ok = dlg.returnValue === 'ok'; dlg.remove(); resolve(ok ? cur : null); };
+    go(start);
+    dlg.showModal();
+  });
+}
+
+/** Add a folder from anywhere as a project (a link in the projects folder, named after it). */
+async function addExistingFolder() {
+  const path = await pickFolder({ title: 'Add a project folder', start: state.paths?.root ?? '', action: 'Add as a project' });
+  if (!path) return;
+  try {
+    const name = await guard(api.addProject(path));
+    await loadBoard();
+    toast(`Added ${name} (a link in ${state.paths?.root})`);
+  } catch { /* guard showed it */ }
+}
+
 /** New project (F4): a small form at `at` (screen point, where the cart will land) or under the
  *  top bar's + button. On the sandbox board it makes a mini in that case. */
-function openNewProject(at = null) {
+function openNewProject(at = null, group = null) {
   const box = $('#newProject');
   const sandbox = state.sandbox;
-  const where = sandbox ? `${state.paths?.root ?? '~/Projects'}/${sandbox}` : (state.paths?.root ?? '~/Projects');
+  const where = sandbox ? `${state.paths?.root ?? '~/Projects'}/${sandbox}` : `${state.paths?.root ?? '~/Projects'}${group ? `/${group.name}` : ''}`;
   box.innerHTML = `<form>
-    <div class="ctx-head">${sandbox ? 'New experiment' : 'New project'} <span class="dim">in ${esc(where)}</span></div>
+    <div class="ctx-head">${sandbox ? 'New experiment' : group ? `New project in ${esc(group.name.split('/').pop())}` : 'New project'} <span class="dim">in ${esc(where)}</span></div>
     <input name="name" type="text" placeholder="Folder name" autocomplete="off" required>
     <input name="first" type="text" placeholder="First step (optional)" autocomplete="off">
     <label><input name="git" type="checkbox" ${sandbox ? '' : 'checked'}> git init</label>
@@ -2705,13 +2830,13 @@ function openNewProject(at = null) {
     const errEl = form.querySelector('.err');
     let name;
     try {
-      name = await api.createProject({ name: form.name.value, case: sandbox, git: form.git.checked, plan: form.plan.checked, first_step: form.first.value.trim() || null });
+      name = await api.createProject({ name: form.name.value, case: sandbox, group: group?.name ?? null, git: form.git.checked, plan: form.plan.checked, first_step: form.first.value.trim() || null });
     } catch (err) { errEl.textContent = String(err); errEl.hidden = false; return; }
     close();
     await loadBoard();
     const card = [...state.cards.values()].find((c) => c.name === name);
     if (!card) return;
-    const p = at && board.floorAt(at.x, at.y);
+    const p = !group && at && board.floorAt(at.x, at.y); // in a group it goes to its shelf
     if (p) board.placeAt(card.id, p.x, p.z);
     board.select(card.id);
     toast(`Created ${name}`);
@@ -2796,6 +2921,9 @@ $('#ctxmenu').addEventListener('click', async (e) => {
   }
   switch (b.dataset.cmd) {
     case 'newProject': openNewProject(at); break;
+    case 'newInGroup': openNewProject(at, cards[0]); break;
+    case 'addFolder': addExistingFolder(); break;
+    case 'unlink': await guard(api.removeProjectLink(ids[0])); await loadBoard(); toast('Taken off the board (the folder is untouched)'); break;
     case 'open': if (cards[0]?.case) openSandbox(cards[0].name); else openModal(); break;
     case 'queue': cards.length > 1 ? queueMany(cards) : queueAdd(cards[0]); break;
     case 'rename': openRename(cards[0], at); break;
@@ -2875,7 +3003,7 @@ function tutorialSteps() {
         <ul><li>It opens a few panels as it goes.</li><li>A sample project and sandbox are added to look at, and removed when you finish.</li></ul>` },
     { title: 'Your projects', target: '#stage', want: {},
       body: `<p>Each folder in <b>${esc(state.paths.root || '~/Projects')}</b> is a cartridge.</p>
-        <ul><li><b>Drag</b> to arrange, ${k('tidy')} to line them up</li><li>${k('search')} to find one</li><li><b>Right-click</b> for colour and hide</li></ul>` },
+        <ul><li><b>Drag</b> to arrange, ${k('tidy')} to line them up (group shelves are packed and their carts go back in)</li><li>${k('search')} to find one</li><li><b>Right-click</b> for colour and hide</li></ul>` },
     { title: 'Where you left off', target: '#left', want: { select: true },
       body: `<p>Click a cartridge to see:</p>
         <ul><li>its next step</li><li>the agents working on it</li><li>its history</li></ul>` },
@@ -3194,6 +3322,7 @@ function renderSettings() {
       ${state.deps ? depsList(state.deps) : '<div class="dim small">Checking…</div>'}
       <h3>Projects folder</h3>
       <div class="row"><input id="rootInput" type="text" size="38" aria-label="Projects folder" placeholder="~/Projects" value="${esc(state.settings.projects_root ?? '')}">
+        <button class="small" id="rootBrowse">Browse…</button>
         <button class="small" id="rootSave">Save</button>
         <button class="small" id="rootReset" ${state.settings.projects_root ? '' : 'disabled'}>Default</button></div>
       <div class="dim small">Where Hot Swap looks for projects. Now: ${esc(state.paths.root)}. Takes effect after a restart.</div>
@@ -3279,10 +3408,20 @@ function renderSettings() {
   armed($('#integLine'), 'Adds a statusLine entry to ~/.claude/settings.json', () => api.installStatusline());
   armed($('#integHook'), 'Adds hooks for PostToolUse, Stop and UserPromptSubmit to ~/.claude/settings.json', () => api.installHook());
   $('#depsRecheck')?.addEventListener('click', async () => { await recheckDeps(); renderSettings(); });
-  $('#rootSave')?.addEventListener('click', () => {
-    state.settings.projects_root = $('#rootInput').value.trim() || null;
+  $('#rootBrowse')?.addEventListener('click', async () => {
+    const path = await pickFolder({ title: 'Projects folder', start: $('#rootInput').value.trim() || state.paths?.root || '', action: 'Use this folder' });
+    if (path) { $('#rootInput').value = path; $('#rootSave').click(); }
+  });
+  $('#rootSave')?.addEventListener('click', async () => {
+    const typed = $('#rootInput').value.trim();
+    if (!typed) { state.settings.projects_root = null; saveSettings(); renderSettings(); return; }
+    // Quotes and a shell-escaped space are fine; a folder that isn't there is refused (D29).
+    const chk = await guard(api.checkRoot(typed));
+    if (!chk.exists) { toast(`Not a folder: ${chk.path}`); return; }
+    state.settings.projects_root = typed.replace(/^(["'])(.*)\1$/, '$2').trim();
     saveSettings();
     renderSettings();
+    toast(`Projects folder: ${chk.path}. Restart for it to take effect`);
   });
   $('#rootReset')?.addEventListener('click', () => { state.settings.projects_root = null; saveSettings(); renderSettings(); });
   const setOllama = (v) => {
@@ -3418,6 +3557,17 @@ document.addEventListener('pointerdown', (e) => {
 }, true);
 $('#backBtn').addEventListener('click', () => { openSandbox(null); $('#stage').focus(); });
 $('#search').addEventListener('input', (e) => { board.setFilter({ query: e.target.value }); renderMobile(); });
+// Only projects active in the last X (D27), remembered.
+const withinSaved = () => { try { return Number(localStorage.getItem('hotswap.activeWithin')) || 0; } catch { return 0; } };
+state.within = withinSaved();
+$('#activeFilter').value = String(state.within);
+board.setFilter({ within: state.within });
+$('#activeFilter').addEventListener('change', (e) => {
+  state.within = Number(e.target.value) || 0;
+  try { localStorage.setItem('hotswap.activeWithin', String(state.within)); } catch { /* private mode */ }
+  board.setFilter({ within: state.within });
+  renderMobile();
+});
 
 const MOVES = {
   selectLeft: [-1, 0], selectRight: [1, 0], selectUp: [0, -1], selectDown: [0, 1],

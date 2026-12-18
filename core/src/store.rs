@@ -140,6 +140,9 @@ pub struct State {
     pub projects: BTreeMap<String, ProjectMeta>,
     pub queue: Vec<QueueRef>,
     pub active: Option<QueueRef>,
+    /// Runs going on beside the active slot (D30): started, then another item took the slot.
+    /// Click one in the console to bring it back to the slot for review.
+    pub also: Vec<QueueRef>,
     pub settings: Settings,
     /// The last Accept, so a slip can be undone: the item as it was in the active slot, and the
     /// plan item (`source#id`) the accept marked done, if it did.
@@ -168,7 +171,7 @@ impl ItemPref {
 
 impl Default for State {
     fn default() -> Self {
-        State { version: SCHEMA, projects: BTreeMap::new(), queue: Vec::new(), active: None, settings: Settings::default(), undo: None, item_prefs: BTreeMap::new() }
+        State { version: SCHEMA, projects: BTreeMap::new(), queue: Vec::new(), active: None, also: Vec::new(), settings: Settings::default(), undo: None, item_prefs: BTreeMap::new() }
     }
 }
 
@@ -193,11 +196,30 @@ pub struct HistoryEntry {
     pub link: Option<String>,
 }
 
+/// A folder typed or pasted as text, cleaned up (D29): surrounding spaces and one pair of quotes
+/// (`"/my projects"`, as a shell or a file manager shows it) go, and `\ ` (a shell-escaped space)
+/// becomes a space. Spaces inside the name are fine and kept.
+pub fn clean_path_input(s: &str) -> String {
+    let t = s.trim();
+    let t = match (t.chars().next(), t.chars().last()) {
+        (Some(a), Some(b)) if t.len() >= 2 && a == b && (a == '"' || a == '\'') => t[1..t.len() - 1].trim(),
+        _ => t,
+    };
+    t.replace("\\ ", " ")
+}
+
 /// The projects folder: `HOTSWAP_ROOT`, else the setting (a leading `~/` expands), else `~/Projects`.
 pub fn resolve_root(setting: Option<&str>) -> PathBuf {
     if let Some(p) = std::env::var_os("HOTSWAP_ROOT") {
-        return p.into();
+        return clean_path_input(&p.to_string_lossy()).into();
     }
+    root_from_setting(setting)
+}
+
+/// The folder a Settings › Projects folder entry means (without the `HOTSWAP_ROOT` override).
+pub fn root_from_setting(setting: Option<&str>) -> PathBuf {
+    let setting = setting.map(clean_path_input);
+    let setting = setting.as_deref();
     let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| ".".into());
     match setting.map(str::trim).filter(|s| !s.is_empty()) {
         Some(s) if s == "~" => home,
@@ -253,6 +275,23 @@ struct Answer {
 /// Current UTC time as `YYYY-MM-DDTHH:MM:SSZ`.
 pub fn now_utc() -> String {
     utc(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0) as i64)
+}
+
+/// `YYYY-MM-DDTHH:MM:SSZ` back to unix seconds; None if it isn't that shape.
+pub fn parse_utc(s: &str) -> Option<i64> {
+    let b = s.as_bytes();
+    if b.len() != 20 || b[10] != b'T' || b[19] != b'Z' {
+        return None;
+    }
+    let n = |r: std::ops::Range<usize>| s.get(r)?.parse::<i64>().ok();
+    let (y, m, d, hh, mm, ss) = (n(0..4)?, n(5..7)?, n(8..10)?, n(11..13)?, n(14..16)?, n(17..19)?);
+    // Days-from-civil (Howard Hinnant).
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some((era * 146_097 + doe - 719_468) * 86_400 + hh * 3600 + mm * 60 + ss)
 }
 
 /// Unix seconds as `YYYY-MM-DDTHH:MM:SSZ` (no date crate needed).
@@ -479,6 +518,24 @@ mod tests {
         assert_eq!(h.len(), 2);
         assert!(h[0].outcome.starts_with("failed"));
         assert_eq!(h[1].outcome, "works on Safari");
+    }
+
+    #[test]
+    fn typed_folders_are_cleaned_up() {
+        assert_eq!(clean_path_input("  /srv/My Projects  "), "/srv/My Projects");
+        assert_eq!(clean_path_input("\"/srv/My Projects\""), "/srv/My Projects");
+        assert_eq!(clean_path_input("'~/My Projects'"), "~/My Projects");
+        assert_eq!(clean_path_input("/srv/My\\ Projects"), "/srv/My Projects");
+        assert_eq!(clean_path_input("\""), "\"");
+        assert_eq!(resolve_root(Some("\"/srv/My Projects\"")), PathBuf::from("/srv/My Projects"));
+    }
+
+    #[test]
+    fn utc_round_trips() {
+        for t in [0, 86_399, 1_700_000_000, 1_766_000_000] {
+            assert_eq!(parse_utc(&utc(t)), Some(t));
+        }
+        assert_eq!(parse_utc("nope"), None);
     }
 
     #[test]

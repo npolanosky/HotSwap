@@ -3,6 +3,7 @@
 //! No rendering here. Front ends (desktop, VR, an HTTP client) are clients of this crate.
 
 pub mod board;
+pub mod browse;
 pub mod check;
 pub mod cli;
 pub mod codex;
@@ -28,4 +29,4 @@ pub use board::{build as build_board, Card};
 pub use check::{check, GitState};
 pub use directory::{shell_for_icon, Shell};
 pub use scan::{scan, Entry};
-pub use store::{default_data_dir, resolve_root, HistoryEntry, GroupLayout, ItemPref, ProjectMeta, ProjectSettings, Question, QueueRef, Settings, State, Store};
+pub use store::{clean_path_input, default_data_dir, resolve_root, root_from_setting, HistoryEntry, GroupLayout, ItemPref, ProjectMeta, ProjectSettings, Question, QueueRef, Settings, State, Store};

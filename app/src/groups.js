@@ -177,7 +177,7 @@ export class GroupZones {
 
   /** Redraw areas whose size, place or look changed. True if anything did. */
   update(carts, dims) {
-    const shownNodes = new Map([...this.nodes].filter(([, n]) => this.showHidden || !this.hiddenChain(n)));
+    const shownNodes = new Map([...this.nodes].filter(([, n]) => (this.showHidden || !this.hiddenChain(n)) && (this.isActive?.(n) ?? true)));
     const rects = zoneRects(carts.filter((c) => c.group.visible), shownNodes, dims);
     let changed = false;
     for (const [key, it] of this.items) {
