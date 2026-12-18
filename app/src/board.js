@@ -311,6 +311,7 @@ export class Board {
     // The shadow box is fitted to the carts (fitShadow), so 4096 texels cover ~30 units, not 90.
     sun.shadow.mapSize.set(4096, 4096);
     sun.shadow.radius = 3;          // soft PCF edges
+    sun.shadow.intensity = 0.65;    // shadows were near-black on the dark table (D2)
     sun.shadow.bias = -0.00015;     // small offsets keep shadows touching the carts
     sun.shadow.normalBias = 0.015;
     this.sunDir = new THREE.Vector3(14, 34, 18).normalize();
