@@ -103,24 +103,28 @@ Done when: the open items below are done or consciously dropped.
 - [x] D65 Allow agents to create to-do items for things only the project owner can do or research; These are separate from decision items. Should show up towards the bottom of the todo list in the appropriate phase group, with a horizontal separator to demarcate user vs agent todos
 - [ ] D66 add multi-user support
 - [x] D67 When clicking a specific pane linked from a session, pane should open as an expanded/fullscreen window or a virtual terminal (showing contents of that tmux session but in a web console that's easy to read and just showing requested session)
-- [ ] D68 scheduler/supervisor: periodically de-clutter tmux by removing idle or empty sessions which are no longer in use. do not clear any terminals the user is working in or which may just be running a long task or subagents. Be deliberate and conservative when choosing what to clear. tmux window gets busy
 - [x] D69 tmux pane pages sometimes seem to show multiple copies of the same thing at once. figure out why it's working like this and adjust tmux settings or make adjustments to hotswap to make sure terminal page stays as clean and clutter free as possible.
 - [ ] D70 If an agent is waiting on me always place it in Decisions
 - [x] D71 usage status bars: add small logo/icons for respective services instead of CL/CX text.
 - [x] D72 running agents do not always show up in the Running column.
 - [ ] D73 some permissions requests do not show up as waiting/needing attention. Call attention to sessions stuck on permissions with a yellow highlight on the running card for that task, and give it a small periodic bounce for attention
+- [ ] D85 Add a scheduler hierarchy viewer/editor in settings. Prefer local ollama/herd for running scheduler and other admin/supervisor flows which are fairly lightweight. This ensures it's always available even if cloud services are at their limit. only fall back to cloud if ollama is unavailable
 - [ ] D74 auto-router - respect user manual queue order changes
 - [ ] D75 mcp configuration menu in settings
 - [ ] D76 show agent and model selected by autorouter in the queue
 - [x] D77 Mobile view: cards try to drag (and get stuck) when trying to scroll board columns or slide between rows. Require a press and hold to pick up card and move it. Single press should open the right click context menu. Double tap should edit title. Scrolling should not do anything but scroll.
-- [ ] D78 All sessions in terminal should show up with the single pane view we have when clicking on the pane button in console.
 - [ ] D79 add a button so that I can review the agent irc chat
 - [ ] D80 if a task fails because a usage limit is hit, but another provider has usage available, automatically switch it over and resume work. Add a note to the prompt that it is working progress from another agent.
 - [ ] D81 Allow installation as a PWA
-- [ ] D82 name or rename the terminal sessions to match the item they are working on. Use a short summary and the task number
+- [ ] (doing) D82 name or rename the terminal sessions to match the item they are working on. Use a short summary and the task number
 - [x] D83 Commit and deploy
 - [ ] D84 Make main project session (the one that pops up when double clicking on a cartridge) available in a tab in the project page
-- [ ] D85 Add a scheduler hierarchy viewer/editor in settings. Prefer local ollama/herd for running scheduler and other admin/supervisor flows which are fairly lightweight. This ensures it's always available even if cloud services are at their limit. only fall back to cloud if ollama is unavailable
+- [ ] D86 allow items to have title edited if they are moved out of the queue and back to todo
+- [ ] D87 when selecting a completed card or history item, add a "new linked card" button or something so that I can make further refinements to a previous idea or follow up on a bug. This puts it back in todo but should automatically keep a reference to the previous work so context is preserved.
+- [ ] D88 unstick button: add manual delete buttons per session, and make sessions clickable to pull up their single terminal page so I can verify status before manually clearing
+- [ ] D89 add button to filter queue to Open Project or All Projects
+- [ ] D90 ollama sessions still showing as Codex in multiple places. They should be counted separately and have their own icon and status info/text
+- [ ] D91 scheduler - large tasks
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).

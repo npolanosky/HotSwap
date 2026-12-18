@@ -1,8 +1,9 @@
 //! Start: run one agent on the active console item (decision 0008). It runs `claude` or `codex`
 //! in the project folder, in your tmux window named after the project (a free shell pane, else a
 //! new split), else in a window of the detached `hotswap` session (created if missing), so the run is visible, attachable, and picked up by the session code
-//! like any other. Without tmux, Claude falls back to `claude --bg`. Only ever called from an
-//! explicit click.
+//! like any other. The window and the agent's session name carry the item's number and a short
+//! summary of it (D82), so a tmux window says what its agent is working on. Without tmux, Claude
+//! falls back to `claude --bg`. Only ever called from an explicit click.
 
 use serde::{Deserialize, Serialize};
 use std::fs;
@@ -302,7 +303,7 @@ fn tmux_panes() -> Vec<TmuxPane> {
 /// such window, a new one in the session you're attached to (the one in view first), and only
 /// then Hot Swap's own session.
 pub fn place_in(panes: &[TmuxPane], project: &str) -> Place {
-    let mut windows: Vec<&TmuxPane> = panes.iter().filter(|p| p.window_name.eq_ignore_ascii_case(project)).collect();
+    let mut windows: Vec<&TmuxPane> = panes.iter().filter(|p| is_project_window(&p.window_name, project)).collect();
     windows.sort_by_key(|p| p.session == TMUX_SESSION);
     let Some(first) = windows.first() else {
         let mut attached: Vec<&TmuxPane> = panes.iter().filter(|p| p.attached && p.session != TMUX_SESSION).collect();
@@ -323,7 +324,7 @@ pub fn place_in(panes: &[TmuxPane], project: &str) -> Place {
 /// A plain shell for the project's Terminal tab when no agent is running there (F5): a shell
 /// pane in a window named after the project (yours before Hot Swap's own session), else None.
 pub fn shell_in(panes: &[TmuxPane], project: &str) -> Option<String> {
-    let named = |p: &&TmuxPane| p.window_name.eq_ignore_ascii_case(project);
+    let named = |p: &&TmuxPane| is_project_window(&p.window_name, project);
     let mut shells: Vec<&TmuxPane> = panes.iter().filter(named).filter(|p| SHELLS.contains(&p.command.as_str())).collect();
     shells.sort_by_key(|p| p.session == TMUX_SESSION);
     // Else the window Hot Swap made for it (a shell that's just starting doesn't show as one yet).
@@ -363,7 +364,7 @@ pub fn adopt_to(panes: &[TmuxPane], pane_id: &str, project: &str) -> Option<Adop
     if me.session != TMUX_SESSION {
         return None; // already somewhere of yours
     }
-    if let Some(w) = panes.iter().find(|p| p.session != TMUX_SESSION && p.window_name.eq_ignore_ascii_case(project)) {
+    if let Some(w) = panes.iter().find(|p| p.session != TMUX_SESSION && is_project_window(&p.window_name, project)) {
         return Some(Adopt::JoinWindow(format!("{}:{}", w.session, w.window)));
     }
     let mut attached: Vec<&TmuxPane> = panes.iter().filter(|p| p.attached && p.session != TMUX_SESSION).collect();
@@ -393,8 +394,76 @@ fn sh_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
-/// Start the agent in `dir`. Returns where it runs.
-pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, model: Option<&str>, ollama_host: Option<&str>) -> io::Result<Run> {
+/// How much of an item's title goes into a run's name (D82).
+const TITLE_CHARS: usize = 40;
+
+/// The item's number, from its key: `plan/PLAN.md#D82` → `D82`.
+pub fn item_key(key: &str) -> Option<String> {
+    let id = key.rsplit_once('#')?.1.trim();
+    (!id.is_empty() && id.len() <= 16 && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        .then(|| id.to_string())
+}
+
+/// One line of plain text, cut short with `…` at `chars` (D82).
+pub fn one_line(s: &str, chars: usize) -> String {
+    let joined = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if joined.chars().count() <= chars {
+        return joined;
+    }
+    let mut cut: String = joined.chars().take(chars).collect();
+    cut.push('…');
+    cut
+}
+
+/// What a run is called after the work it is on: the item's number and a short summary of it,
+/// `D82 name or rename the terminal sessio…` (D82). `None` when there is no plan item: a side
+/// task keeps the project's name.
+pub fn item_name(item: Option<&str>, label: &str) -> Option<String> {
+    let id = item.and_then(item_key)?;
+    let title = one_line(label, TITLE_CHARS);
+    Some(if title.is_empty() { id } else { format!("{id} {title}") })
+}
+
+/// The tmux window a run goes in, and the name it gives itself: `HotSwap · D82 name or rename
+/// the terminal` (D82). A window named only after the project is `project`, so the Terminal tab
+/// and a later Start still find it (see [`is_project_window`]).
+pub fn window_name(project: &str, item: Option<&str>, label: &str) -> String {
+    match item_name(item, label) {
+        Some(n) => format!("{project} · {n}"),
+        None => project.to_string(),
+    }
+}
+
+/// Whether a tmux window name is Hot Swap's own (D82): one it named after an item running in
+/// the project. The user's own naming is left alone.
+fn is_named_window(name: &str, project: &str) -> bool {
+    name.split_once(" · ").is_some_and(|(head, _)| head.eq_ignore_ascii_case(project))
+}
+
+/// Whether `window` is the project's window: named after the project itself, or after an item
+/// running in it (D82). Case-insensitive, as it always was.
+fn is_project_window(window: &str, project: &str) -> bool {
+    window.eq_ignore_ascii_case(project) || is_named_window(window, project)
+}
+
+/// Rename the window a run went into after the item it is working on (D82), when the name is
+/// Hot Swap's to give: one in its own session, or one it already named after an item. A window
+/// the user named themselves keeps its name, so nothing they arranged is taken over. Best
+/// effort: a tmux that refuses changes nothing about the run.
+fn name_window(panes: &[TmuxPane], pane: &str, project: &str, item: Option<&str>, label: &str) {
+    let Some(w) = panes.iter().find(|p| p.id == pane) else { return };
+    if w.session != TMUX_SESSION && !is_named_window(&w.window_name, project) {
+        return;
+    }
+    let want = window_name(project, item, label);
+    if want != w.window_name {
+        let _ = tmux(&["rename-window", "-t", &format!("{}:{}", w.session, w.window), &want]);
+    }
+}
+
+/// Start the agent in `dir`, on the plan item `item` (a key like `plan/PLAN.md#D82`) and its
+/// title `label`. Returns where it runs.
+pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: Agent, mode: Mode, prompt: &str, model: Option<&str>, ollama_host: Option<&str>) -> io::Result<Run> {
     let harness = agent.harness();
     if agent == Agent::Ollama && !has_program(harness) {
         return Err(io::Error::other("Ollama runs need Codex or Claude Code installed to drive the model"));
@@ -413,7 +482,12 @@ pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, m
         }
         (_, m) => m,
     };
-    let cmd = command_with(agent, harness, mode, &format!("Hot Swap: {window}"), prompt, model, ollama_host);
+    let window = window_name(project, item, label);
+    let name = match item_name(item, label) {
+        Some(n) => format!("Hot Swap: {n}"),
+        None => format!("Hot Swap: {project}"),
+    };
+    let cmd = command_with(agent, harness, mode, &name, prompt, model, ollama_host);
     let dir_s = dir.to_string_lossy();
     let started_at = crate::store::now_utc();
     let base = crate::check::head(dir);
@@ -433,7 +507,8 @@ pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, m
     }
     let fail = |out: std::process::Output| io::Error::other(format!("tmux: {}", String::from_utf8_lossy(&out.stderr).trim()));
     let printed = "#{session_name}:#{window_index} #{pane_id}";
-    let out = match place_in(&tmux_panes(), window) {
+    let panes = tmux_panes();
+    let out = match place_in(&panes, project) {
         Place::Free { pane, target } => {
             // Replace the idle shell with the agent; the shell comes back when it exits. `set -m`
             // gives the agent its own foreground group, so tmux shows it as busy, not as the shell
@@ -443,6 +518,7 @@ pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, m
             if !out.status.success() {
                 return Err(fail(out));
             }
+            name_window(&panes, &pane, project, item, label);
             return Ok(Run { agent, model: model.map(str::to_owned), mode, target, pane: Some(pane), started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() });
         }
         Place::Split { window: w } => {
@@ -456,14 +532,14 @@ pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, m
                 out
             } else {
                 let target = format!("{}:", w.split(':').next().unwrap_or(TMUX_SESSION));
-                let mut args = vec!["new-window", "-d", "-t", &target, "-n", window, "-c", &dir_s, "-P", "-F", printed];
+                let mut args = vec!["new-window", "-d", "-t", &target, "-n", window.as_str(), "-c", &dir_s, "-P", "-F", printed];
                 args.extend(cmd.iter().map(String::as_str));
                 tmux(&args)?
             }
         }
         Place::NewWindow { session } => {
             let target = format!("{session}:");
-            let mut args = vec!["new-window", "-d", "-t", &target, "-n", window, "-c", &dir_s, "-P", "-F", printed];
+            let mut args = vec!["new-window", "-d", "-t", &target, "-n", window.as_str(), "-c", &dir_s, "-P", "-F", printed];
             args.extend(cmd.iter().map(String::as_str));
             tmux(&args)?
         }
@@ -475,7 +551,7 @@ pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, m
             } else {
                 vec!["new-session", "-d", "-s", TMUX_SESSION, "-x", "200", "-y", "50"]
             };
-            args.extend(["-n", window, "-c", &dir_s, "-P", "-F", printed]);
+            args.extend(["-n", window.as_str(), "-c", &dir_s, "-P", "-F", printed]);
             args.extend(cmd.iter().map(String::as_str));
             tmux(&args)?
         }
@@ -486,7 +562,12 @@ pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, m
     let printed = String::from_utf8_lossy(&out.stdout);
     let mut it = printed.split_whitespace();
     let target = it.next().unwrap_or(TMUX_SESSION).to_string();
-    Ok(Run { agent, model: model.map(str::to_owned), mode, target, pane: it.next().map(str::to_string), started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() })
+    let pane = it.next().map(str::to_string);
+    // A new window took the name; a split keeps the window's, so say which item it is on (D82).
+    if let Some(p) = pane.as_deref() {
+        name_window(&panes, p, project, item, label);
+    }
+    Ok(Run { agent, model: model.map(str::to_owned), mode, target, pane, started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() })
 }
 
 #[cfg(test)]

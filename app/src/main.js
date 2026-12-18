@@ -3873,6 +3873,8 @@ function renderSettings() {
       <h3>Unstick</h3>
       <div class="row"><button class="small" id="unstick" ${unstickRes === 'busy' ? 'disabled' : ''}>Unstick</button>
         <span class="dim small">Checks the open sessions for idle, orphaned or stuck ones. Nudges an idle session that has unfinished work, re-points a run at its live pane, and closes the tmux pane of a Hot Swap session that finished its card and sat idle for 10 minutes, and of any session stuck or idle for 2 hours or more (never one with an unfinished card, one you are looking at, not one the limit guard paused). Anything else is left as a todo for you. It answers no prompts.</span></div>
+      <div class="row"><label><input type="checkbox" id="declutterOn" ${state.declutter ? 'checked' : ''}> Tidy up automatically every 10 minutes</label></div>
+      <div class="dim small">Closes only the panes of Hot Swap's own sessions that finished their card and sat idle (10 min; an hour if the card waits in Review). Never one with an unfinished card, one you are looking at, or your own sessions. Off by default.</div>
       ${Array.isArray(unstickRes) ? (unstickRes.length ? `<ul class="unstick">${unstickRes.map((f) => `<li class="${f.state}"><b>${esc(f.label)}</b>${f.project ? ` <span class="dim">${esc(f.project)}</span>` : ''} · ${esc(f.state)}: ${esc(f.note)}${f.done ? ` <span class="dim">→ ${esc(f.done)}</span>` : ''}</li>`).join('')}</ul>` : '<div class="dim small">No open sessions.</div>') : ''}`,
     about: `
       <h3>Paths</h3>
@@ -3928,6 +3930,9 @@ function renderSettings() {
   };
   $('#limitOn')?.addEventListener('change', saveLimit);
   $('#limitAt')?.addEventListener('change', saveLimit);
+  $('#declutterOn')?.addEventListener('change', async (e) => {
+    try { state.declutter = await guard(api.setDeclutterAuto(e.target.checked)); } catch { e.target.checked = !e.target.checked; }
+  });
   $('#unstick')?.addEventListener('click', async () => {
     if (!confirm('Unstick: this closes the tmux panes of Hot Swap sessions that are finished and idle (10 min), and any session stuck or idle for 2 hours or more. Continue?')) return;
     unstickRes = 'busy'; renderSettings();
@@ -4089,6 +4094,7 @@ function openSettings(tab) {
   renderSettings();
   $('#settings').hidden = false;
   recheckDeps().then(() => { if (settingsOpen()) renderSettings(); }).catch(() => {});
+  api.declutterAuto().then((v) => { state.declutter = v; if (settingsOpen()) renderSettings(); }).catch(() => {});
   api.integrationsStatus().then((g) => { state.integ = g; if (settingsOpen()) renderSettings(); }).catch(() => {});
   api.agentModels().then((m) => { state.models = m; if (settingsOpen()) renderSettings(); }).catch(() => {});
   api.skillStatus().then((k) => { state.skill = k; if (settingsOpen()) renderSettings(); }).catch(() => {});

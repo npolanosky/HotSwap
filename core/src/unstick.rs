@@ -59,6 +59,10 @@ pub struct Finding {
     pub plan: Plan,
     /// What was done about it (filled in by `execute`).
     pub done: Option<String>,
+    /// The close is the conservative one (Hot Swap's own finished session): the only kind the
+    /// periodic declutter (D68) carries out by itself.
+    #[serde(default)]
+    pub auto: bool,
 }
 
 fn secs(updated: &Option<String>) -> Option<i64> {
@@ -86,6 +90,7 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[String], now: i6
         note: note.into(),
         plan,
         done: None,
+        auto: false,
     };
     for s in sessions {
         let idle_for = secs(&s.updated).map(|t| now - t);
@@ -109,7 +114,7 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[String], now: i6
             find(s, "stuck", "busy with no progress for a long time", Plan::Owner(why))
         } else if let (Some(p), true) = (&pane, s.status == "idle" && s.kind == "interactive" && ours(s) && !open_run
             && idle_for.is_some_and(|t| t > if in_review { REVIEW_HOLD } else { FINISHED }) && !s.messages.iter().any(|m| m.delivered_at.is_none())) {
-            find(s, "idle", "finished: handed off and idle, closing its pane", Plan::Close(p.clone()))
+            Finding { auto: true, ..find(s, "idle", "finished: handed off and idle, closing its pane", Plan::Close(p.clone())) }
         } else if s.status == "idle" && s.kind == "interactive" && idle_for.is_some_and(|t| t > IDLE) {
             let plan = match (&pane, open_run) {
                 (Some(p), true) => Plan::Nudge(p.clone()),
@@ -139,9 +144,64 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[String], now: i6
                 ("running per the card, but no live pane or session".into(), Plan::Owner(why))
             }
         };
-        out.push(Finding { project: Some(r.project.clone()), label: r.label.clone(), state: "orphaned", note, plan, done: None });
+        out.push(Finding { project: Some(r.project.clone()), label: r.label.clone(), state: "orphaned", note, plan, done: None, auto: false });
     }
     out
+}
+
+/// The cards with a run, as the checks need them (shared by the button and the periodic pass).
+pub fn runs_of(store: &crate::store::Store) -> Vec<RunView> {
+    let history = store.history();
+    store.state.active.iter().chain(&store.state.also).filter_map(|a| {
+        let run = a.run.as_ref()?;
+        let (name, _) = store.by_id(&a.project_id)?;
+        let since = run.sent_back_at.as_ref().unwrap_or(&run.started_at);
+        let finished = history.iter().rev().any(|h| h.actor != "me" && h.project_id == a.project_id && h.item_id == a.item_id && &h.at >= since);
+        Some(RunView { project: name.clone(), label: a.label.clone(), pane: run.pane.clone(), started: crate::store::parse_utc(&run.started_at)?, finished })
+    }).collect()
+}
+
+// ---------- the periodic declutter (D68) ----------
+
+/// Off by default: `<data>/declutter.json`, `{"enabled": true}`.
+pub fn auto_enabled(data: &Path) -> bool {
+    std::fs::read_to_string(data.join("declutter.json")).ok()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .is_some_and(|v| v["enabled"].as_bool() == Some(true))
+}
+
+pub fn set_auto(data: &Path, enabled: bool) -> std::io::Result<()> {
+    std::fs::write(data.join("declutter.json"), serde_json::json!({ "enabled": enabled }).to_string())
+}
+
+/// One pass: close only the conservative finished-session panes (`auto`), never anything else.
+/// Returns how many it closed.
+pub fn declutter(data: &Path, root: &Path) -> usize {
+    if !auto_enabled(data) {
+        return 0;
+    }
+    let Ok(store) = crate::store::Store::open(data) else { return 0 };
+    let now = crate::store::parse_utc(&crate::store::now_utc()).unwrap_or_default();
+    let paused: Vec<String> = crate::limits::list_paused(data).into_iter().map(|p| p.session_id).collect();
+    let sessions = crate::sessions::list(root, 0);
+    let mut closed = 0;
+    for f in assess(&sessions, &runs_of(&store), &paused, now).iter().filter(|f| f.auto && matches!(f.plan, Plan::Close(_))) {
+        if execute(data, root, f).is_some_and(|r| r == "pane closed") {
+            closed += 1;
+        }
+    }
+    closed
+}
+
+/// A thread that runs [`declutter`] every 10 minutes while the app is up (the first pass after 5).
+pub fn spawn_declutter(data: std::path::PathBuf, root: std::path::PathBuf) {
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(300));
+        loop {
+            declutter(&data, &root);
+            std::thread::sleep(std::time::Duration::from_secs(600));
+        }
+    });
 }
 
 /// Carry out a finding's plan except `Resync` (that edits the console state: the caller does it).
@@ -231,6 +291,7 @@ mod tests {
         let day = "2026-01-01T08:00:00Z";
         let f = assess(&[session("g", "busy", Some("%7"), day), session("h", "idle", Some("%8"), day), session("i", "idle", Some("%1"), day)], &[run("%1", false)], &[], now);
         assert_eq!(f[0].plan, Plan::Close("%7".into()));
+        assert!(!f[0].auto && !f[1].auto); // the 2 h closes stay a button press
         assert_eq!(f[1].plan, Plan::Close("%8".into()));
         assert_ne!(f[2].plan, Plan::Close("%1".into())); // idle with an unfinished card: nudged, not closed
         assert!(close_pane("%1; rm").is_err());
@@ -250,6 +311,7 @@ mod tests {
         assert_eq!(f[2].plan, Plan::None);
         assert_eq!(f[3].plan, Plan::Nudge("%23".into())); // its card is unfinished: nudged, never closed
         assert_eq!(f[4].plan, Plan::None);
+        assert!(f[0].auto && f[1].auto); // only these closes are done by the periodic pass
         // Waiting in Review: held for an hour before it is closed.
         let mut held = session("s", "idle", Some("%25"), soon);
         held.name = Some("Hot Swap: p".into());

@@ -118,6 +118,8 @@ export const api = {
   usage: () => invoke('get_usage'),
   limitGuard: () => invoke('limit_guard'),
   unstick: () => invoke('unstick'),
+  declutterAuto: () => invoke('declutter_auto'),
+  setDeclutterAuto: (enabled) => invoke('set_declutter_auto', { enabled }),
   setLimitGuard: (enabled, threshold) => invoke('set_limit_guard', { enabled, threshold }),
   limitResumeNow: () => invoke('limit_resume_now'),
   sendMessage: (sessionId, text, agent = null) => invoke('send_message', { sessionId, text, agent }),

@@ -781,8 +781,10 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
             }
             // A new session's first message gets the prefix the other deliveries add.
             let (n, p) = (name.clone(), format!("[Hot Swap] {prompt}"));
+            // Its tmux window and session name say which item it is working on (D82).
+            let (item, label) = (active.item_id.clone(), active.label.clone());
             let model = model.clone();
-            let run = tauri::async_runtime::spawn_blocking(move || start::start(&dir, &n, req.agent, req.mode, &p, model.as_deref(), ollama.as_deref())).await.map_err(err)?.map_err(err)?;
+            let run = tauri::async_runtime::spawn_blocking(move || start::start(&dir, &n, item.as_deref(), &label, req.agent, req.mode, &p, model.as_deref(), ollama.as_deref())).await.map_err(err)?.map_err(err)?;
             (run, "Started")
         }
     };
@@ -848,9 +850,10 @@ async fn start_side(app: State<'_, App>, req: SideRun) -> Res<String> {
     let objective = req.objective.replace("{template}", &hotswap_core::skill::template_path())
         .replace("{deploy_skill}", &copy("hotswap-deploy")).replace("{commit_skill}", &copy("hotswap-commit-all"));
     let prompt = format!("[Hot Swap] {}", start::prompt(&name, &objective, None, external, &cli, None, skill));
+    // No plan item: the window keeps the project's name (D82).
     let (n, agent, mode) = (name.clone(), req.agent, req.mode);
     let ollama = app.store.lock().map_err(err)?.state.settings.ollama_host.clone();
-    let run = tauri::async_runtime::spawn_blocking(move || start::start(&dir, &n, agent, mode, &prompt, model.as_deref(), ollama.as_deref())).await.map_err(err)?.map_err(err)?;
+    let run = tauri::async_runtime::spawn_blocking(move || start::start(&dir, &n, None, "", agent, mode, &prompt, model.as_deref(), ollama.as_deref())).await.map_err(err)?.map_err(err)?;
     let who = req.agent.key();
     hotswap_core::chat::event(&data_dir(&app)?, &req.project_id, "hotswap", &format!("Started {who} on a side task"), false);
     app.store
@@ -1805,7 +1808,7 @@ mod routing_tests {
 /// owner as todos. Deterministic; starts no agent.
 #[tauri::command]
 async fn unstick(app: State<'_, App>) -> Res<Vec<hotswap_core::unstick::Finding>> {
-    use hotswap_core::unstick::{self, Plan, RunView};
+    use hotswap_core::unstick::{self, Plan};
     let (root, data) = (app.root.clone(), data_dir(&app)?);
     let sessions = {
         let root = root.clone();
@@ -1815,15 +1818,7 @@ async fn unstick(app: State<'_, App>) -> Res<Vec<hotswap_core::unstick::Finding>
     let paused: Vec<String> = hotswap_core::limits::list_paused(&data).into_iter().map(|p| p.session_id).collect();
     let mut findings = {
         let store = app.store.lock().map_err(err)?;
-        let history = store.history();
-        let runs: Vec<RunView> = store.state.active.iter().chain(&store.state.also).filter_map(|a| {
-            let run = a.run.as_ref()?;
-            let (name, _) = store.by_id(&a.project_id)?;
-            let since = run.sent_back_at.as_ref().unwrap_or(&run.started_at);
-            let finished = history.iter().rev().any(|h| h.actor != "me" && h.project_id == a.project_id && h.item_id == a.item_id && &h.at >= since);
-            Some(RunView { project: name.clone(), label: a.label.clone(), pane: run.pane.clone(), started: hotswap_core::store::parse_utc(&run.started_at)?, finished })
-        }).collect();
-        unstick::assess(&sessions, &runs, &paused, now)
+        unstick::assess(&sessions, &unstick::runs_of(&store), &paused, now)
     };
     for f in &mut findings {
         f.done = match &f.plan {
@@ -1841,4 +1836,16 @@ async fn unstick(app: State<'_, App>) -> Res<Vec<hotswap_core::unstick::Finding>
         };
     }
     Ok(findings)
+}
+
+/// D68: the periodic declutter of Hot Swap's own finished sessions (off by default).
+#[tauri::command]
+fn declutter_auto(app: State<'_, App>) -> Res<bool> {
+    Ok(hotswap_core::unstick::auto_enabled(&data_dir(&app)?))
+}
+
+#[tauri::command]
+fn set_declutter_auto(app: State<'_, App>, enabled: bool) -> Res<bool> {
+    hotswap_core::unstick::set_auto(&data_dir(&app)?, enabled).map_err(err)?;
+    Ok(enabled)
 }

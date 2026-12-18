@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-12-18 D68 Periodic tmux declutter
+
+- The plan line for D68 is cut off at "tmux window gets busy" and is no longer in plan/PLAN.md, so the rest of the request wasn't available. Built the part the visible text asks for, conservatively.
+- A thread runs every 10 minutes (first pass after 5) in both entry points and, only if Settings › General › "Tidy up automatically" is on (off by default, `<data>/declutter.json`), closes the panes that Unstick's finished-session rule marks: Hot Swap's own sessions idle 10 minutes with no unfinished card and nothing undelivered (60 minutes if the card waits in Review). It never carries out the 2 hour closes, nudges or todos by itself, never touches a pane in view, a paused session or your own sessions.
+- Shared the run list between the button and the pass (`unstick::runs_of`). 97 core tests and the web and front-end builds pass; the desktop build isn't available here, so its main.rs edit is untested.
+- Not covered: empty shell panes and windows that hold no agent, and the unreadable end of the request (what the tmux window does when busy). Handoff for review; no commit or deployment.
+
 ## 2026-12-18 D63 Unstick missed finished sessions
 
 - Cleaned up by hand: closed 15 idle Hot Swap Claude panes in this project by pane id (each checked idle through `claude agents --json`; my own pane, the running plate-queue card and other projects untouched).

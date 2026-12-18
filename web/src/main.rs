@@ -94,6 +94,7 @@ fn main() {
     let root = hotswap_core::resolve_root(settings_root.as_deref());
     hotswap_core::irc::spawn(store.dir());
     hotswap_core::limits::spawn_watchdog(store.dir().to_path_buf(), root.clone(), home());
+    hotswap_core::unstick::spawn_declutter(store.dir().to_path_buf(), root.clone());
     let app: &'static App = Box::leak(Box::new(App {
         store: Mutex::new(store),
         root,
