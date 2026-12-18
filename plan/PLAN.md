@@ -61,7 +61,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D19 allow dragging "done" items back to review if there's a problem located later with them that needs further work. keep linked with previous work for best preservation of context.
 - [x] D20 Project level behaviors - project level instructions and llm provider/model settings, max number of agents, etc
 - [x] D21 expanded ollama settings - allow manual server URL/IP&port entry
-- [ ] (review) D22 grouping improvements
+- [x] D22 grouping improvements
 - [x] D23 check todo items are up to date and not redundant/already completed
 - [ ] D25 Isolate a group (from D22): double-click a group's rectangle or shelf title to open it alone: shelf hidden, carts flat as last left there, surroundings pushed away and blurred; click outside or Esc to go up a level
 - [ ] D26 Shelf drops (from D22): the upper-centre 'stack' drop, and the lift animation of neighbours while a cart hovers a drop spot
