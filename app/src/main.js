@@ -159,6 +159,11 @@ const board = new Board($('#stage'), {
     if (wasMulti !== (cards.length > 1)) renderLeft();
   },
   onContext: ({ cards, x, y }) => openContext(cards, x, y),
+  // A group's name tab: select every cart in it, subgroups too (Ctrl adds to the selection).
+  onGroupPick: (group, add) => {
+    const ids = [...state.cards.values()].filter((c) => !c.is_group && (c.parent === group.name || c.parent?.startsWith(`${group.name}/`))).map((c) => c.id);
+    board.setSelection(add ? [...new Set([...board.multi, ...ids])] : ids);
+  },
   onHover: (card, x, y) => {
     const tip = $('#tip');
     if (!card) { tip.hidden = true; return; }
@@ -174,10 +179,30 @@ const board = new Board($('#stage'), {
 /** The cards the board shows (F1): the main board's folders, with the Sandbox case listing its
  *  experiments, or, inside the sandbox, just its mini projects. `state.cards` keeps them all. */
 function boardCards(list) {
+  // Group folders are drawn as areas, not carts (groups.js); the board gets them from here.
+  const groups = [...state.cards.values()].filter((c) => c.is_group);
+  board.setGroups(state.sandbox ? [] : groups);
   if (state.sandbox) return list.filter((c) => c.group === state.sandbox);
-  return list.filter((c) => !c.group).map((c) => (c.case
+  // A hidden group hides what's in it.
+  const hiddenGroups = new Set(groups.filter((g) => g.hidden).map((g) => g.name));
+  const inHidden = (c) => [...hiddenGroups].some((g) => c.parent === g || c.parent?.startsWith(`${g}/`));
+  return list.filter((c) => !c.group && !c.is_group).map((c) => (c.case
     ? { ...c, minis: [...state.cards.values()].filter((m) => m.group === c.name).map((m) => m.name.slice(c.name.length + 1)) }
-    : c));
+    : !c.hidden && inHidden(c) ? { ...c, hidden: true } : c));
+}
+
+/** Whether a folder can be made a group: a top-level folder, or one directly in a group. */
+function canGroup(c) {
+  return !c.case && !c.group && !c.is_group && (!c.parent || !c.parent.includes('/'));
+}
+
+/** Make a folder a group (its subfolders become the projects) or back into one project. */
+async function toggleGroup(card) {
+  const on = !card.is_group;
+  await guard(api.setGroup(card.id, on));
+  await loadBoard();
+  const inside = [...state.cards.values()].filter((c) => c.parent === card.name).length;
+  toast(on ? `${card.name} is a group: ${inside} folder${inside === 1 ? '' : 's'} inside. Tidy (T) packs groups neatly` : `${card.name} is a project again`);
 }
 
 /** Open the sandbox board for a case (`null`: back to the main board). */
@@ -2468,9 +2493,9 @@ function openContext(cards, x, y) {
   const allHidden = cards.length && cards.every((c) => c.hidden);
   const item = (cmd, label, key = '', extra = '') => `<button role="menuitem" data-cmd="${cmd}" ${extra}><span>${label}</span>${key ? `<kbd>${key}</kbd>` : ''}</button>`;
   m.innerHTML = cards.length
-    ? `<div class="ctx-head">${one ? esc(one.name) : `${cards.length} cartridges`}</div>
-      ${one ? item('open', 'Open board', 'Enter') : ''}
-      ${item('queue', cards.length > 1 ? `Queue ${cards.length} next steps` : 'Queue its next step', 'Q')}
+    ? `<div class="ctx-head">${one ? `${one.is_group ? (one.parent ? 'Subgroup ' : 'Group ') : ''}${esc(one.name)}` : `${cards.length} cartridges`}</div>
+      ${one && !one.is_group ? item('open', 'Open board', 'Enter') : ''}
+      ${one?.is_group ? '' : item('queue', cards.length > 1 ? `Queue ${cards.length} next steps` : 'Queue its next step', 'Q')}
       <div class="ctx-sep"></div>
       <div class="ctx-colors" role="group" aria-label="Colour">
         <span class="dim">Colour</span>
@@ -2479,9 +2504,10 @@ function openContext(cards, x, y) {
       </div>
       <div class="ctx-sep"></div>
       ${item('hide', allHidden ? 'Unhide' : 'Hide', 'H')}
-      ${one && !one.case && !one.external ? item('rename', 'Rename…') : ''}
+      ${one && !one.case && !one.external && !one.is_group ? item('rename', 'Rename…') : ''}
+      ${one && (one.is_group || canGroup(one)) ? item('group', one.is_group ? 'Ungroup (back to one project)' : one.parent ? 'Make it a subgroup' : 'Make it a group') : ''}
       ${one?.group ? item('promote', 'Upgrade Project (move to ~/Projects)') : ''}
-      ${one && !one.group && !one.case && !one.external && [...state.cards.values()].some((c) => c.case) ? item('demote', 'Move to the sandbox') : ''}
+      ${one && !one.group && !one.case && !one.external && !one.parent && !one.is_group && [...state.cards.values()].some((c) => c.case) ? item('demote', 'Move to the sandbox') : ''}
       ${one ? item('external', `${one.external ? '✓ ' : ''}External (not mine)`) : ''}
       ${one ? item('folder', 'Open in file browser') : ''}
       ${one ? item('copy', 'Copy path') : ''}`
@@ -2643,6 +2669,7 @@ $('#ctxmenu').addEventListener('click', async (e) => {
       break;
     }
     case 'external': await guard(api.setExternal(ids[0], !cards[0].external)); await loadBoard(); break;
+    case 'group': await toggleGroup(cards[0]); break;
     case 'folder': await guard(api.openFolder(ids[0])); break;
     case 'copy':
       try { await navigator.clipboard.writeText(cards[0].path); toast('Path copied'); } catch { toast(cards[0].path); }

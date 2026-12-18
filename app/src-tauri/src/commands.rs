@@ -235,6 +235,33 @@ fn set_external(app: State<'_, App>, id: String, external: bool) -> Res<()> {
     edit(&app, &id, |m| m.external = external)
 }
 
+/// Mark a folder as a group (its subfolders become the projects) or back to a project. Only a
+/// top-level folder or a direct subfolder of a group can be one; ending a group also ends the
+/// subgroups in it. Nothing in the folder is written.
+#[tauri::command]
+fn set_group(app: State<'_, App>, id: String, group: bool) -> Res<()> {
+    let mut store = app.store.lock().map_err(err)?;
+    let key = store.by_id(&id).ok_or("unknown project")?.0.clone();
+    if group && !hotswap_core::scan::can_be_group(&key) {
+        return Err(if key.matches('/').count() >= 2 {
+            "groups go two levels deep at most: a group, and a subgroup in it".into()
+        } else {
+            format!("{key} can't be a group")
+        });
+    }
+    let inside = format!("{key}/");
+    for (k, m) in store.state.projects.iter_mut() {
+        if *k == key {
+            m.group = group;
+        } else if !group && k.starts_with(&inside) {
+            m.group = false;
+        }
+    }
+    store.save().map_err(err)?;
+    store.publish_groups();
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct Pos {
     id: String,

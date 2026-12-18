@@ -4,6 +4,7 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { GroupZones, tidyLayout, ZONE } from './groups.js';
 
 export const SHELL_COLORS = {
   neutral: 0x5b6270, red: 0xc9473f, orange: 0xd9822b, yellow: 0xcbb340, green: 0x4a9a5a,
@@ -222,7 +223,7 @@ function drawLabel(canvas, card) {
   let size = 58, lines;
   do {
     ctx.font = `700 ${size}px ui-monospace, monospace`;
-    lines = wrap(ctx, card.group ? card.name.split('/').pop() : card.name, w - pad * 2, 2); // a mini shows its own folder
+    lines = wrap(ctx, card.group || card.parent ? card.name.split('/').pop() : card.name, w - pad * 2, 2); // a mini or a grouped project shows its own folder
     size -= 4;
   } while (size > 30 && (lines.length > 2 || lines.some((l) => l.endsWith('…'))));
   ctx.fillStyle = '#16181c';
@@ -320,6 +321,7 @@ export class Board {
     table.receiveShadow = true;
     scene.add(table);
     this.accent = new THREE.Color(0x6fd3c4);
+    this.zones = new GroupZones(scene, SHELL_COLORS); // group areas on the table (groups.js)
     this.setTheme({ background: '#121418', table: '#1b1f26', grid: '#232831', grid2: '#1f232a', accent: '#6fd3c4' });
 
     this.scale = 1;
@@ -405,6 +407,7 @@ export class Board {
     this.scene.add(this.grid);
     this.accent.set(accent);
     for (const c of this.carts?.values() ?? []) c.outline.material.color.copy(this.accent);
+    this.zones?.setTheme({ table, accent, warn });
     this.paintFloor();
     this.invalidate(true);
   }
@@ -494,6 +497,18 @@ export class Board {
   }
 
   // ---------- cards ----------
+
+  /** The groups on this board (group folder cards; see groups.js). Their projects come in
+   *  through setCards like any other, with `card.parent` naming their group. */
+  setGroups(groupCards) {
+    this.zones.setGroups(this.sandbox ? [] : groupCards);
+    this.invalidate();
+  }
+
+  /** Cart size and Tidy spacing for the board shown now. */
+  dims() {
+    return { W, D, GAP_X, GAP_Z };
+  }
 
   setCards(cards) {
     const seen = new Set();
@@ -825,11 +840,36 @@ export class Board {
     if (missing.length === all.length) { this.tidy({ animate: false }); return; }
     let maxZ = -Infinity, minX = Infinity;
     for (const c of all) if (c.hasPos) { maxZ = Math.max(maxZ, c.target.z); minX = Math.min(minX, c.target.x); }
-    missing.forEach((c, i) => {
+    const nodes = this.zones.nodes;
+    const grouped = missing.filter((c) => nodes.has(c.card.parent));
+    const loose = missing.filter((c) => !nodes.has(c.card.parent));
+    loose.forEach((c, i) => {
       c.hasPos = true;
       this.setDown(c, minX + (i % 8) * GAP_X, maxZ + GAP_Z * (1 + Math.floor(i / 8)));
     });
+    if (loose.length) maxZ += GAP_Z * Math.ceil(loose.length / 8);
+    if (grouped.length) this.placeGrouped(grouped, all.filter((c) => c.hasPos && !grouped.includes(c)), minX, maxZ);
     this.pendingSave = this.pendingSave || 1e-6;
+  }
+
+  /** New carts in groups (a folder just made a group, or a new project in one): laid out as
+   *  their groups' block, where the group's own cart was if that spot is free, else below
+   *  everything at (minX, maxZ). */
+  placeGrouped(list, placed, minX, maxZ) {
+    const nodes = this.zones.nodes;
+    const involved = new Set();
+    for (const c of list) for (let k = c.card.parent; k; k = nodes.get(k)?.parent) involved.add(k);
+    const lay = tidyLayout(list, [...involved].map((k) => nodes.get(k).card), this.dims());
+    let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
+    for (const [x, z] of lay.values()) { x0 = Math.min(x0, x); z0 = Math.min(z0, z); x1 = Math.max(x1, x); z1 = Math.max(z1, z); }
+    const m = ZONE.PAD + W / 2, top = ZONE.LABEL * involved.size + m; // room for the areas' edges and tabs
+    const free = (dx, dz) => !placed.some((c) => c.target.x > x0 + dx - m - GAP_X && c.target.x < x1 + dx + m + GAP_X
+      && c.target.z > z0 + dz - top - GAP_Z && c.target.z < z1 + dz + m + GAP_Z);
+    const home = [...involved].map((k) => nodes.get(k).card).find((g) => !g.parent && g.pos)?.pos;
+    let dx, dz;
+    if (home && free(home[0] - x0, home[1] - z0)) { dx = home[0] - x0; dz = home[1] - z0; }
+    else { dx = (Number.isFinite(minX) ? minX : 0) - x0; dz = (Number.isFinite(maxZ) ? maxZ + GAP_Z : 0) + top - z0; }
+    for (const [c, [x, z]] of lay) { c.hasPos = true; this.setDown(c, x + dx, z + dz); }
   }
 
   /** Line up visible cartridges by name, flat on the table. Saved once they land. */
@@ -838,13 +878,22 @@ export class Board {
     const list = [...this.carts.values()]
       .filter((c) => c.group.visible || !c.card.hidden)
       .sort((a, b) => a.card.name.toLowerCase().localeCompare(b.card.name.toLowerCase()));
-    const cols = Math.max(1, Math.ceil(Math.sqrt(list.length * 1.5)));
-    const rows = Math.ceil(list.length / cols);
+    let cols = Math.max(1, Math.ceil(Math.sqrt(list.length * 1.5)));
+    let rows = Math.ceil(list.length / cols);
     const spots = new Map();
-    list.forEach((c, i) => {
-      const col = i % cols, row = Math.floor(i / cols);
-      spots.set(c, [(col - (cols - 1) / 2) * GAP_X, (row - (rows - 1) / 2) * GAP_Z]);
-    });
+    if (this.zones.nodes.size) {
+      // With groups: each group's carts as a block (groups.js); hidden ones still go below.
+      const lay = tidyLayout(list, [...this.zones.nodes.values()].filter((n) => this.showHidden || !this.zones.hiddenChain(n)).map((n) => n.card), this.dims());
+      let maxZ = 0;
+      for (const [c, xz] of lay) { spots.set(c, xz); maxZ = Math.max(maxZ, xz[1]); }
+      cols = Math.max(cols, 8);
+      rows = 2 * Math.ceil(maxZ / GAP_Z) + 1;
+    } else {
+      list.forEach((c, i) => {
+        const col = i % cols, row = Math.floor(i / cols);
+        spots.set(c, [(col - (cols - 1) / 2) * GAP_X, (row - (rows - 1) / 2) * GAP_Z]);
+      });
+    }
     // Hidden ones go in a row below, so they don't overlap when shown.
     [...this.carts.values()].filter((c) => !list.includes(c)).forEach((c, i) => {
       spots.set(c, [(i % cols - (cols - 1) / 2) * GAP_X, ((rows + 1 + Math.floor(i / cols)) - (rows - 1) / 2) * GAP_Z]);
@@ -868,6 +917,7 @@ export class Board {
   setFilter({ query = this.query, showHidden = this.showHidden } = {}) {
     this.query = query.trim().toLowerCase();
     this.showHidden = showHidden;
+    this.zones.showHidden = showHidden;
     this.applyFilter();
   }
 
@@ -1230,6 +1280,12 @@ export class Board {
     const add = e.ctrlKey || e.metaKey;
     // Ctrl on an already selected group falls through: dragging moves it (onUp still toggles on a click).
     const dragGroup = cart && this.multi.size > 1 && this.multi.has(cart.card.id);
+    // A group's name tab: select every cart in it (then drag any of them to move the group).
+    const zone = hit ? null : this.zones.pick(this.raycaster);
+    if (e.button === 0 && !cart && zone?.tab && zone.card) {
+      this.h.onGroupPick?.(zone.card, add);
+      return;
+    }
     if (e.button === 0 && ((add && !dragGroup) || !cart)) {
       // Left-drag on the table draws a selection box; with Ctrl it adds to the selection.
       // Ctrl+click on a cart toggles it.
@@ -1249,7 +1305,7 @@ export class Board {
         offset: new THREE.Vector3(cart.target.x - p.x, 0, cart.target.z - p.z) };
     } else {
       this.camGoal = null;
-      this.pan = { x: e.clientX, y: e.clientY, t0: this.camTarget.clone(), moved: false, button: e.button, hit };
+      this.pan = { x: e.clientX, y: e.clientY, t0: this.camTarget.clone(), moved: false, button: e.button, hit, zone };
     }
     this.h.onHover?.(null);
   }
@@ -1341,7 +1397,9 @@ export class Board {
       // A right-click that didn't pan opens the context menu, for the selection or the table.
       if (!pn.moved && pn.button === 2) {
         if (pn.hit && !this.multi.has(pn.hit.card.id)) this.select(pn.hit.card.id);
-        this.h.onContext?.({ cards: pn.hit ? this.selectedCards() : [], x: e.clientX, y: e.clientY });
+        // On a group's area (not a cart): the menu is for the group folder.
+        const cards = pn.hit ? this.selectedCards() : pn.zone?.card ? [pn.zone.card] : [];
+        this.h.onContext?.({ cards, x: e.clientX, y: e.clientY });
       }
     }
   }
@@ -1500,6 +1558,10 @@ export class Board {
     const ratio = viewMoving && this.fullRatio > 1 ? 1 : this.fullRatio;
     if (this.renderer.getPixelRatio() !== ratio) { this.renderer.setPixelRatio(ratio); this.dirty = true; }
     const ledDue = ledAnim && now - this.lastRender > 1000 / 24;
+    // Group areas follow their carts (only redrawn where something changed).
+    if ((busy || this.dirty || this.press?.dragging) && this.zones.nodes.size + this.zones.items.size) {
+      if (this.zones.update(this.visibleCarts(), this.dims())) this.dirty = true;
+    }
     if (animating || this.dirty || ledDue) {
       if (busy) this.renderer.shadowMap.needsUpdate = true;
       // Shadows depend on the carts, not the camera: refit and redraw only when they change.

@@ -32,6 +32,10 @@ pub struct ProjectMeta {
     pub pos: Option<[f32; 2]>,
     /// Full resting pose `[x, y, z, qx, qy, qz, qw]` (stacked or fallen carts); wins over `pos`.
     pub pose: Option<[f32; 7]>,
+    /// A group: its subfolders are listed as the projects (see `scan`). Only for top-level
+    /// folders and the direct subfolders of a group.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub group: bool,
 }
 
 /// A reference in the console. Never a copy of the backlog item.
@@ -219,7 +223,14 @@ impl Store {
             Err(e) if e.kind() == io::ErrorKind::NotFound => State::default(),
             Err(e) => return Err(e),
         };
-        Ok(Store { dir: dir.to_path_buf(), state })
+        let store = Store { dir: dir.to_path_buf(), state };
+        store.publish_groups();
+        Ok(store)
+    }
+
+    /// Tell the scanner which folders are groups (after loading, or after a change).
+    pub fn publish_groups(&self) {
+        crate::scan::set_groups(self.state.projects.iter().filter(|(_, m)| m.group).map(|(k, _)| k.clone()));
     }
 
     pub fn dir(&self) -> &Path {

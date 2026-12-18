@@ -106,13 +106,8 @@ pub fn project_of(root: &Path, cwd: &Path) -> Option<String> {
     let root = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
     let cwd = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
     let rel = cwd.strip_prefix(&root).ok()?;
-    let mut parts = rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned());
-    let first = parts.next()?;
-    // Inside the Sandbox case, the project is the subfolder (`Sandbox/<sub>`).
-    match parts.next() {
-        Some(sub) if crate::scan::is_sandbox(&first) && !sub.starts_with('.') => Some(format!("{first}/{sub}")),
-        _ => Some(first),
-    }
+    // Inside the Sandbox case or a group, the project is a subfolder (`Sandbox/<sub>`, `<group>/<sub>`).
+    crate::scan::key_for(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()))
 }
 
 // ---------- tmux ----------
@@ -233,13 +228,22 @@ pub(crate) fn projects_in(input: &Value, root: &Path) -> Vec<String> {
         for (i, _) in text.match_indices(&prefix) {
             let rest = &text[i + prefix.len()..];
             let seg = |r: &str| -> String { r.chars().take_while(|c| !matches!(c, '/' | '"' | ' ' | '\\' | '\'' | ')' | ';' | '&' | '|' | '\n')).collect() };
-            let mut name = seg(rest);
-            if crate::scan::is_sandbox(&name) {
-                let sub = rest[name.len()..].strip_prefix('/').map(seg).unwrap_or_default();
-                if !sub.is_empty() && !sub.starts_with('.') {
-                    name = format!("{name}/{sub}");
+            // Up to three folders deep: the Sandbox case and groups hold their projects lower down.
+            let mut parts = Vec::new();
+            let mut r = rest;
+            while parts.len() < 3 {
+                let p = seg(r);
+                if p.is_empty() {
+                    break;
+                }
+                r = &r[p.len()..];
+                parts.push(p);
+                match r.strip_prefix('/') {
+                    Some(next) => r = next,
+                    None => break,
                 }
             }
+            let name = crate::scan::key_for(parts).unwrap_or_default();
             if !name.is_empty() && !name.starts_with('.') && !found.contains(&name) {
                 found.push(name);
             }

@@ -64,6 +64,8 @@ export const api = {
   // In a browser the folder would open on the server's desktop, not yours.
   openFolder: (id) => (web ? Promise.reject('Open folder works in the desktop app; in a browser, use the Terminal tab') : invoke('open_folder', { id })),
   setExternal: (id, external) => invoke('set_external', { id, external }),
+  /** Mark a folder as a group (its subfolders become the projects), or back to a project. */
+  setGroup: (id, group) => invoke('set_group', { id, group }),
   saveLayout: (positions) => invoke('save_layout', { positions }),
   getConsole: () => invoke('get_console'),
   setConsole: (console) => invoke('set_console', { console }),

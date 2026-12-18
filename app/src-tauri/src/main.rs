@@ -87,6 +87,7 @@ fn main() {
             adopt_pane,
             create_project,
             set_external,
+            set_group,
             set_color,
             open_folder,
             save_layout,

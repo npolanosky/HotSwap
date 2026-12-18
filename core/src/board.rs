@@ -44,6 +44,10 @@ pub struct Card {
     pub case: bool,
     /// For a mini project, the case it sits in (`Sandbox`); shown only on that board.
     pub group: Option<String>,
+    /// The group (or subgroup) this project sits in, by key: `Tools`, `Tools/CNC`.
+    pub parent: Option<String>,
+    /// A group folder: drawn as the area its projects sit in, not as a cartridge.
+    pub is_group: bool,
 }
 
 /// Scan `root`, give new folders ids (saved), and build the cards.
@@ -105,6 +109,8 @@ pub fn build(store: &mut Store, root: &Path) -> io::Result<Vec<Card>> {
                     git: e.git,
                     case: e.case,
                     group: e.group,
+                    parent: e.parent,
+                    is_group: e.is_group,
                 }
             })
             .collect()
