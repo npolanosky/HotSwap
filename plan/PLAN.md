@@ -53,7 +53,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D12 rack cartridge dragging issue - When dragging a cartridge on a multi row rack, it will sometimes snap the rack to one fewer row while the card is hovering and then snap back afterwards when it is dropped. It should keep the number of rows unless a cartridge is hidden or created
 - [x] D13 add keybind to hide shelves and just keep the groups on their 2d rectangular boxes
 - [x] D14 add keybind to hide groups entirely and let the project folder/cartridges intermingle without groups
-- [ ] D15 allow right click on a board card to add long/rich description, and select desired LLM provider and model for that task
+- [x] D15 allow right click on a board card to add long/rich description, and select desired LLM provider and model for that task
 - [ ] D16 add notification icon in top bar of webapp to indicate when a new update is ready without needing to go into the settings menu
 - [x] D17 Push new webserver release
 
