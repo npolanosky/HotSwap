@@ -29,8 +29,10 @@ const byName = (a, b) => a.toLowerCase().localeCompare(b.toLowerCase());
 
 /** Tidy with groups: a Map cart → [x, z] (centres). Ungrouped carts form one grid; each group a
  *  padded block of its carts and subgroups; everything is shelf-packed around the origin.
- *  `dims`: the board's { W, D, GAP_X, GAP_Z }. */
-export function tidyLayout(carts, groupCards, dims) {
+ *  `dims`: the board's { W, D, GAP_X, GAP_Z }. `blocks`: optional group key → { w, h } for
+ *  groups laid out as one solid block (a rack): their carts are left out and the Map gets
+ *  key → [x0, z0], the block's corner at least x and z. */
+export function tidyLayout(carts, groupCards, dims, blocks = null) {
   const { W, D, GAP_X, GAP_Z } = dims;
   const nodes = groupTree(groupCards);
   const members = new Map([...nodes.keys()].map((k) => [k, []]));
@@ -71,6 +73,8 @@ export function tidyLayout(carts, groupCards, dims) {
     };
   };
   const block = (node) => {
+    const fixed = blocks?.get(node.key);
+    if (fixed) return { ...fixed, place: (x0, z0) => out.set(node.key, [x0, z0]) };
     const parts = [];
     const own = members.get(node.key);
     if (own.length) parts.push(grid(own));
@@ -118,7 +122,7 @@ export function zoneRects(carts, nodes, dims) {
   return rects;
 }
 
-function roundedRect(w, d, r) {
+export function roundedRect(w, d, r) {
   const s = new THREE.Shape(), x = -w / 2, y = -d / 2;
   s.moveTo(x + r, y);
   s.lineTo(x + w - r, y); s.quadraticCurveTo(x + w, y, x + w, y + r);
@@ -129,7 +133,7 @@ function roundedRect(w, d, r) {
 }
 
 /** A rounded frame `t` wide just inside a w × d rectangle. */
-function frameShape(w, d, r, t) {
+export function frameShape(w, d, r, t) {
   const s = roundedRect(w, d, r);
   s.holes.push(roundedRect(w - 2 * t, d - 2 * t, Math.max(0.01, r - t)));
   return s;

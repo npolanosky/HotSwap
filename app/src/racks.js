@@ -1,0 +1,507 @@
+// Groups as racks on the main board: one display rack (rack.js) per top-level group, standing
+// on a mat. Tier 0 holds the group's own projects, each subgroup a tier of its own. Members
+// stand in its slots (static, posed like a planted cart) in name order unless pulled out:
+// a pulled-out member is an ordinary free cart until it's dropped back over its rack.
+//
+// No extra state is stored: a racked cart's saved pose is its slot, so on load a member whose
+// pose is over its rack's footprint is racked and one elsewhere is loose. The rack's place is
+// the group card's own `pos` (saved with `pose: null`, which also tells a placed rack from
+// the spot the folder had as a project, see create).
+//
+// Scene code like board.js; the board calls in from its pointer, history and frame code.
+import * as THREE from 'three';
+import * as CANNON from 'cannon-es';
+import { Rack } from './rack.js';
+import { groupTree, roundedRect, frameShape } from './groups.js';
+
+const MARGIN = 0.4;    // a cart this close to a rack's footprint counts as over it
+const MAT = 0.5;       // the mat's border around a rack
+const LIFT = 0.5;
+const PLINTH = 0.8;    // height of the solid block under a rack (physics only)      // a dragged rack floats this high, passing over carts until let go
+
+const byName = (a, b) => a.toLowerCase().localeCompare(b.toLowerCase());
+
+export class GroupRacks {
+  constructor(board, scene) {
+    this.b = board;
+    this.root = new THREE.Group();
+    this.root.name = 'racks';
+    scene.add(this.root);
+    this.nodes = new Map();
+    this.items = new Map();  // top-level group key → { node, rack, holder, mat, body, pos, goal, lift, ... }
+    this.on = true;
+    this.theme = { table: '#1b1f26', accent: '#6fd3c4' };
+    this.needSync = false;
+  }
+
+  /** Racks are drawn on the main board when the style is on and there are groups. */
+  active() {
+    return this.on && !this.b.sandbox && this.nodes.size > 0;
+  }
+
+  setGroups(groupCards) {
+    this.nodes = groupTree(groupCards);
+    this.needSync = true;
+  }
+
+  setTheme({ table, accent }) {
+    this.theme = { table, accent };
+    this.needSync = true;
+  }
+
+  /** Switch the racks style on (every member goes into its rack) or off (racked carts are
+   *  laid flat in a block where their rack stood, as the floor-area style shows them). */
+  setOn(on) {
+    if (this.on === on) return;
+    this.on = on;
+    const carts = [...this.b.carts.values()];
+    if (on) {
+      for (const c of carts) if (this.memberOf(c.card)) { c.racked = true; c.rackNew = false; }
+    } else {
+      for (const [key, it] of this.items) {
+        const list = carts.filter((c) => c.racked && c.slot?.top === key && c.group.visible);
+        this.layFlat(it, list);
+      }
+      for (const c of carts) {
+        if (c.racked && (c.planted || c.mode === 'slot')) this.b.setDown(c, c.group.position.x, c.group.position.z);
+        c.racked = false; c.slot = null;
+      }
+    }
+    this.sync();
+  }
+
+  /** The top-level group a card is in, if it's a group on this board. */
+  memberOf(card) {
+    const n = card.parent && this.nodes.get(card.parent);
+    return n ? (n.parent ?? n.key) : null;
+  }
+
+  itemFor(c) {
+    const key = this.memberOf(c.card);
+    return key ? this.items.get(key) : null;
+  }
+
+  hiddenChain(n) {
+    for (let k = n; k; k = k.parent && this.nodes.get(k.parent)) if (k.card.hidden) return true;
+    return false;
+  }
+
+  shown(n) {
+    return this.b.showHidden || !this.hiddenChain(n);
+  }
+
+  /** Is (x, z) over the rack's footprint (with the rack at ox, oz)? */
+  inside(it, x, z, ox = it.goal.x, oz = it.goal.z) {
+    const { w, d } = it.rack.size;
+    return x > ox - w / 2 - MARGIN && x < ox + w / 2 + MARGIN && z > oz - d - MARGIN && z < oz + MARGIN;
+  }
+
+  /** Bring racks, slots and racked carts up to date with the groups, carts and filter.
+   *  Carts new to the board are judged once: racked if their pose is over their rack (or the
+   *  rack is new), loose otherwise. `instant`: seat carts at once instead of flying them in. */
+  sync({ instant = false } = {}) {
+    this.needSync = false;
+    const b = this.b, carts = [...b.carts.values()];
+    const on = this.active();
+    for (const [key, it] of this.items) {
+      const n = on && this.nodes.get(key);
+      if (n && !n.parent && this.shown(n)) continue;
+      // Its carts are hidden or no longer members; the ones left visible lie down where they are.
+      for (const c of carts) {
+        if (c.slot?.top !== key) continue;
+        c.slot = null;
+        if (c.group.visible && (c.planted || c.mode === 'slot')) { c.racked = false; b.setDown(c, c.group.position.x, c.group.position.z); }
+      }
+      this.dropItem(it);
+      this.items.delete(key);
+    }
+    if (on) {
+      for (const n of this.nodes.values()) if (!n.parent && this.shown(n)) this.syncOne(n, carts, instant);
+    }
+    // Members of a hidden group are judged when it's shown again.
+    for (const c of carts) if (!this.memberOf(c.card)) c.rackNew = false;
+  }
+
+  syncOne(n, carts, instant) {
+    const b = this.b;
+    const tiers = [n, ...n.kids.filter((k) => this.shown(k)).sort((x, y) => byName(x.key, y.key))];
+    const keys = tiers.map((t) => t.key);
+    const all = carts.filter((c) => keys.includes(c.card.parent));
+    const mem = all.filter((c) => c.group.visible); // hidden ones keep their place in or out, but no slot
+    let it = this.items.get(n.key);
+    const created = !it;
+    if (created) this.items.set(n.key, it = this.create(n));
+    it.node = n;
+    const pending = all.filter((c) => c.rackNew);
+    if (pending.length) {
+      // As if every member were in (hidden ones too: their slots may have been shown when saved).
+      if (!it.rack) this.build(it, tiers, keys.map((k) => all.filter((c) => c.card.parent === k).length));
+      for (const c of pending) c.racked = it.fresh || !c.hasPos || this.inside(it, c.pbody.position.x, c.pbody.position.z);
+    }
+    const rows = keys.map((k) => mem.filter((c) => c.racked && c.card.parent === k)
+      .sort((x, y) => byName(x.card.name, y.card.name)));
+    this.build(it, tiers, rows.map((r) => r.length));
+    if (!it.placed) this.place(it, mem);
+    it.fresh = false;
+    for (const c of pending) c.rackNew = false;
+    rows.forEach((row, tier) => row.forEach((c, i) => {
+      c.slot = { top: n.key, tier, i };
+      c.hasPos = true;
+      if (c.mode === 'slot') return; // already on its way; follow() reads the new slot
+      const pose = this.slotPose(c);
+      if (c.planted && c.mode === 'free' && c.pbody.position.distanceTo(pose.pos) < 0.01) return;
+      if (instant || pending.includes(c) || !c.inWorld) this.seat(c);
+      else b.hold(c, 'slot');
+    }));
+    if (created && it.placed) this.clear(it); // nothing loose left inside it (say, saved before it stood there)
+  }
+
+  /** A rack's state. A group card with a pos but no pose was placed as a rack before; one
+   *  with a pose (where the folder lay as a project) or no pos at all gets a new rack with
+   *  every member in it. */
+  create(n) {
+    const holder = new THREE.Group();
+    this.root.add(holder);
+    const it = { key: n.key, node: n, rack: null, holder, mat: null, body: null, sig: '',
+      pos: new THREE.Vector3(), goal: new THREE.Vector3(), lift: 0, dragging: false, moving: false,
+      placed: false, fresh: true, saved: '' };
+    const p = n.card.pos;
+    if (p && !n.card.pose) {
+      it.pos.set(p[0], 0, p[1]); it.goal.copy(it.pos);
+      it.placed = true; it.fresh = false;
+      it.saved = this.posKey(it);
+    }
+    return it;
+  }
+
+  /** (Re)build a rack's model, mat and colliders when its tiers, counts or colours changed. */
+  build(it, tiers, counts) {
+    const zones = this.b.zones;
+    const spec = tiers.map((t, i) => ({ key: t.key, label: t.key.split('/').pop(), count: counts[i], color: zones.colorOf(t) }));
+    const sig = JSON.stringify([spec.map((s) => [s.key, s.count, s.color.getHex()]), this.theme]);
+    if (sig === it.sig) return;
+    const grew = it.rack && (counts.some((c, i) => c > (it.counts?.[i] ?? 0)) || tiers.length > it.counts.length);
+    const { W, D, H } = this.b.dims();
+    if (it.rack) { it.holder.remove(it.rack.object); it.rack.dispose(); }
+    const rack = new Rack({ tiers: spec, dims: { W, D, H }, theme: { ...this.theme, ink: '#16181c' } });
+    rack.object.userData.rackKey = it.key;
+    it.holder.add(rack.object);
+    it.rack = rack; it.sig = sig; it.counts = counts;
+    this.buildMat(it, spec[0].color);
+    if (it.body) this.b.world.removeBody(it.body);
+    const body = it.body = new CANNON.Body({ type: CANNON.Body.STATIC, material: this.b.physMat });
+    for (const c of rack.colliders) {
+      body.addShape(new CANNON.Box(new CANNON.Vec3(c.half.x, c.half.y, c.half.z)),
+        new CANNON.Vec3(c.position.x, c.position.y, c.position.z),
+        new CANNON.Quaternion(c.quaternion.x, c.quaternion.y, c.quaternion.z, c.quaternion.w));
+    }
+    // A solid plinth under the whole footprint: thin boards alone let a hard throw tunnel
+    // into the rack. Racked carts overlap it, but static bodies don't collide with each other.
+    const { w, d } = rack.size;
+    body.addShape(new CANNON.Box(new CANNON.Vec3(w / 2, PLINTH / 2, d / 2)), new CANNON.Vec3(0, PLINTH / 2, -d / 2));
+    body.collisionResponse = !it.dragging;
+    this.b.world.addBody(body);
+    this.apply(it);
+    if (grew && it.placed) this.clear(it);
+    this.b.invalidate(true);
+  }
+
+  /** The mat under a rack: a rounded rug in the group's colour, its rim lights up while one
+   *  of the group's carts is held over it (a drop there puts it back). */
+  buildMat(it, color) {
+    if (it.mat) { it.holder.remove(it.mat); it.mat.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); }); }
+    const { w, d } = it.rack.size;
+    const mw = w + 2 * MAT, md = d + 2 * MAT, r = 0.4;
+    const fill = new THREE.Mesh(new THREE.ShapeGeometry(roundedRect(mw, md, r), 6),
+      new THREE.MeshStandardMaterial({ color: new THREE.Color(this.theme.table).lerp(color, 0.12), roughness: 0.95 }));
+    const rim = new THREE.Mesh(new THREE.ShapeGeometry(frameShape(mw, md, r, 0.07), 6), new THREE.MeshBasicMaterial({ color }));
+    rim.position.z = 0.002;
+    rim.userData.color = color.clone();
+    fill.receiveShadow = true;
+    const mat = it.mat = new THREE.Group();
+    mat.add(fill, rim);
+    mat.rotation.x = -Math.PI / 2;
+    mat.position.set(0, 0.012, -d / 2);
+    it.rim = rim;
+    it.matFill = fill;
+    this.hoverRim(it, false);
+    it.holder.add(mat);
+  }
+
+  hoverRim(it, on) {
+    if (it.rimOn === on) return false;
+    it.rimOn = on;
+    it.rim.material.color.copy(it.rim.userData.color).multiplyScalar(on ? 1.25 : 0.6);
+    return true;
+  }
+
+  dropItem(it) {
+    this.root.remove(it.holder);
+    it.rack?.dispose();
+    it.mat?.traverse((o) => { o.geometry?.dispose(); o.material?.dispose(); });
+    if (it.body) this.b.world.removeBody(it.body);
+    this.b.invalidate(true);
+  }
+
+  /** Put the model and colliders where the rack is now. */
+  apply(it) {
+    it.holder.position.copy(it.pos);
+    if (it.rack) it.rack.object.position.y = it.lift;
+    if (it.body) { it.body.position.set(it.pos.x, it.lift, it.pos.z); it.body.aabbNeedsUpdate = true; }
+  }
+
+  /** Footprint rectangle (mat included) of a rack at (x, z). */
+  rect(it, x = it.goal.x, z = it.goal.z) {
+    const { w, d } = it.rack.size;
+    return { x0: x - w / 2 - MAT, x1: x + w / 2 + MAT, z0: z - d - MAT, z1: z + MAT };
+  }
+
+  /** Where a new rack goes: its group card's spot if that's clear, else below everything. */
+  place(it, members) {
+    const { W, D, GAP_Z } = this.b.dims();
+    const others = [...this.b.carts.values()].filter((c) => c.hasPos && c.group.visible && !members.includes(c) && !c.racked);
+    const rects = [...this.items.values()].filter((o) => o !== it && o.placed && o.rack).map((o) => this.rect(o));
+    for (const c of others) rects.push({ x0: c.target.x - W / 2, x1: c.target.x + W / 2, z0: c.target.z - D / 2, z1: c.target.z + D / 2 });
+    const clear = (x, z) => { const r = this.rect(it, x, z); return !rects.some((o) => o.x0 < r.x1 && o.x1 > r.x0 && o.z0 < r.z1 && o.z1 > r.z0); };
+    const p = it.node.card.pos;
+    if (p && clear(p[0], p[1])) it.goal.set(p[0], 0, p[1]);
+    else if (!rects.length) it.goal.set(0, 0, it.rack.size.d / 2);
+    else {
+      const x0 = Math.min(...rects.map((r) => r.x0)), z1 = Math.max(...rects.map((r) => r.z1));
+      it.goal.set(x0 + MAT + it.rack.size.w / 2, 0, z1 + GAP_Z / 2 + MAT + it.rack.size.d);
+    }
+    it.pos.copy(it.goal);
+    it.placed = true;
+    this.apply(it);
+    this.clear(it);
+    this.b.pendingSave = this.b.pendingSave || 1e-6; // its spot gets saved
+  }
+
+  /** Loose carts the rack now stands on: its own group's go into it, others move out in front. */
+  clear(it) {
+    const { D } = this.b.dims();
+    for (const c of this.b.carts.values()) {
+      if (c.racked || !c.inWorld || c.mode !== 'free' || !this.inside(it, c.pbody.position.x, c.pbody.position.z)) continue;
+      if (this.itemFor(c) === it) { c.racked = true; this.needSync = true; continue; }
+      this.b.drop(c, c.pbody.position.x, it.goal.z + MARGIN + D / 2 + 0.2);
+    }
+  }
+
+  /** A racked cart's slot pose in world space (follows the rack while it moves). */
+  slotPose(c) {
+    const it = c.slot && this.items.get(c.slot.top);
+    const s = it?.rack?.slots[c.slot.tier]?.[c.slot.i];
+    if (!s) return null;
+    return { pos: s.position.clone().add(it.pos).setY(s.position.y + it.lift), quat: s.quaternion.clone() };
+  }
+
+  /** Frame step for a cart flying to its slot (mode `slot`): seated once there and the rack is still. */
+  follow(c, k) {
+    const pose = this.slotPose(c);
+    if (!pose) { c.racked = false; c.slot = null; this.b.drop(c, c.group.position.x, c.group.position.z); return; }
+    c.group.position.lerp(pose.pos, k);
+    c.group.quaternion.slerp(pose.quat, k);
+    c.pbody.position.set(c.group.position.x, c.group.position.y, c.group.position.z);
+    c.pbody.quaternion.set(c.group.quaternion.x, c.group.quaternion.y, c.group.quaternion.z, c.group.quaternion.w);
+    const it = this.items.get(c.slot.top);
+    if (!it.dragging && !it.moving && c.group.position.distanceTo(pose.pos) < 0.02 && c.group.quaternion.angleTo(pose.quat) < 0.02) this.seat(c);
+  }
+
+  /** Stand a cart in its slot: static, like a planted cart, until picked up. */
+  seat(c) {
+    const pose = this.slotPose(c);
+    if (!pose) return;
+    this.b.plant(c, 0, 0, pose);
+    this.b.pendingSave = this.b.pendingSave || 1e-6;
+  }
+
+  /** A cart leaves its rack (picked up, nudged, rewound elsewhere): the rest close up. */
+  release(c) {
+    if (!c.racked) return;
+    c.racked = false;
+    c.slot = null;
+    this.needSync = true;
+  }
+
+  /** A member let go (or come to rest) over its own rack goes back in. True if it did. */
+  claim(c, x = c.target.x, z = c.target.z) {
+    const it = this.itemFor(c);
+    if (!it?.rack || it.dragging || !this.inside(it, x, z)) return false;
+    c.racked = true;
+    c.hasPos = true;
+    this.needSync = true;
+    return true;
+  }
+
+  /** Loose members that came to rest over their rack (a throw that landed there). */
+  absorb() {
+    let any = false;
+    for (const c of this.b.carts.values()) {
+      if (c.racked || !c.inWorld || c.mode !== 'free' || c.planted) continue;
+      if (this.claim(c, c.pbody.position.x, c.pbody.position.z)) any = true;
+    }
+    return any;
+  }
+
+  /** Light the rim of the rack a held cart would go back into. */
+  hover(c) {
+    let changed = false;
+    for (const it of this.items.values()) {
+      if (it.rim && this.hoverRim(it, !!c && this.itemFor(c) === it && this.inside(it, c.target.x, c.target.z))) changed = true;
+    }
+    if (changed) this.b.invalidate();
+  }
+
+  /** The rack under the ray: `{ card, tab, rack }` (tab: its name sign). */
+  pick(raycaster) {
+    const items = [...this.items.values()].filter((it) => it.rack);
+    if (!items.length) return null;
+    const hit = raycaster.intersectObjects(items.flatMap((it) => [...it.rack.pickables, it.matFill]), true)[0]; // the mat is a handle too
+    if (!hit) return null;
+    let o = hit.object, tab = false;
+    for (; o && o.userData.rackKey === undefined; o = o.parent) if (items.some((it) => it.rack.marquee === o)) tab = true;
+    const it = o ? this.items.get(o.userData.rackKey) : items.find((i) => i.matFill === hit.object);
+    return it ? { card: it.node.card, tab, rack: it } : null;
+  }
+
+  /** Pick a rack up: it floats and passes over carts; its racked carts ride along. */
+  grab(it) {
+    it.dragging = true;
+    it.body.collisionResponse = false;
+    this.ride(it);
+  }
+
+  moveRack(it, x, z) {
+    it.goal.set(x, 0, z);
+  }
+
+  putDown(it) {
+    it.dragging = false;
+    it.body.collisionResponse = true;
+    this.clear(it);
+    this.b.pendingSave = this.b.pendingSave || 1e-6;
+  }
+
+  /** Send a rack to (x, z); with `animate` it glides there with its carts, else it's there now. */
+  moveTo(key, x, z, animate) {
+    const it = this.items.get(key);
+    if (!it) return;
+    it.goal.set(x, 0, z);
+    if (animate) { this.ride(it); return; }
+    it.pos.copy(it.goal);
+    this.apply(it);
+    for (const c of this.b.carts.values()) if (c.racked && c.slot?.top === key && c.group.visible) this.seat(c);
+  }
+
+  /** Its racked carts follow the rack until it stops. */
+  ride(it) {
+    for (const c of this.b.carts.values()) {
+      if (c.racked && c.slot?.top === it.key && c.group.visible && c.mode === 'free') this.b.hold(c, 'slot');
+    }
+  }
+
+  /** Glide racks toward their goals (and a dragged one up). True while any moves. */
+  update(dt) {
+    const k = 1 - Math.exp(-dt * 14);
+    let moving = false;
+    for (const it of this.items.values()) {
+      const ty = it.dragging ? LIFT : 0;
+      if (it.pos.distanceTo(it.goal) < 0.01 && Math.abs(it.lift - ty) < 0.01) {
+        if (it.moving) { it.pos.copy(it.goal); it.lift = ty; it.moving = false; this.apply(it); moving = true; }
+        continue;
+      }
+      it.pos.lerp(it.goal, k);
+      it.lift += (ty - it.lift) * k;
+      it.moving = true;
+      moving = true;
+      this.apply(it);
+    }
+    return moving;
+  }
+
+  /** Lay a rack's carts flat in a block over the spot it stood on (racks switched off). */
+  layFlat(it, list) {
+    const { W, D, GAP_X, GAP_Z } = this.b.dims();
+    const sorted = [...list].sort((x, y) => byName(x.card.name, y.card.name));
+    const cols = Math.max(1, Math.ceil(Math.sqrt(sorted.length * 1.5)));
+    const r = this.rect(it);
+    sorted.forEach((c, i) => this.b.setDown(c, r.x0 + W / 2 + (i % cols) * GAP_X, r.z0 + D / 2 + 1 + Math.floor(i / cols) * GAP_Z));
+    this.b.pendingSave = this.b.pendingSave || 1e-6;
+  }
+
+  posKey(it) {
+    return `${it.goal.x.toFixed(2)},${it.goal.z.toFixed(2)}`;
+  }
+
+  /** Rack spots that changed since the last save, as group card positions for onMoved. */
+  changedPoses() {
+    const out = [];
+    for (const it of this.items.values()) {
+      if (it.dragging || it.moving || !it.placed) continue;
+      const key = this.posKey(it);
+      if (key === it.saved) continue;
+      it.saved = key;
+      const card = it.node.card;
+      card.pos = [it.goal.x, it.goal.z]; card.pose = null; // the card main.js holds: a placed rack from now on
+      out.push({ id: card.id, x: it.goal.x, z: it.goal.z, pose: null });
+    }
+    return out;
+  }
+
+  /** History: racks are part of a snapshot as `rack:<key>` → [x, 0, z, 0, 0, 0, 1, true]. */
+  snapshot(out) {
+    for (const it of this.items.values()) if (it.placed) out.set(`rack:${it.key}`, [it.goal.x, 0, it.goal.z, 0, 0, 0, 1, true]);
+  }
+
+  /** Undo/redo to entry `id` → `p` of snapshot `rest`. True if the racks handled it: a rack
+   *  glides back, and a cart headed for a spot over its rack (as the rack was then) is racked. */
+  rewind(id, p, rest) {
+    if (id.startsWith('rack:')) {
+      const it = this.items.get(id.slice(5));
+      if (it && (Math.abs(it.goal.x - p[0]) > 0.01 || Math.abs(it.goal.z - p[2]) > 0.01)) { it.goal.set(p[0], 0, p[2]); this.ride(it); }
+      return true;
+    }
+    const c = this.b.carts.get(id);
+    const it = c && this.itemFor(c);
+    if (!it?.rack) return false;
+    const r = rest.get(`rack:${it.key}`);
+    if (!this.inside(it, p[0], p[2], r ? r[0] : it.goal.x, r ? r[2] : it.goal.z)) return false;
+    if (!c.racked) { c.racked = true; this.needSync = true; }
+    return true;
+  }
+
+  /** Tallest rack under a footprint, for dropping and carrying carts over racks. */
+  topAt(x, z, hx, hz) {
+    let top = 0;
+    for (const it of this.items.values()) {
+      if (!it.rack || it.dragging) continue;
+      const { w, d, h } = it.rack.size;
+      if (x - hx < it.pos.x + w / 2 && x + hx > it.pos.x - w / 2 && z - hz < it.pos.z && z + hz > it.pos.z - d) top = Math.max(top, h);
+    }
+    return top;
+  }
+
+  /** Grow a box to take in every rack (at its goal), for framing and the shadow box. */
+  expandBox(box) {
+    for (const it of this.items.values()) {
+      if (!it.rack) continue;
+      const r = this.rect(it);
+      box.expandByPoint(new THREE.Vector3(r.x0, 0, r.z0));
+      box.expandByPoint(new THREE.Vector3(r.x1, it.rack.size.h, r.z1));
+    }
+    return box;
+  }
+
+  /** Tidy: every member back in its rack; rack sizes as layout blocks (key → { w, h }). */
+  prepareTidy(animate) {
+    for (const c of this.b.carts.values()) if (this.memberOf(c.card)) { c.racked = true; c.hasPos = true; }
+    this.sync({ instant: !animate });
+    return new Map([...this.items].map(([key, it]) => [key, { w: it.rack.size.w + 2 * MAT, h: it.rack.size.d + 2 * MAT }]));
+  }
+
+  /** A tidy block's corner → the rack's origin (front edge centre). */
+  placeTidy(key, [x0, z0], animate) {
+    const it = this.items.get(key);
+    if (it) this.moveTo(key, x0 + it.rack.size.w / 2 + MAT, z0 + MAT + it.rack.size.d, animate);
+  }
+}

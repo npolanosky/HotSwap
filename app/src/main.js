@@ -175,6 +175,7 @@ const board = new Board($('#stage'), {
   },
   onCount: (c) => { state.counts = c; renderCount(); },
 });
+board.setGroupStyle(localStorage.getItem('hotswap.groupStyle') === 'zones' ? 'zones' : 'racks'); // Settings › Appearance
 
 /** The cards the board shows (F1): the main board's folders, with the Sandbox case listing its
  *  experiments, or, inside the sandbox, just its mini projects. `state.cards` keeps them all. */
@@ -3021,7 +3022,8 @@ function renderSettings() {
       <h3>Board</h3>
       <label><input type="checkbox" id="soundBox" ${state.settings.sound ? 'checked' : ''}> Click sound when a cartridge lands</label><br>
       <label><input type="checkbox" id="doneSoundBox" ${state.settings.done_sound !== false ? 'checked' : ''}> Chime when a run finishes and waits for review</label> <button class="small" id="doneSoundTry">Play</button><br>
-      <label><input type="checkbox" id="fpsBox" ${localStorage.getItem('hotswap.fps') === '1' ? 'checked' : ''}> Show the FPS readout</label>
+      <label><input type="checkbox" id="fpsBox" ${localStorage.getItem('hotswap.fps') === '1' ? 'checked' : ''}> Show the FPS readout</label><br>
+      <label>Groups <select id="groupStyle" class="small">${[['racks', 'Racks'], ['zones', 'Floor areas']].map(([v, l]) => `<option value="${v}" ${board.groupStyle === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <h3>Default camera angle</h3>
       <div class="row camdef" title="Where Reset view (Home, double middle-click) goes">
         ${[['camAz', 'Rotation', defaultView().az], ['camEl', 'Tilt', defaultView().el]].map(([id, label, v]) => `<span class="small">${label}</span>
@@ -3203,6 +3205,7 @@ function renderSettings() {
   $('#camBuiltin')?.addEventListener('click', () => setDefaultView(null));
   $('#doneSoundBox')?.addEventListener('change', (e) => { state.settings.done_sound = e.target.checked; saveSettings(); });
   $('#doneSoundTry')?.addEventListener('click', () => { const on = state.settings.done_sound; state.settings.done_sound = true; doneChime(); state.settings.done_sound = on; });
+  $('#groupStyle')?.addEventListener('change', (e) => { localStorage.setItem('hotswap.groupStyle', e.target.value); board.setGroupStyle(e.target.value); });
   $('#fpsBox')?.addEventListener('change', (e) => { localStorage.setItem('hotswap.fps', e.target.checked ? '1' : '0'); $('#fps').hidden = !e.target.checked; });
   el.querySelectorAll('[data-bind]').forEach((b) => { b.onclick = () => { capturing = capturing === b.dataset.bind ? null : b.dataset.bind; renderSettings(); }; });
   el.querySelectorAll('[data-unbind-reset]').forEach((b) => {

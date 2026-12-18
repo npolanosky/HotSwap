@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { GroupZones, tidyLayout, ZONE } from './groups.js';
+import { GroupRacks } from './racks.js';
 
 export const SHELL_COLORS = {
   neutral: 0x5b6270, red: 0xc9473f, orange: 0xd9822b, yellow: 0xcbb340, green: 0x4a9a5a,
@@ -322,6 +323,9 @@ export class Board {
     scene.add(table);
     this.accent = new THREE.Color(0x6fd3c4);
     this.zones = new GroupZones(scene, SHELL_COLORS); // group areas on the table (groups.js)
+    this.racks = new GroupRacks(this, scene);         // …or racks (racks.js), the default
+    this.groupStyle = 'racks';
+    this.zones.root.visible = false;
     this.setTheme({ background: '#121418', table: '#1b1f26', grid: '#232831', grid2: '#1f232a', accent: '#6fd3c4' });
 
     this.scale = 1;
@@ -408,6 +412,7 @@ export class Board {
     this.accent.set(accent);
     for (const c of this.carts?.values() ?? []) c.outline.material.color.copy(this.accent);
     this.zones?.setTheme({ table, accent, warn });
+    this.racks?.setTheme({ table, accent });
     this.paintFloor();
     this.invalidate(true);
   }
@@ -502,12 +507,23 @@ export class Board {
    *  through setCards like any other, with `card.parent` naming their group. */
   setGroups(groupCards) {
     this.zones.setGroups(this.sandbox ? [] : groupCards);
+    this.racks.setGroups(this.sandbox ? [] : groupCards);
     this.invalidate();
+  }
+
+  /** How groups are drawn: `racks` (3D racks the carts stand in) or `zones` (floor areas). */
+  setGroupStyle(style) {
+    if (this.groupStyle === style) return;
+    this.groupStyle = style;
+    this.zones.root.visible = style === 'zones';
+    for (const it of this.zones.items.values()) it.sig = ''; // carts moved while they were away
+    this.racks.setOn(style === 'racks');
+    this.invalidate(true);
   }
 
   /** Cart size and Tidy spacing for the board shown now. */
   dims() {
-    return { W, D, GAP_X, GAP_Z };
+    return { W, D, H, GAP_X, GAP_Z };
   }
 
   setCards(cards) {
@@ -583,7 +599,7 @@ export class Board {
       linearDamping: 0.08, angularDamping: 0.15, allowSleep: true, sleepSpeedLimit: 0.12, sleepTimeLimit: 0.4,
     });
     const cart = { card, group, inner, body, bodyMat, gripMat, label, labelMat, canvas, tex, outline, led, live: null,
-      pbody, inWorld: false, mode: 'free', target: new THREE.Vector3(), saved: '' };
+      pbody, inWorld: false, mode: 'free', target: new THREE.Vector3(), saved: '', rackNew: true };
     // Inside the sand but not planted (saved before the sandbox had ground): place it afresh.
     const buried = (p) => this.sandbox && p[1] < sandHeight(p[0], p[2]) + REST - 0.3;
     if (card.pose && !(buried(card.pose) && !this.isPlanted(new THREE.Vector3(...card.pose.slice(0, 3)), new THREE.Quaternion(...card.pose.slice(3, 7))))) {
@@ -697,6 +713,7 @@ export class Board {
 
   /** Take a cart out of the simulation's hands: it follows `target` and passes through others. */
   hold(c, mode) {
+    if (mode !== 'slot') this.racks.release(c); // picked up, nudged or rewound: off its rack
     c.mode = mode;
     c.planted = false;
     c.pbody.type = CANNON.Body.KINEMATIC;
@@ -710,7 +727,7 @@ export class Board {
   /** Height of the highest free cart (or the sand) under a footprint centred at (x, z). 0 = the table. */
   topAt(x, z, except) {
     const hx = W / 2 * 0.92, hz = D / 2 * 0.92;
-    let top = this.sandbox ? Math.max(...[[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]].map(([a, b]) => sandHeight(x + a * hx, z + b * hz))) : 0;
+    let top = this.sandbox ? Math.max(...[[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]].map(([a, b]) => sandHeight(x + a * hx, z + b * hz))) : this.racks.topAt(x, z, hx, hz);
     for (const o of this.carts.values()) {
       if (o === except || !o.inWorld || o.mode !== 'free') continue;
       const b = o.pbody.aabb;
@@ -761,6 +778,7 @@ export class Board {
       const p = c.pbody.position, q = c.pbody.quaternion;
       out.push({ id: c.card.id, x: p.x, z: p.z, pose: [p.x, p.y, p.z, q.x, q.y, q.z, q.w] });
     }
+    out.push(...this.racks.changedPoses());
     return out;
   }
 
@@ -772,10 +790,13 @@ export class Board {
     for (const c of this.carts.values()) {
       if (!c.hasPos) continue;
       const p = c.pbody.position, q = c.pbody.quaternion;
+      const slot = c.mode === 'slot' && this.racks.slotPose(c); // headed for its rack slot
       out.set(c.card.id, c.mode === 'moving'
         ? [c.target.x, REST + (c.liftIndex ?? 0) * (H + 0.06), c.target.z, 0, 0, 0, 1, false]
-        : [p.x, p.y, p.z, q.x, q.y, q.z, q.w, c.pbody.sleepState === CANNON.Body.SLEEPING]);
+        : slot ? [...slot.pos.toArray(), ...slot.quat.toArray(), true]
+          : [p.x, p.y, p.z, q.x, q.y, q.z, q.w, c.pbody.sleepState === CANNON.Body.SLEEPING]);
     }
+    this.racks.snapshot(out);
     return out;
   }
 
@@ -809,7 +830,8 @@ export class Board {
     const now = this.snapshot();
     for (const [id, p] of this.rest) {
       const c = this.carts.get(id);
-      if (!c || !now.has(id) || !this.differs(now.get(id), p)) continue;
+      if (!c || !now.has(id) || !this.differs(now.get(id), p)) { if (!c) this.racks.rewind(id, p, this.rest); continue; }
+      if (this.racks.rewind(id, p, this.rest)) continue; // stays in (or goes back into) its rack
       this.hold(c, 'rewind');
       c.restore = p;
     }
@@ -841,7 +863,8 @@ export class Board {
     let maxZ = -Infinity, minX = Infinity;
     for (const c of all) if (c.hasPos) { maxZ = Math.max(maxZ, c.target.z); minX = Math.min(minX, c.target.x); }
     const nodes = this.zones.nodes;
-    const grouped = missing.filter((c) => nodes.has(c.card.parent));
+    let grouped = missing.filter((c) => nodes.has(c.card.parent));
+    if (this.racks.active()) { for (const c of grouped) { c.hasPos = true; c.racked = true; } grouped = []; } // into their racks
     const loose = missing.filter((c) => !nodes.has(c.card.parent));
     loose.forEach((c, i) => {
       c.hasPos = true;
@@ -883,9 +906,14 @@ export class Board {
     const spots = new Map();
     if (this.zones.nodes.size) {
       // With groups: each group's carts as a block (groups.js); hidden ones still go below.
-      const lay = tidyLayout(list, [...this.zones.nodes.values()].filter((n) => this.showHidden || !this.zones.hiddenChain(n)).map((n) => n.card), this.dims());
+      // As racks, every member goes back in and each rack is one block.
+      const racks = this.racks.active() ? this.racks.prepareTidy(animate) : null;
+      const lay = tidyLayout(list, [...this.zones.nodes.values()].filter((n) => this.showHidden || !this.zones.hiddenChain(n)).map((n) => n.card), this.dims(), racks);
       let maxZ = 0;
-      for (const [c, xz] of lay) { spots.set(c, xz); maxZ = Math.max(maxZ, xz[1]); }
+      for (const [c, xz] of lay) {
+        if (typeof c === 'string') { this.racks.placeTidy(c, xz, animate); maxZ = Math.max(maxZ, xz[1] + racks.get(c).h); continue; }
+        spots.set(c, xz); maxZ = Math.max(maxZ, xz[1]);
+      }
       cols = Math.max(cols, 8);
       rows = 2 * Math.ceil(maxZ / GAP_Z) + 1;
     } else {
@@ -895,7 +923,7 @@ export class Board {
       });
     }
     // Hidden ones go in a row below, so they don't overlap when shown.
-    [...this.carts.values()].filter((c) => !list.includes(c)).forEach((c, i) => {
+    [...this.carts.values()].filter((c) => !list.includes(c) && !c.racked).forEach((c, i) => {
       spots.set(c, [(i % cols - (cols - 1) / 2) * GAP_X, ((rows + 1 + Math.floor(i / cols)) - (rows - 1) / 2) * GAP_Z]);
     });
     for (const [c, [x, z]] of spots) {
@@ -948,6 +976,7 @@ export class Board {
       c.body.castShadow = m;
       c.match = m;
     }
+    this.racks.sync(); // hidden carts leave their racks, shown ones go back
     this.invalidate(true);
     this.h.onCount?.({ total: this.carts.size, shown, matched });
   }
@@ -1076,6 +1105,7 @@ export class Board {
   fitShadow() {
     const box = new THREE.Box3();
     for (const c of this.carts.values()) if (c.group.visible) box.expandByPoint(c.group.position);
+    this.racks.expandBox(box);
     if (box.isEmpty()) box.set(new THREE.Vector3(-5, 0, -5), new THREE.Vector3(5, 0, 5));
     box.expandByScalar(3);
     const center = box.getCenter(new THREE.Vector3());
@@ -1146,8 +1176,9 @@ export class Board {
     const list = this.visibleCarts();
     if (!list.length) return;
     const box = new THREE.Box3();
-    for (const c of list) box.expandByPoint(c.target);
+    for (const c of list) if (!c.racked) box.expandByPoint(c.target); // racked ones may still be on their way
     box.expandByVector(new THREE.Vector3(W, 0, D));
+    this.racks.expandBox(box);
     const center = box.getCenter(new THREE.Vector3());
     const size = box.getSize(new THREE.Vector3());
     const vfov = THREE.MathUtils.degToRad(this.camera.fov);
@@ -1280,10 +1311,18 @@ export class Board {
     const add = e.ctrlKey || e.metaKey;
     // Ctrl on an already selected group falls through: dragging moves it (onUp still toggles on a click).
     const dragGroup = cart && this.multi.size > 1 && this.multi.has(cart.card.id);
-    // A group's name tab: select every cart in it (then drag any of them to move the group).
-    const zone = hit ? null : this.zones.pick(this.raycaster);
+    // A group's name tab (or rack sign): select every cart in it (then drag any of them to move the group).
+    const zone = hit ? null : this.groupStyle === 'racks' ? this.racks.pick(this.raycaster) : this.zones.pick(this.raycaster);
     if (e.button === 0 && !cart && zone?.tab && zone.card) {
       this.h.onGroupPick?.(zone.card, add);
+      return;
+    }
+    if (e.button === 0 && !cart && zone?.rack && !add) {
+      // Grabbing a rack moves it with the carts in it (a click selects the group).
+      const p = this.floorPoint() ?? zone.rack.goal.clone();
+      this.press = { rack: zone.rack, card: zone.card, x: e.clientX, y: e.clientY, dragging: false,
+        offset: new THREE.Vector3(zone.rack.goal.x - p.x, 0, zone.rack.goal.z - p.z) };
+      this.h.onHover?.(null);
       return;
     }
     if (e.button === 0 && ((add && !dragGroup) || !cart)) {
@@ -1324,6 +1363,17 @@ export class Board {
       if (b.moved) this.updateBox();
       return;
     }
+    if (this.press?.rack) {
+      const pr = this.press;
+      if (!pr.dragging && Math.hypot(e.clientX - pr.x, e.clientY - pr.y) > 4) {
+        this.commit();
+        pr.dragging = true;
+        this.racks.grab(pr.rack);
+      }
+      const p = pr.dragging && this.floorPoint();
+      if (p) { this.racks.moveRack(pr.rack, p.x + pr.offset.x, p.z + pr.offset.z); this.invalidate(); }
+      return;
+    }
     if (this.press) {
       const pr = this.press;
       if (!pr.dragging && Math.hypot(e.clientX - pr.x, e.clientY - pr.y) > 4) {
@@ -1336,6 +1386,7 @@ export class Board {
         pr.point = this.floorPoint() ?? pr.point;
         pr.mode = arrangeMode(e);
         this.arrange(pr);
+        this.racks.hover(pr.cart);
         this.h.onDragOver?.(pr.cart.card, document.elementFromPoint(e.clientX, e.clientY));
       }
       return;
@@ -1350,7 +1401,8 @@ export class Board {
       return;
     }
     const cart = this.pick();
-    this.renderer.domElement.style.cursor = cart ? 'grab' : 'default';
+    const rack = !cart && this.groupStyle === 'racks' && this.racks.pick(this.raycaster);
+    this.renderer.domElement.style.cursor = cart || (rack && !rack.tab) ? 'grab' : rack ? 'pointer' : 'default';
     this.h.onHover?.(cart ? cart.card : null, e.clientX, e.clientY);
   }
 
@@ -1368,10 +1420,18 @@ export class Board {
       this.h.onView?.(this.view);
       return;
     }
+    if (this.press?.rack) {
+      const pr = this.press;
+      this.press = null;
+      if (pr.dragging) { this.racks.putDown(pr.rack); this.click(); }
+      else this.h.onGroupPick?.(pr.card, false);
+      return;
+    }
     if (this.press) {
       const pr = this.press;
       this.press = null;
       if (pr.dragging) {
+        this.racks.hover(null);
         this.h.onDragOver?.(null, null);
         const over = document.elementFromPoint(e.clientX, e.clientY);
         const cards = pr.group.map((c) => c.card);
@@ -1382,7 +1442,7 @@ export class Board {
           for (const c of pr.group) {
             // Let go while ramming: it keeps its speed and slides off (a throw).
             if (c.low && c.handV) this.fling(c, c.handV);
-            else this.drop(c, c.target.x, c.target.z); // lowest first: stacks keep their order
+            else if (!this.racks.claim(c)) this.drop(c, c.target.x, c.target.z); // lowest first: stacks keep their order
           }
           this.click();
         }
@@ -1431,11 +1491,14 @@ export class Board {
     const arrived = [];
     let moving = false;
     let rewinding = false, rewound = true;
+    if (this.racks.needSync) this.racks.sync();
+    if (this.racks.update(dt)) moving = true;
 
     // Held and moving carts follow their target; the simulation sees them as kinematic ghosts.
     for (const c of this.carts.values()) {
       if (c.mode === 'free') continue;
       moving = true;
+      if (c.mode === 'slot') { this.racks.follow(c, k); continue; } // flying into its rack slot
       if (c.mode === 'rewind') {
         const p = c.restore;
         goal.set(p[0], p[1], p[2]);
@@ -1455,6 +1518,7 @@ export class Board {
       const below = held ? this.topAt(c.target.x, c.target.z, c) : 0;
       if (!space) c.low = false;
       else if (!c.low && below < this.ground(c.target.x, c.target.z) + 0.01) c.low = true;
+      else if (c.low && this.racks.topAt(c.target.x, c.target.z, W / 2, D / 2) > 0) c.low = false; // a rack is static: rise over it, don't ram into it
       const ram = space && c.low;
       const stackUp = (c.liftIndex ?? 0) * (H + 0.1); // a moved stack stays a stack while in the air
       const base = ram ? this.ground(c.target.x, c.target.z) + RAM : space ? below + HOVER : this.topAt(c.target.x, c.target.z, c) + (held ? LIFT : 0.02);
@@ -1537,10 +1601,13 @@ export class Board {
     if (this.pendingSave && !this.press?.dragging) {
       this.pendingSave += dt;
       if (!busy || this.pendingSave > SETTLE_TIMEOUT) {
-        this.commit();
-        this.pendingSave = 0;
-        const moved = this.changedPoses();
-        if (moved.length) this.h.onMoved?.(moved);
+        if (this.racks.absorb()) this.pendingSave = 1e-6; // came to rest over its rack: in it goes first
+        else {
+          this.commit();
+          this.pendingSave = 0;
+          const moved = this.changedPoses();
+          if (moved.length) this.h.onMoved?.(moved);
+        }
       }
     }
 
@@ -1559,7 +1626,7 @@ export class Board {
     if (this.renderer.getPixelRatio() !== ratio) { this.renderer.setPixelRatio(ratio); this.dirty = true; }
     const ledDue = ledAnim && now - this.lastRender > 1000 / 24;
     // Group areas follow their carts (only redrawn where something changed).
-    if ((busy || this.dirty || this.press?.dragging) && this.zones.nodes.size + this.zones.items.size) {
+    if (this.groupStyle === 'zones' && (busy || this.dirty || this.press?.dragging) && this.zones.nodes.size + this.zones.items.size) {
       if (this.zones.update(this.visibleCarts(), this.dims())) this.dirty = true;
     }
     if (animating || this.dirty || ledDue) {
