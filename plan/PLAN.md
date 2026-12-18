@@ -72,7 +72,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D34 When writing feedback to a review card, every few seconds it shrinks the text box back down if it were previously resized and it loses focus so I have to click into it again before continuing to type.
 - [x] D35 hotswap agents can get stuck in certain cases and hold up queue.
 - [x] D36 Add Decisions column between Running and Review, to show anything specifically waiting on the user to make a decision. use existing decision/answers flow for this, just shows it easily on the board page instead of on the home screen. Review items with decisions go here, other review items stay same
-- [ ] (review) D37 commit and push update to server after D33 complete
+- [x] D37 commit and push update to server after D33 complete
 - [x] D38 Review repo for sensitive information, then push to fork main on github
 - [x] D39 check if hotswap can hit ollama at the Herd URL (https://<herd-host>) without the port number or if it needs it. verify url handling for local LLM works as intended. Add Test Connection button for local sources.
 - [ ] (doing) D40 Clicking HotSwap title in top left should take user to main home screen
