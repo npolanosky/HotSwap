@@ -68,7 +68,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D30 On console section and in Running tab, support multiple cards as "active" simultaneously. Currently only shows 1 for some reason.
 - [x] D31 update server with recent batch of updates including uncommitted changes
 - [x] D32 Claude usage rate indicator
-- [ ] (doing) D33 cartridge and rack physics do not match when dragging a rack. adjust rack physics to match card physics feel, and lock cards to rack when it's being dragged. Allow racks to collide with each other like cards do, and make all the cards slide around on rack to rack collisions.
+- [x] D33 cartridge and rack physics do not match when dragging a rack. adjust rack physics to match card physics feel, and lock cards to rack when it's being dragged. Allow racks to collide with each other like cards do, and make all the cards slide around on rack to rack collisions.
 - [x] D34 When writing feedback to a review card, every few seconds it shrinks the text box back down if it were previously resized and it loses focus so I have to click into it again before continuing to type.
 - [x] D35 hotswap agents can get stuck in certain cases and hold up queue.
 - [x] D36 Add Decisions column between Running and Review, to show anything specifically waiting on the user to make a decision. use existing decision/answers flow for this, just shows it easily on the board page instead of on the home screen. Review items with decisions go here, other review items stay same
