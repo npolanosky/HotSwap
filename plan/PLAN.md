@@ -93,18 +93,22 @@ Done when: the open items below are done or consciously dropped.
 - [x] D55 Change the Deploy button to implicitly commit + deploy since it cannot deploy when dirty/uncommited
 - [x] D56 add toggle next to Limit Guard info in usage bar
 - [x] D57 claude usage bar sometimes fails to read and shows 100% when it's actually in an error state
-- [ ] (doing) D58 Tasks sometimes do not respect their provider and model. Queued tasks do not autostart, even if they are for a model that's not currently active and there's a free session or a session could be created
+- [ ] (review) D58 Tasks sometimes do not respect their provider and model. Queued tasks do not autostart, even if they are for a model that's not currently active and there's a free session or a session could be created
 - [ ] D59 add button next to deploy for "add all to queue". This should run a lightweight agent to set the order of operations so tasks do not step on each other, including what needs to run in sequence and what can run in parallel with several agents.
 - [ ] (doing) D60 add a simple IRC server so agents working on project can talk with each other and work out shared problems or deconflict when changes may touch the same files. There should be one channel per project.
 - [ ] D61 add "working" indictor in top bar for each provider. I want to easily see what's idle, running, or errored
 - [x] D62 run a lightweight 'classifier' agent on any queued tasks so that we can add an auto-router as an option
 - [ ] D63 add an "unstick" button in the settings to have a lightweight agent check on any open sessions and see how progress is going, if anything is idle/orphaned/stuck and attempt to unstick or reconcile it
 - [ ] D64 Make the Commit all / Deploy agent reliable. (1) Permissions: the run must have what it needs (git commit, the project's publish script, push to the fork when the project's docs say so) in whatever mode it starts in, or else drop a card in Decisions via `hotswap ask` asking for the explicit go-ahead, instead of stalling silently. (2) Queue awareness: before committing, look at queued and running items for the project; if in-process work conflicts (uncommitted changes from a running agent, files a queued item is about to touch), wait for a stopping point, or commit/deploy only the finished items, rather than sweeping half-done work into a release. (3) Optionally push to the fork after deploy when the project's docs say so. Detect "stuck" runs and report them.
-- [ ] D65 Allow agents to create to-do items for things only the project owner can do or research; These are separate from decision items. Should show up towards the bottom of the todo list in the appropriate phase group, with a horizontal separator to demarcate user vs agent todos
+- [ ] (doing) D65 Allow agents to create to-do items for things only the project owner can do or research; These are separate from decision items. Should show up towards the bottom of the todo list in the appropriate phase group, with a horizontal separator to demarcate user vs agent todos
 - [ ] D66 add multi-user support
 - [x] D67 When clicking a specific pane linked from a session, pane should open as an expanded/fullscreen window or a virtual terminal (showing contents of that tmux session but in a web console that's easy to read and just showing requested session)
 - [ ] D68 scheduler/supervisor: periodically de-clutter tmux by removing idle or empty sessions which are no longer in use. do not clear any terminals the user is working in or which may just be running a long task or subagents. Be deliberate and conservative when choosing what to clear. tmux window gets busy
 - [ ] D69 tmux pane pages sometimes seem to show multiple copies of the same thing at once. figure out why it's working like this and adjust tmux settings or make adjustments to hotswap to make sure terminal page stays as clean and clutter free as possible.
+- [ ] D70 If an agent is waiting on me always place it in Decisions
+- [ ] D71 usage status bars: add small logo/icons for respective services instead of CL/CX text.
+- [ ] D72 running agents do not always show up in the Running column.
+- [ ] D73 some permissions requests do not show up as waiting/needing attention. Call attention to sessions stuck on permissions with a yellow highlight on the running card for that task, and give it a small periodic bounce for attention
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
