@@ -883,3 +883,12 @@ body.mobile #newProject label, body.mobile #newProject .row { min-height: 44px; 
   body.mobile #modalAgents { padding-top: 2px; }
   body.mobile #console { max-height: 88dvh; }
 }
+
+/* Shelf grid picker (D49): filled = a project, outlined = free slot; hover previews a size */
+.gridpick { display: grid; gap: 3px; margin: 10px 0 6px; max-width: 360px; }
+.gridpick i { aspect-ratio: 1; border: 1px solid var(--line); border-radius: 3px; background: transparent; cursor: pointer; min-height: 14px; }
+.gridpick i:hover { border-color: var(--accent); }
+.gridpick i.on { background: var(--accent); border-color: var(--accent); }
+.gridpick i.free { background: color-mix(in srgb, var(--accent) 18%, transparent); border-color: var(--accent); }
+.gridpick i.hov { outline: 1px solid var(--ink); outline-offset: -1px; }
+#gInfo.bad { color: #e5645c; }

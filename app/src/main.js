@@ -491,6 +491,9 @@ function editProjectSettings(card) {
 function editShelfGrid(card) {
   const lay = card.layout ?? {};
   const members = [...state.cards.values()].filter((c) => !c.is_group && c.parent === card.name).length;
+  // Columns belong to the top-level group; a subgroup shows (and can't change) its shelf's.
+  const top = card.parent ? [...state.cards.values()].find((c) => c.is_group && c.name === card.parent.split('/')[0]) : card;
+  const autoCols = (n) => (n <= 8 ? Math.max(n, 1) : Math.ceil(n / Math.ceil(n / 8)));
   const dlg = document.createElement('dialog');
   dlg.className = 'prefdlg';
   dlg.innerHTML = `<form method="dialog">
@@ -498,13 +501,52 @@ function editShelfGrid(card) {
     <div class="row">
       ${card.parent ? '' : `<label class="small">Columns <input id="gCols" type="number" min="1" max="20" style="width:5em" value="${lay.cols ?? ''}" placeholder="auto"></label>`}
       <label class="small">Rows <input id="gRows" type="number" min="1" max="20" style="width:5em" value="${lay.rows ?? ''}" placeholder="auto"></label></div>
-    <div class="dim small">${members} project${members === 1 ? '' : 's'} here. A grid bigger than that leaves empty cells; one that's too small grows to fit.${card.parent ? ' Columns are the top-level group\'s.' : ''}</div>
-    <div class="row"><button value="save" class="primary">Save</button><button value="auto" formnovalidate>Back to automatic</button><button value="cancel" formnovalidate>Cancel</button></div></form>`;
+    <div class="gridpick" id="gPick" role="group" aria-label="Pick a grid size"></div>
+    <div class="small" id="gInfo"></div>
+    <div class="dim small">Click a size, or type it above. Filled cells hold a project each; the grid can't be smaller than the ${members} project${members === 1 ? '' : 's'} here.${card.parent ? ' Columns are the top-level group\'s.' : ''}</div>
+    <div class="row"><button value="save" class="primary" id="gSave">Save</button><button value="auto" formnovalidate>Back to automatic</button><button value="cancel" formnovalidate>Cancel</button></div></form>`;
   document.body.append(dlg);
+  const colsIn = dlg.querySelector('#gCols'), rowsIn = dlg.querySelector('#gRows'), pick = dlg.querySelector('#gPick'), info = dlg.querySelector('#gInfo'), save = dlg.querySelector('#gSave');
+  const num = (el) => { const n = parseInt(el?.value, 10); return n > 0 ? Math.min(n, 20) : null; };
+  const colsNow = () => (card.parent ? top?.layout?.cols : num(colsIn)) || autoCols(members);
+  const rowsNow = () => num(rowsIn) || Math.max(1, Math.ceil(members / colsNow()));
+  const PC = 12, PR = 8;
+  const draw = (hc = 0, hr = 0) => {
+    const c = colsNow(), r = rowsNow(), shown = hc ? [hc, hr] : [c, r];
+    const cols = Math.max(PC, c), rows = Math.max(PR, r);
+    if (pick.dataset.dim !== `${cols}x${rows}`) { // cells are built once per size, so hovering doesn't replace what's under the pointer
+      pick.dataset.dim = `${cols}x${rows}`;
+      pick.style.gridTemplateColumns = `repeat(${cols}, 1fr)`;
+      pick.innerHTML = Array.from({ length: cols * rows }, (_, i) => `<i data-c="${i % cols + 1}" data-r="${Math.floor(i / cols) + 1}"></i>`).join('');
+    }
+    for (const el of pick.children) {
+      const x = +el.dataset.c, y = +el.dataset.r, inShape = x <= shown[0] && y <= shown[1];
+      el.className = (inShape ? ((y - 1) * shown[0] + x <= members ? 'on' : 'free') : '') + (hc && inShape ? ' hov' : '');
+    }
+    const slots = shown[0] * shown[1], bad = slots < members;
+    info.className = `small${bad ? ' bad' : ''}`;
+    info.textContent = `${shown[0]} × ${shown[1]} = ${slots} slots · ${members} project${members === 1 ? '' : 's'} in it · ${bad ? `${members - slots} too few` : `${slots - members} free`}`;
+    save.disabled = colsNow() * rowsNow() < members;
+  };
+  pick.onmouseover = (e) => { const t = e.target.closest('i'); if (t) draw(card.parent ? colsNow() : +t.dataset.c, +t.dataset.r); };
+  pick.onmouseleave = () => draw();
+  pick.onclick = (e) => {
+    const t = e.target.closest('i');
+    if (!t) return;
+    const c = card.parent ? colsNow() : +t.dataset.c, r = +t.dataset.r;
+    if (c * r < members) { info.textContent = `${c} × ${r} is too small for ${members} projects`; return; }
+    if (colsIn) colsIn.value = c;
+    rowsIn.value = r;
+    draw();
+  };
+  colsIn?.addEventListener('input', () => draw());
+  rowsIn.addEventListener('input', () => draw());
+  draw();
   dlg.onclose = async () => {
     const v = dlg.returnValue;
-    const num = (id) => { const n = parseInt(dlg.querySelector(id)?.value, 10); return n > 0 ? n : null; };
-    const next = v === 'auto' ? { cols: null, rows: null, order: [] } : { ...lay, cols: card.parent ? lay.cols ?? null : num('#gCols'), rows: num('#gRows'), order: lay.order ?? [] };
+    let cols = card.parent ? lay.cols ?? null : num(colsIn), rows = num(rowsIn);
+    if (cols && rows && cols * rows < members) rows = Math.ceil(members / cols); // never fewer slots than projects
+    const next = v === 'auto' ? { cols: null, rows: null, order: [] } : { ...lay, cols, rows, order: lay.order ?? [] };
     dlg.remove();
     if (v !== 'save' && v !== 'auto') return;
     try { await guard(api.setGroupLayout(card.id, next)); await loadBoard(); } catch { /* guard showed it */ }
