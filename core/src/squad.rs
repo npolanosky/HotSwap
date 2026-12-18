@@ -559,8 +559,13 @@ pub fn pid_alive(pid: u32) -> bool {
     Path::new("/proc").join(pid.to_string()).exists()
 }
 
+/// Kill the process group led by `pid`. The `--` matters: procps-ng 4.0.4 (Ubuntu 24.04)
+/// reads `kill -KILL -<pid>` as `kill(-1, SIGKILL)`, which kills every process the user owns.
 fn kill_group(pid: u32) {
-    let _ = Command::new("kill").args(["-KILL", &format!("-{pid}")]).stderr(Stdio::null()).status();
+    if pid <= 1 {
+        return; // -0 and -1 mean "my group" and "everything", never a worker
+    }
+    let _ = Command::new("kill").args(["-s", "KILL", "--", &format!("-{pid}")]).stderr(Stdio::null()).status();
 }
 
 /// Start `<cli> squad run --here` for a ticket as its own process group, so it outlives the
