@@ -17,11 +17,13 @@
     <span id="count" class="dim"></span>
     <button id="newBtn" title="New project (or, on the sandbox, a new experiment)">+ New</button>
     <button id="backBtn" hidden title="Back to the main board (Esc)">← Projects</button>
+    <button id="mConsoleBtn" hidden title="Queue and running agents">Queue</button>
     <button id="settingsBtn" title="Settings (,)" aria-label="Settings">⚙</button>
   </header>
 
   <div id="layout">
     <aside id="left" class="panel" aria-label="Selected project"></aside>
+    <div id="mlist" hidden aria-label="Projects"></div>
     <div id="stage" tabindex="0" aria-label="Project board. Arrows select, Shift+arrows move, Enter opens, Q queues."></div>
     <section id="console" class="panel" aria-label="Console">
       <div class="resizer" data-resize="console" title="Drag to resize · double-click to reset"></div>

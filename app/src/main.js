@@ -3,6 +3,7 @@
 import '@fontsource/audiowide/latin-400.css'; // the title's face, bundled with the app
 import { renderMarkdown, inline as inlineMd } from './markdown.js';
 import { api } from './api.js';
+import { wantMobile, renderMobileList } from './mobile.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
 import { mountTerms, focusedTerm, sweepTerms, onViewEnd, resetPane } from './term.js';
 import { Board, SHELL_COLORS, DEFAULT_VIEW, TILT } from './board.js';
@@ -297,7 +298,35 @@ function renderAll() {
   renderLeft();
   if (state.modal) renderModal();
   renderConsole();
+  renderMobile();
 }
+
+// ---------- phone layout (D24) ----------
+
+const mobileOn = () => document.body.classList.contains('mobile');
+function renderMobile() {
+  if (!mobileOn()) return;
+  renderMobileList($('#mlist'), {
+    cards: state.cards, sandbox: state.sandbox, query: $('#search').value, selectedId: state.selected?.id,
+    color: (c) => `#${(SHELL_COLORS[c.shell] ?? SHELL_COLORS.neutral).toString(16).padStart(6, '0')}`,
+    onOpen: (card) => {
+      if (!card) { openSandbox(null); renderMobile(); return; }
+      if (card.case) { openSandbox(card.name); renderMobile(); return; }
+      if (state.selected?.id !== card.id) board.select(card.id);
+      openModal();
+    },
+  });
+}
+function applyMobile() {
+  const on = wantMobile();
+  document.body.classList.toggle('mobile', on);
+  $('#mlist').hidden = !on;
+  $('#mConsoleBtn').hidden = !on;
+  if (!on) $('#console').classList.remove('sheet');
+  renderMobile();
+}
+matchMedia('(max-width: 820px)').addEventListener('change', applyMobile);
+$('#mConsoleBtn').onclick = () => $('#console').classList.toggle('sheet');
 
 // ---------- shared pieces ----------
 
@@ -3388,7 +3417,7 @@ document.addEventListener('pointerdown', (e) => {
   if (!box.hidden && !box.contains(e.target) && e.target.id !== 'newBtn') box.hidden = true;
 }, true);
 $('#backBtn').addEventListener('click', () => { openSandbox(null); $('#stage').focus(); });
-$('#search').addEventListener('input', (e) => board.setFilter({ query: e.target.value }));
+$('#search').addEventListener('input', (e) => { board.setFilter({ query: e.target.value }); renderMobile(); });
 
 const MOVES = {
   selectLeft: [-1, 0], selectRight: [1, 0], selectUp: [0, -1], selectDown: [0, 1],
@@ -3508,6 +3537,7 @@ useTheme(state.settings.theme);
 
 (async () => {
   startWebWatch();
+  applyMobile();
   state.settings = await guard(api.getSettings());
   useTheme(state.settings.theme);
   board.sound = state.settings.sound;

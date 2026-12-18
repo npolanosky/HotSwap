@@ -47,6 +47,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D6 PR to upstream: hotswap-web (web/, commands.rs split, api.js transport, tools/web/)
 - [ ] D7 PR to upstream: groups + racks (after D4; split 2D and 3D if that reads easier)
 - [ ] D8 New project inside a group (New project… on a group's menu creates `<group>/<name>`)
+- [ ] (doing) D24 build simple mobile view - group/project list and board as main interface
 - [ ] D9 Rename / move for group folders (rename is refused for groups today)
 - [x] D10 Empty /srv/SoftwareProjects/HotSwap folder shows as a project: delete it or hide it (checked 2026-12-18: the folder no longer exists)
 - [x] D11 Rack labels and cartridge labels both seem to have z-fighting issues
@@ -62,7 +63,6 @@ Done when: the open items below are done or consciously dropped.
 - [x] D21 expanded ollama settings - allow manual server URL/IP&port entry
 - [ ] (review) D22 grouping improvements
 - [x] D23 check todo items are up to date and not redundant/already completed
-- [ ] D24 build simple mobile view - group/project list and board as main interface
 - [ ] D25 Isolate a group (from D22): double-click a group's rectangle or shelf title to open it alone: shelf hidden, carts flat as last left there, surroundings pushed away and blurred; click outside or Esc to go up a level
 - [ ] D26 Shelf drops (from D22): the upper-centre 'stack' drop, and the lift animation of neighbours while a cart hovers a drop spot
 
