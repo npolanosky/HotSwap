@@ -14,6 +14,8 @@ pub struct NewProject<'a> {
     pub name: &'a str,
     /// The Sandbox case folder to create it in (e.g. `Sandbox`); `None` = the projects root.
     pub case: Option<&'a str>,
+    /// An existing group (`shop`, or a subgroup `shop/cnc`) to create it in: `<group>/<name>` (D8).
+    pub group: Option<&'a str>,
     pub git: bool,
     /// Write `plan/PLAN.md`, with `first_step` as its first item if given.
     pub plan: bool,
@@ -34,8 +36,20 @@ pub fn check_name(name: &str) -> Result<&str, String> {
 
 /// Create it and return its board key (`name`, or `Sandbox/name`) and path.
 pub fn create(root: &Path, p: &NewProject) -> Result<(String, PathBuf), String> {
+    create_in(root, p, &crate::scan::groups())
+}
+
+/// `create` with the groups given rather than the process-wide ones.
+pub fn create_in(root: &Path, p: &NewProject, groups: &std::collections::BTreeSet<String>) -> Result<(String, PathBuf), String> {
     let name = check_name(p.name)?;
     let (key, parent) = match p.case {
+        None if p.group.is_some() => {
+            let g = p.group.unwrap_or_default();
+            if !groups.contains(g) {
+                return Err(format!("{g} isn't a group"));
+            }
+            (format!("{g}/{name}"), root.join(g))
+        }
         Some(case) => {
             if !crate::scan::is_sandbox(case) || case.contains('/') {
                 return Err(format!("{case} isn't a Sandbox case"));
@@ -88,6 +102,9 @@ pub fn demote(store: &mut Store, root: &Path, key: &str) -> Result<String, Strin
     if store.state.projects.get(key).is_some_and(|m| m.external) {
         return Err(format!("{key} is external: Hot Swap doesn't move it"));
     }
+    if store.state.projects.get(key).is_some_and(|m| m.group) {
+        return Err(format!("{key} is a group: groups stay on the main board (ungroup it first to move it into the Sandbox)"));
+    }
     let case = fs::read_dir(root)
         .map_err(|e| e.to_string())?
         .filter_map(Result::ok)
@@ -138,6 +155,7 @@ fn relocate(store: &mut Store, root: &Path, from_key: &str, to_key: &str, keep_p
     if to.join(".git").exists() {
         let _ = Command::new("git").args(["worktree", "repair"]).current_dir(&to).output();
     }
+    let mut changed = false;
     if let Some(mut meta) = store.state.projects.remove(from_key) {
         // A move's old spot belonged to the other board.
         if !keep_pose {
@@ -145,6 +163,19 @@ fn relocate(store: &mut Store, root: &Path, from_key: &str, to_key: &str, keep_p
             meta.pose = None;
         }
         store.state.projects.insert(to_key.to_string(), meta);
+        changed = true;
+    }
+    // A group's folder carries its members (and a subgroup's) along: their keys start with its name.
+    let inside = format!("{from_key}/");
+    let kids: Vec<String> = store.state.projects.keys().filter(|k| k.starts_with(&inside)).cloned().collect();
+    for k in kids {
+        if let Some(meta) = store.state.projects.remove(&k) {
+            store.state.projects.insert(format!("{to_key}/{}", &k[inside.len()..]), meta);
+            changed = true;
+        }
+    }
+    if changed {
+        store.publish_groups(); // the scanner knows groups by folder name
         store.save().map_err(|e| format!("moved the folder, but couldn't save Hot Swap's state: {e}"))?;
     }
     Ok(to_key.to_string())
@@ -169,7 +200,7 @@ mod tests {
     }
 
     fn np<'a>(name: &'a str, case: Option<&'a str>) -> NewProject<'a> {
-        NewProject { name, case, git: false, plan: true, first_step: Some("Make it blink") }
+        NewProject { name, case, group: None, git: false, plan: true, first_step: Some("Make it blink") }
     }
 
     #[test]
@@ -239,6 +270,48 @@ mod tests {
         fs::create_dir_all(root.join("taken")).unwrap();
         assert!(rename(&mut store, &root, "clash", "taken").unwrap_err().contains("already exists"));
         assert_eq!(rename(&mut store, &root, "clash", "fresh").unwrap(), "fresh");
+    }
+
+    #[test]
+    fn renaming_a_group_carries_its_members() {
+        let base = tmp("rename-group");
+        let root = base.join("root");
+        fs::create_dir_all(root.join("shop/cnc/mill")).unwrap();
+        fs::create_dir_all(root.join("shop/lathe")).unwrap();
+        let mut store = Store::open(&base.join("data")).unwrap();
+        store.state.projects.insert("shop".into(), crate::ProjectMeta { id: "g1".into(), group: true, ..Default::default() });
+        store.state.projects.insert("shop/cnc".into(), crate::ProjectMeta { id: "g2".into(), group: true, ..Default::default() });
+        store.state.projects.insert("shop/lathe".into(), crate::ProjectMeta { id: "p1".into(), ..Default::default() });
+        store.state.projects.insert("shop/cnc/mill".into(), crate::ProjectMeta { id: "p2".into(), ..Default::default() });
+        store.publish_groups();
+        assert!(demote(&mut store, &root, "shop").unwrap_err().contains("group"));
+
+        assert_eq!(rename(&mut store, &root, "shop", "workshop").unwrap(), "workshop");
+        assert!(root.join("workshop/cnc/mill").is_dir() && !root.join("shop").exists());
+        for (k, id) in [("workshop", "g1"), ("workshop/cnc", "g2"), ("workshop/lathe", "p1"), ("workshop/cnc/mill", "p2")] {
+            assert_eq!(store.state.projects[k].id, id, "{k}");
+        }
+        assert!(!store.state.projects.keys().any(|k| k.starts_with("shop")));
+
+        // A subgroup renames inside its group.
+        assert_eq!(rename(&mut store, &root, "workshop/cnc", "mills").unwrap(), "workshop/mills");
+        assert_eq!(store.state.projects["workshop/mills/mill"].id, "p2");
+        assert!(store.state.projects["workshop/mills"].group);
+    }
+
+    #[test]
+    fn creates_inside_a_group() {
+        let base = tmp("in-group");
+        let root = base.join("root");
+        fs::create_dir_all(root.join("shop/cnc")).unwrap();
+        fs::create_dir_all(root.join("plain")).unwrap();
+        let groups: std::collections::BTreeSet<String> = ["shop".to_string(), "shop/cnc".to_string()].into();
+        let mk = |name, group| create_in(&root, &NewProject { name, case: None, group, git: false, plan: true, first_step: None }, &groups);
+        assert_eq!(mk("lathe", Some("shop")).unwrap().0, "shop/lathe");
+        assert!(root.join("shop/lathe/plan/PLAN.md").is_file());
+        assert_eq!(mk("mill", Some("shop/cnc")).unwrap().0, "shop/cnc/mill");
+        assert!(mk("x", Some("plain")).unwrap_err().contains("isn't a group"));
+        assert!(mk("lathe", Some("shop")).unwrap_err().contains("already exists"));
     }
 
     #[test]

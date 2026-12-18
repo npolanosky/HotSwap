@@ -1,5 +1,67 @@
 # Progress
 
+## 2026-12-18: D28 folder browser
+
+- New core/src/browse.rs + commands `browse_dir`, `add_project`, `remove_project_link`; front end `pickFolder()` dialog (breadcrumb path box + Up/Go, folder list with ◆ on folders that look like projects, hidden-folders toggle).
+- Settings › General › Projects folder now has Browse…: pick a folder and it is checked and saved like a typed one (restart still needed).
+- Add a project from outside the projects folder: right-click the table › "Add a folder from elsewhere…". It adds a symlink named after the folder in the projects folder (`Big App`, or `Big App (2)`), because the scan already follows symlinked project folders and every path lookup keys on the name under the root. So plans, git, agents and Start all work unchanged; sessions whose cwd is the real folder are matched back through the link (`project_of`). A linked project's menu has "Remove from the board (keeps the folder)", which deletes only the link (refuses real folders). `Card.linked` carries the real path.
+- Trade-off to know: the board's source of truth for outside projects is a symlink in the projects folder (visible in a file manager), not a list in Hot Swap's settings. Not supported on Windows (symlinks).
+- The browser lists the server's folders (the web server's machine), readable ones only, with no restriction to home; the sign-in token still guards it.
+- Tests: core 82 pass (list/link/dup name/remove). On a fixture: browse_dir, add_project (the linked card showed 1 open item) via curl; the Settings picker opened, navigated and filled the field in headless Chromium. Not tried: the right-click Add entry in the UI, Remove link in the UI, an agent started in a linked project. Not committed or released.
+
+## 2026-12-18: D3 Tidy help text
+
+- keys.js label (Settings › Keys, shortcut help) now "Tidy (line up loose carts; shelves are packed and carts go back in)"; the tutorial's Tidy line and board.js's doc comment say the same. Wording only; build passes, not looked at in the browser. Not committed or released.
+
+## 2026-12-18: D32 usage pace dot
+
+- A dot beside each usage meter (top-bar 5H and both rows of the panel, Claude and Codex): green = will last until the reset, through yellow to red = runs out first; it is a continuous hue from the projected use at the reset (green up to 70% of the limit, red from 130%), and pulses when over. Its tooltip, and a line in the panel, say it in words: "At this pace (32%/h recently) the limit is hit in 1h 15m, before it resets", or "On track: ending near 58% at the reset".
+- core/usage.rs: each reading that changed is appended to `usage-history.jsonl` in the data dir (kept to the newest ~2000 once past 4000 lines); `pace()` measures the rate over a fifth of the window (1 h of the 5-hour window, ~1⅓ days of the week), blended 60/40 with the window's own average, so a pause or burst doesn't swing it; with no history it is the average. Nothing until a twentieth of the window has passed. `Usage.pace` (per window) is sent to the UI. Margins: ok under 85% projected, near 85-115%, over beyond that.
+- Core tests 85 pass (new `pace_follows_the_recent_rate`). On a fixture with a seeded history the panel showed red for a 5-hour window burning 32%/h (limit in 1h 15m) and green for the week (ending near 58%); screenshot /tmp/claude-1001/hs-d32/1.png. Not checked: Codex's live numbers, how it reads after real days of history (the history only starts now, so the first hours use the window average), mobile (usage is hidden there). Not committed or released.
+
+## 2026-12-18: D8 new project inside a group
+
+- Right-click a group or subgroup › "New project here…" opens the usual New project form headed "New project in <group>"; it creates `<group>/<name>` (also `<group>/<sub>/<name>` for a subgroup), with the same git init / starter plan options. core: `NewProject.group`, `create_in` (takes the group set; `create` uses the scanner's), `create_project`'s `group` field. A name that isn't a group is refused ("isn't a group"). The new cart goes to the group's shelf, not where the menu opened.
+- Core tests 84 pass, 15 repeated runs clean (my first test version shared the process-wide group set with other tests and was flaky; the create and rename tests now avoid it). On a fixture (port 8686, stopped) the API created `machines/newone` and `machines/CNC/deep` with plan/, and refused `solo-one`. Not checked: the menu entry and form in the browser. Not committed or released.
+
+## 2026-12-18: D9 rename for group folders
+
+- Right-click a group or subgroup › "Rename group…" (was hidden for groups). core `create::relocate` now also re-keys every project under the renamed folder (`shop/cnc/mill` → `workshop/cnc/mill`), keeps ids, group flags, positions and shelf layouts, and republishes the group set to the scanner. Agents working in any member are told their new path (move_project builds the message per session).
+- "Move to the sandbox" is refused for a group with a clear message (groups can't live in the Sandbox; ungroup first). Moving a project between groups is not part of this: use ungroup/group as before.
+- Core test `renaming_a_group_carries_its_members` (83 tests pass); on a fixture (port 8685, stopped) renaming `machines` → `workshop` and its subgroup `CNC` → `Mills` over the API kept every id and moved the folders. Not checked: the popover in the browser, an agent actually being told. Not committed or released.
+
+## 2026-12-18: D30 several active runs at once
+
+- Why only one showed: the console had a single active slot and Start was blocked while it held a run. Now a started run keeps going when another item takes the slot. New `State.also` (core/store.rs; `Console.also` in get/set_console): runs beside the slot. Front end (main.js): `park()` moves a started run to `also` (an unstarted one still goes back to the queue front), `focusRun()` brings one back into the slot to review/send back/see its pane, `promoteRun()` lets one take the slot when it frees up (accepted, cleared). A new "Also running" list (#also) sits under the active slot, one row per run with its live status; the Running column counts them; Start in the side panel, Start together and dock no longer refuse while a run is active.
+- Review, Accept and Send back still act on the slot, so to decide an "also" run, click its row first (deciding its card from the kanban Review box also frees it). `hotswap log` / handoff snapshot / move-to-Review now pick the started run in the project that matches the caller's `TMUX_PANE`, else the slot's, else the first (cli.rs `running`).
+- Checked: core tests 82 pass; on a fixture, set_console/get_console round-trip with 1 active + 2 also, and the list renders in headless Chromium. Not checked: actually starting two agents (it would launch real agents), clicking a row to swap, auto-advance of the queue while another run is "also" (queue still waits for the slot's run to hand off), a finished "also" run has no alert until focused.
+
+## 2026-12-18: D25 isolate a group
+
+- New app/src/isolate.js (+ small hooks in board.js, racks.js, style.css). Double-click a shelf's name sign, or a group's floor rectangle/tab, to open it alone: the shelf is removed and its carts lie flat on a stage, the camera frames them, and the rest of the board is drawn blurred and dimmed behind (two render passes: surroundings into a CSS-blurred 2D canvas under the now-transparent WebGL canvas, then the group crisp on top). Esc or a click on the empty table goes up one level: a subgroup (floor style) to its parent group, then to the board. Switching group style leaves it.
+- "As last left there": with shelves, each cart's flat spot (relative to where the shelf stood) is saved in localStorage `hotswap.isolated` on leaving, and used next time; the first time they get a grid block. Carts that were racked go back into the shelf on leaving; ones that were loose return to where they were. In floor style the carts are left where they lie.
+- Checked in headless Chromium on a fixture (port 8683, stopped): shelf double-click, blurred surroundings, Esc back to the racks; floor style: double-click on the CNC subgroup tab, click outside goes up to machines. Screenshots in /tmp/claude-1001/hs-d25/.
+- Not checked: dragging carts inside an isolated group, a board refresh or new cart arriving while open, touch/mobile, a second leave-and-reopen cycle. Flat poses are saved to the board while open, so closing the tab mid-isolate leaves the carts flat inside the shelf footprint (they re-rack on load) or loose if moved outside it. Not committed or released.
+
+## 2026-12-18: D29 folders with spaces
+
+- The report was truncated ("…Putting it all in quotes also fails"), so I read it as the Settings › Projects folder entry. Checked first: a root and project folders with spaces (`my root/My Projects/Big App`) already scan, show git and plan items, and create projects fine through HOTSWAP_ROOT, so spaces themselves weren't the problem. What failed was the typed entry: quotes were kept literally, and a path that didn't exist was saved silently (the board then empties after a restart).
+- Fix: core `clean_path_input` (strips spaces, one pair of quotes, `\ `) used by `resolve_root` for the setting and HOTSWAP_ROOT; new `root_from_setting` + `check_root` command; Save now checks the folder, refuses one that doesn't exist ("Not a folder: <resolved path>") and says to restart. Tests: core 81 pass (cleaning cases); check_root checked with curl on a fixture (quoted path with a space, missing folder, `~`).
+- Not found: any other place a space breaks. If the failure was somewhere else (a project whose folder name has a space not starting an agent, say), I need the exact steps. Not committed or released.
+
+## 2026-12-18: D27 show only recently active projects
+
+- Top bar: an "Any time / Active: 1 day … 1 year" dropdown (#activeFilter, remembered in localStorage `hotswap.activeWithin`). Projects older than that are hidden (not dimmed) on the board, and a group or subgroup with none left disappears with its rack or area; Tidy skips them. The phone list honours it too.
+- "Active" = the newest of the repo's last commit/checkout (.git/logs/HEAD mtime), the plan/record files' mtime, and the project's latest Hot Swap history entry (core/src/board.rs `last_active`, new `Card.last_active` unix seconds; store.rs `parse_utc`). A project with none of those counts as old. mtimes can be touched by a git pull or editor save, so "active" is approximate.
+- Core tests 80 pass. In headless Chromium on a fixture: "1 day" left the one project with a fresh plan (the shelf shrank to it, "1 of 14 folders"), "Any time" showed all 14. Not committed or released.
+
+## 2026-12-18: D26 stack drop and neighbour lift
+
+- Stack: dropping a held cart on the upper-centre band of a cell puts it on top of what's in the cell. A cell is now a list of carts, bottom first; each stacked cart sits one cart-thickness (+0.03) further out along the board's normal (racks.js `slotPose`, `c.slot.k`), so a stack looks like carts piled on the shelf, the top one's label showing. Saved in `layout.order` as the cell's names joined by a tab. Picking one off a stack leaves the rest; dropping back on its own cell re-stacks.
+- Lift: while a held cart hovers a spot, the carts it would land beside rise toward the viewer and settle back (racks.js `stepLifts`: the two carts flanking a gap by 0.2, a swap target by 0.3, a stack target by 0.15), eased per frame; visual only (the cart's `inner` mesh), physics untouched.
+- Checked in headless Chromium on a fixture (port 8670, stopped): dropping on the upper centre stacked it and saved `packtrack<TAB>gaugeline`; the hover tint and a small lift were visible. Core tests 79 pass.
+- Not checked: stacks of three or more against the shelf above, a stack when the shelf is tidied or rebuilt, dragging a stack's top cart on touch. Not committed or released.
+
 ## 2026-12-18: D24 mobile view (prototype)
 
 - New app/src/mobile.js + `body.mobile` CSS. On a narrow screen (≤820px), or forced with `?m=1` (`?m=0` turns it off; remembered in localStorage), the 3D board is replaced by a list: groups (collapsible, subgroups nested) and projects with phase, open count, next step; the search box filters it; the Sandbox case opens its own list with a back row. Tapping a project opens its kanban board full-screen (columns scroll sideways, one at a time, History/Terminal tabs as before); the console is a sheet behind a "Queue" button; Settings is full width. Desktop is unchanged.

@@ -38,20 +38,21 @@ function row(c, selectedId, color) {
 
 /** Fill `#mlist`. `onOpen(card)` is a tap on a project (null: back from the sandbox); `color(card)` a CSS colour. */
 export function renderMobileList(el, opts) {
-  const { cards, sandbox, query, selectedId, onOpen, color } = opts;
+  const { cards, sandbox, query, selectedId, onOpen, color, within } = opts;
   const q = (query ?? '').trim().toLowerCase();
   const all = [...cards.values()].filter((c) => !c.hidden);
   const inSandbox = (c) => c.group === sandbox;
   const projects = all.filter((c) => !c.is_group && (sandbox ? inSandbox(c) : !c.group));
   const groups = sandbox ? [] : all.filter((c) => c.is_group);
-  const match = (c) => !q || c.name.toLowerCase().includes(q) || (c.next_step ?? '').toLowerCase().includes(q);
+  const fresh = (c) => !within || (c.last_active ?? 0) >= Date.now() / 1000 - within;
+  const match = (c) => fresh(c) && (!q || c.name.toLowerCase().includes(q) || (c.next_step ?? '').toLowerCase().includes(q));
   const shut = collapsed();
 
   const branch = (g, depth) => {
     const kids = groups.filter((x) => x.parent === g.name).sort(byName);
     const mine = projects.filter((c) => c.parent === g.name).sort(byName);
     const inner = kids.map((k) => branch(k, depth + 1)).join('') + mine.filter(match).map((c) => row(c, selectedId, color)).join('');
-    if (!inner && q) return '';
+    if (!inner && (q || within)) return '';
     const open = q || !shut.has(g.name);
     return `<section class="mgroup d${depth}"><button class="mghead" data-group="${esc(g.name)}" aria-expanded="${open}">
       <i class="mchip" style="background:${color(g)}"></i><span>${esc(base(g.name))}</span><span class="mcount">${mine.length + kids.length}</span><b>${open ? '▾' : '▸'}</b></button>

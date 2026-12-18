@@ -87,7 +87,7 @@ export class GroupRacks {
   }
 
   shown(n) {
-    return this.b.showHidden || !this.hiddenChain(n);
+    return (this.b.showHidden || !this.hiddenChain(n)) && this.b.groupActive(n) && !this.b.iso.hides(n);
   }
 
   /** Is (x, z) over the rack's footprint (with the rack at ox, oz)? */
@@ -146,7 +146,7 @@ export class GroupRacks {
     // otherwise narrow the rack and reflow it into fewer rows until it's put back.
     if (it.counts?.length === counts.length && all.some((c) => c.mode === 'held')) {
       counts = counts.map((n, i) => Math.max(n, it.counts[i]));
-      rows.forEach((r, i) => { while (r.length < counts[i]) r.push(null); });
+      rows.forEach((r, i) => { while (r.length < counts[i]) r.push([]); });
     }
     it.cells = rows;
     it.keys = keys;
@@ -154,16 +154,15 @@ export class GroupRacks {
     if (!it.placed) this.place(it, mem);
     it.fresh = false;
     for (const c of pending) c.rackNew = false;
-    rows.forEach((row, tier) => row.forEach((c, i) => {
-      if (!c) return;
-      c.slot = { top: n.key, tier, i };
+    rows.forEach((row, tier) => row.forEach((cell, i) => cell.forEach((c, k) => {
+      c.slot = { top: n.key, tier, i, k }; // k > 0: stacked on the cart(s) in the cell
       c.hasPos = true;
       if (c.mode === 'slot') return; // already on its way; follow() reads the new slot
       const pose = this.slotPose(c);
       if (c.planted && c.mode === 'free' && c.pbody.position.distanceTo(pose.pos) < 0.01) return;
       if (instant || pending.includes(c) || !c.inWorld) this.seat(c);
       else b.hold(c, 'slot');
-    }));
+    })));
     if (created && it.placed) this.clear(it); // nothing loose left inside it (say, saved before it stood there)
   }
 
@@ -173,18 +172,18 @@ export class GroupRacks {
   cellsFor(node, carts, cols) {
     const lay = node.card.layout ?? {};
     const byNm = new Map(carts.map((c) => [c.card.name, c]));
-    let cells;
+    let cells; // each cell: the carts in it, bottom first (an empty list: an empty cell)
     if (lay.order?.length) {
-      cells = lay.order.map((nm) => (nm && byNm.get(nm)) || null);
-      const placed = new Set(cells.filter(Boolean));
+      cells = lay.order.map((nm) => (nm ? nm.split('\t') : []).map((n) => byNm.get(n)).filter(Boolean));
+      const placed = new Set(cells.flat());
       for (const c of carts.filter((x) => !placed.has(x)).sort((x, y) => byName(x.card.name, y.card.name))) {
-        const k = cells.indexOf(null);
-        if (k >= 0) cells[k] = c; else cells.push(c);
+        const k = cells.findIndex((x) => !x.length);
+        if (k >= 0) cells[k] = [c]; else cells.push([c]);
       }
-    } else cells = [...carts].sort((x, y) => byName(x.card.name, y.card.name));
+    } else cells = [...carts].sort((x, y) => byName(x.card.name, y.card.name)).map((c) => [c]);
     let len = Math.max(cells.length, (lay.rows || 0) * cols);
     if (cols) len = Math.ceil(len / cols) * cols;
-    while (cells.length < len) cells.push(null);
+    while (cells.length < len) cells.push([]);
     return cells;
   }
 
@@ -324,7 +323,9 @@ export class GroupRacks {
     const it = c.slot && this.items.get(c.slot.top);
     const s = it?.rack?.slots[c.slot.tier]?.[c.slot.i];
     if (!s) return null;
-    return { pos: s.position.clone().add(it.pos).setY(s.position.y + it.lift), quat: s.quaternion.clone() };
+    // Stacked carts step out along the board's normal, each its own thickness from the one behind.
+    const out = new THREE.Vector3(0, (this.b.dims().H + 0.03) * (c.slot.k ?? 0), 0).applyQuaternion(s.quaternion);
+    return { pos: s.position.clone().add(out).add(it.pos).setY(s.position.y + out.y + it.lift), quat: s.quaternion.clone() };
   }
 
   /** Frame step for a cart flying to its slot (mode `slot`): seated once there and the rack is still. */
@@ -362,12 +363,13 @@ export class GroupRacks {
     const it = c.slot && this.items.get(c.slot.top), node = this.nodes.get(c.card.parent);
     const cells = it?.cells?.[c.slot.tier];
     if (!node || !cells || node.card.layout?.order?.length) return;
-    node.card.layout = { ...node.card.layout, order: cells.map((x) => x?.card.name ?? null) };
+    node.card.layout = { ...node.card.layout, order: cells.map((cell) => (cell.length ? cell.map((x) => x.card.name).join('\t') : null)) };
   }
 
   /** Where a held cart over its own rack would land, from the pointer (screen px): a gap between two
    *  cells (`before` / `after`, the wide side bands), or into a cell (`swap`, lower middle; `stack`,
-   *  upper middle, not supported yet). Lights it up; null when over no cell. */
+   *  upper middle: it goes on top of what's in the cell). Lights it up, and lifts the carts it
+   *  would land next to; null when over no cell. */
   aim(c, cx, cy) {
     let spot = null;
     const it = this.itemFor(c);
@@ -397,11 +399,39 @@ export class GroupRacks {
     this.showSpot(spot);
   }
 
+  /** Carts beside a drop spot rise a little (out of the board, toward the viewer) and settle back. */
+  stepLifts(k) {
+    const targets = this.liftTargets ?? new Map();
+    this.lifted ??= new Set();
+    let moving = false;
+    for (const c of new Set([...this.lifted, ...targets.keys()])) {
+      const t = targets.get(c) ?? 0, cur = c.lift ?? 0;
+      const next = Math.abs(t - cur) < 0.003 ? t : cur + (t - cur) * k;
+      if (next === cur) { if (!t) this.lifted.delete(c); continue; }
+      c.lift = next;
+      c.innerY0 ??= c.inner.position.y;
+      c.inner.position.y = c.innerY0 + next;
+      this.lifted.add(c);
+      moving = true;
+    }
+    return moving;
+  }
+
   /** Light the spot: a bar in the gap, or a tint over the cell. */
   showSpot(spot) {
     const same = this.spot && spot && this.spot.it === spot.it && this.spot.tier === spot.tier && this.spot.j === spot.j && this.spot.mode === spot.mode;
     if (same) return;
     this.spot = spot;
+    this.liftTargets = new Map();
+    if (spot) {
+      const cells = spot.it.cells[spot.tier] ?? [], cols = spot.it.rack.cols;
+      const lift = (j, amt) => { for (const c of cells[j] ?? []) this.liftTargets.set(c, amt); };
+      if (spot.mode === 'before' || spot.mode === 'after') {
+        const g = spot.mode === 'before' ? spot.j : spot.j + 1; // the gap is just before cell g
+        if (g % cols > 0) lift(g - 1, 0.2);
+        if (g % cols > 0 || spot.mode === 'before') lift(g, 0.2);
+      } else lift(spot.j, spot.mode === 'swap' ? 0.3 : 0.15);
+    }
     if (this.spotMesh) { this.spotMesh.parent?.remove(this.spotMesh); this.spotMesh.geometry.dispose(); this.spotMesh.material.dispose(); this.spotMesh = null; }
     if (spot) {
       const { W, D } = this.b.dims();
@@ -424,17 +454,21 @@ export class GroupRacks {
   /** A held cart dropped on a spot: the tier's cells are reordered and saved. */
   commitDrop(c, sp) {
     const { it, tier, j, mode } = sp;
-    if (mode === 'stack') return;
     const node = this.nodes.get(c.card.parent);
-    const names = (it.cells[tier] ?? []).map((x) => x?.card.name ?? null);
+    const names = (it.cells[tier] ?? []).map((cell) => (cell.length ? cell.map((x) => x.card.name).join('\t') : null)); // a stack: names joined by a tab
     const name = c.card.name;
-    const from = names.indexOf(name);
-    if (from >= 0) names[from] = null;
+    const from = names.findIndex((s) => s && s.split('\t').includes(name));
+    if (from >= 0) {
+      const rest = names[from].split('\t').filter((n) => n !== name);
+      names[from] = rest.length ? rest.join('\t') : null;
+    }
     const put = (k, v) => { while (names.length <= k) names.push(null); names[k] = v; };
-    if (mode === 'swap') {
+    if (mode === 'stack') {
+      put(j, names[j] ? `${names[j]}\t${name}` : name); // on top of whatever is in the cell
+    } else if (mode === 'swap') {
       const was = names[j];
       put(j, name);
-      if (was) { if (from >= 0) names[from] = was; else { const k = names.indexOf(null); put(k >= 0 ? k : names.length, was); } }
+      if (was) { if (from >= 0 && names[from] == null) names[from] = was; else { const k = names.indexOf(null); put(k >= 0 ? k : names.length, was); } }
     } else {
       const g = mode === 'before' ? j : j + 1;
       if (names[g] == null) put(g, name);
@@ -559,7 +593,7 @@ export class GroupRacks {
   /** Glide racks toward their goals (and a dragged one up). True while any moves. */
   update(dt) {
     const k = 1 - Math.exp(-dt * 14);
-    let moving = false;
+    let moving = this.stepLifts(k);
     for (const it of this.items.values()) {
       const ty = it.dragging ? LIFT : 0;
       if (it.pos.distanceTo(it.goal) < 0.01 && Math.abs(it.lift - ty) < 0.01) {

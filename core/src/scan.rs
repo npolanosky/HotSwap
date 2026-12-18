@@ -49,7 +49,7 @@ pub fn is_group(key: &str) -> bool {
     GROUPS.read().unwrap_or_else(|e| e.into_inner()).contains(key)
 }
 
-fn groups() -> BTreeSet<String> {
+pub(crate) fn groups() -> BTreeSet<String> {
     GROUPS.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 

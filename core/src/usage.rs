@@ -32,6 +32,10 @@ pub struct Usage {
     pub seven_day: Option<Window>,
     /// Unix seconds when Claude Code last reported these numbers.
     pub updated_at: i64,
+    /// Are you on track for the limit (D32)? Keyed `five_hour` / `seven_day`; worked out from the
+    /// history of readings, so not in usage.json.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub pace: std::collections::BTreeMap<String, Pace>,
 }
 
 fn now() -> i64 {
@@ -59,7 +63,128 @@ pub struct AllUsage {
 }
 
 pub fn read_all(data_dir: &Path) -> AllUsage {
-    AllUsage { claude: read(data_dir), codex: codex() }
+    let mut all = AllUsage { claude: read(data_dir), codex: codex() };
+    let t = now();
+    for (agent, u) in [("claude", all.claude.as_mut()), ("codex", all.codex.as_mut())] {
+        let Some(u) = u else { continue };
+        record(data_dir, agent, u, t);
+        let hist = load_history(data_dir);
+        for (key, win, len) in [("five_hour", &u.five_hour, FIVE_HOUR), ("seven_day", &u.seven_day, WEEK)] {
+            if let Some(p) = win.as_ref().and_then(|w| pace(t, w, len, &hist, agent, key)) {
+                u.pace.insert(key.into(), p);
+            }
+        }
+    }
+    all
+}
+
+const FIVE_HOUR: i64 = 5 * 3600;
+const WEEK: i64 = 7 * 86400;
+
+/// One reading of a window, kept in `usage-history.jsonl` so the rate of use can be measured.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sample {
+    pub at: i64,
+    pub agent: String,
+    pub key: String,
+    pub pct: f64,
+    pub resets_at: i64,
+}
+
+fn history_path(dir: &Path) -> PathBuf {
+    dir.join("usage-history.jsonl")
+}
+
+/// Add a sample for each window whose reading changed since the last one kept.
+fn record(dir: &Path, agent: &str, u: &Usage, at: i64) {
+    static LAST: Mutex<Vec<(String, f64, i64)>> = Mutex::new(Vec::new());
+    let Ok(mut last) = LAST.lock() else { return };
+    let mut lines = String::new();
+    for (key, w) in [("five_hour", &u.five_hour), ("seven_day", &u.seven_day)] {
+        let Some(w) = w.as_ref().filter(|w| w.resets_at > 0) else { continue };
+        let id = format!("{agent}/{key}");
+        match last.iter_mut().find(|(k, ..)| *k == id) {
+            Some(l) if l.1 == w.used_percentage && l.2 == w.resets_at => continue,
+            Some(l) => { l.1 = w.used_percentage; l.2 = w.resets_at; }
+            None => last.push((id, w.used_percentage, w.resets_at)),
+        }
+        let s = Sample { at, agent: agent.into(), key: key.into(), pct: w.used_percentage, resets_at: w.resets_at };
+        if let Ok(j) = serde_json::to_string(&s) {
+            lines.push_str(&j);
+            lines.push('\n');
+        }
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let _ = fs::create_dir_all(dir);
+    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(history_path(dir)) {
+        let _ = f.write_all(lines.as_bytes());
+    }
+}
+
+/// The kept samples, oldest first. A long file is cut to its newest part.
+fn load_history(dir: &Path) -> Vec<Sample> {
+    let Ok(text) = fs::read_to_string(history_path(dir)) else { return Vec::new() };
+    let mut all: Vec<Sample> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
+    if all.len() > 4000 {
+        all.drain(..all.len() - 2000);
+        let text: String = all.iter().filter_map(|s| serde_json::to_string(s).ok()).map(|j| j + "\n").collect();
+        let _ = fs::write(history_path(dir), text);
+    }
+    all
+}
+
+/// Whether usage is on track to last until the window resets (D32).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pace {
+    /// Where usage ends up at the reset at this rate, % of the limit (over 100 = runs out).
+    pub projected: f64,
+    /// The rate used, % of the limit per hour.
+    pub rate_per_hour: f64,
+    /// Seconds until the limit is hit, if it would be before the reset.
+    pub eta_secs: Option<i64>,
+    /// 0 (comfortable) to 1 (well over), continuous, for a green → red dot.
+    pub level: f64,
+    /// `ok`, `near` or `over`.
+    pub state: String,
+    /// `recent` (the last stretch, blended with the window's average) or `window` (average only).
+    pub basis: String,
+}
+
+/// The pace of one window. The rate is the recent one, measured over a fifth of the window (an
+/// hour of a 5-hour window, about a day and a third of a week), blended 60/40 with the window's own
+/// average so a pause or a burst doesn't swing it; with too little history it is the average.
+/// Nothing until a twentieth of the window has passed, when any rate would be noise.
+pub fn pace(now: i64, w: &Window, len: i64, hist: &[Sample], agent: &str, key: &str) -> Option<Pace> {
+    if w.resets_at <= now || len <= 0 {
+        return None;
+    }
+    let start = w.resets_at - len;
+    let elapsed = now - start;
+    if elapsed < len / 20 {
+        return None;
+    }
+    let left = w.resets_at - now;
+    let used = w.used_percentage.clamp(0.0, 100.0);
+    let avg = used / elapsed as f64;
+    let lookback = len / 5;
+    // Samples of this window (same reset time, give or take the clock's wobble), within it.
+    let mine: Vec<&Sample> = hist.iter().filter(|s| s.agent == agent && s.key == key && s.at >= start && s.at <= now && (s.resets_at - w.resets_at).abs() < 3600).collect();
+    let base = mine.iter().rev().find(|s| s.at <= now - lookback).or_else(|| mine.first());
+    let (rate, basis) = match base {
+        Some(b) if now - b.at >= lookback / 3 && used >= b.pct => {
+            let recent = (used - b.pct) / (now - b.at) as f64;
+            (0.6 * recent + 0.4 * avg, "recent")
+        }
+        _ => (avg, "window"),
+    };
+    let projected = used + rate * left as f64;
+    let eta = (rate > 0.0 && projected >= 100.0).then(|| ((100.0 - used) / rate).max(0.0) as i64);
+    // Green up to 70% of the limit by the reset, red from 130%: the middle is "near".
+    let level = ((projected - 70.0) / 60.0).clamp(0.0, 1.0);
+    let state = if used >= 100.0 || projected >= 115.0 { "over" } else if projected >= 85.0 { "near" } else { "ok" };
+    Some(Pace { projected, rate_per_hour: rate * 3600.0, eta_secs: if used >= 100.0 { Some(0) } else { eta }, level, state: state.into(), basis: basis.into() })
 }
 
 fn codex_home() -> Option<PathBuf> {
@@ -123,7 +248,7 @@ pub fn codex_live() -> Option<Usage> {
     let _ = child.kill();
     let _ = child.wait();
     let (five, week) = parse_codex_limits(reply?.pointer("/result/rateLimits")?)?;
-    Some(Usage { five_hour: five, seven_day: week, updated_at: now() })
+    Some(Usage { five_hour: five, seven_day: week, updated_at: now(), ..Default::default() })
 }
 
 /// The app-server's JSON-RPC over stdio: initialize, then one read.
@@ -220,7 +345,7 @@ fn codex_uncached() -> Option<Usage> {
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map(|d| d.as_secs() as i64)
                     .unwrap_or(0);
-                return Some(Usage { five_hour: five, seven_day: week, updated_at }.settled(now()));
+                return Some(Usage { five_hour: five, seven_day: week, updated_at, ..Default::default() }.settled(now()));
             }
         }
     }
@@ -261,5 +386,29 @@ mod tests {
         assert!(parse_codex_limits(&serde_json::json!({"credits": {}})).is_none());
         let live = serde_json::json!({"primary": {"usedPercent": 3, "windowDurationMins": 300, "resetsAt": 7}, "secondary": null});
         assert_eq!(parse_codex_limits(&live).unwrap().0, Some(Window { used_percentage: 3.0, resets_at: 7 }));
+    }
+
+    #[test]
+    fn pace_follows_the_recent_rate() {
+        let (now, len) = (1_000_000, FIVE_HOUR);
+        let w = |used| Window { used_percentage: used, resets_at: now + 2 * 3600 }; // 3h in
+        let s = |ago, pct| Sample { at: now - ago, agent: "claude".into(), key: "five_hour".into(), pct, resets_at: now + 2 * 3600 };
+        // Steady 10%/h: 30% used after 3h, ends at 50%.
+        let p = pace(now, &w(30.0), len, &[s(3 * 3600 - 60, 0.0), s(3600, 20.0)], "claude", "five_hour").unwrap();
+        assert_eq!(p.state, "ok");
+        assert!((p.projected - 50.0).abs() < 2.0 && p.eta_secs.is_none(), "{p:?}");
+        // The last hour burned 40%: well over, with a time to run out.
+        let p = pace(now, &w(60.0), len, &[s(3 * 3600 - 60, 0.0), s(3600, 20.0)], "claude", "five_hour").unwrap();
+        assert_eq!(p.state, "over");
+        assert!(p.eta_secs.is_some_and(|e| e > 0 && e < 2 * 3600) && p.level >= 0.85, "{p:?}");
+        // No history: the window's average (60% in 3h = 20%/h → 100% at the reset: near).
+        let p = pace(now, &w(60.0), len, &[], "claude", "five_hour").unwrap();
+        assert_eq!((p.basis.as_str(), p.state.as_str()), ("window", "near"));
+        // Too early in the window, or already reset: nothing.
+        assert!(pace(now, &Window { used_percentage: 1.0, resets_at: now + len - 60 }, len, &[], "claude", "five_hour").is_none());
+        assert!(pace(now, &Window { used_percentage: 1.0, resets_at: now - 1 }, len, &[], "claude", "five_hour").is_none());
+        // Idle for the last hour: the pace relaxes.
+        let p = pace(now, &w(30.0), len, &[s(3 * 3600 - 60, 0.0), s(3600, 30.0)], "claude", "five_hour").unwrap();
+        assert!(p.projected < 45.0, "{p:?}");
     }
 }

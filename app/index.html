@@ -10,10 +10,14 @@
   <header id="bar">
     <h1><span class="hot">Hot</span>Swap</h1>
     <button id="vitals" aria-expanded="false" aria-controls="usagePanel" title="Plan usage (click for details)">
-      <div class="meter hp" data-agent="claude" data-win="five_hour"><span class="lbl">5H</span><div class="track"><i></i></div><span class="val">—</span></div>
+      <div class="meter hp" data-agent="claude" data-win="five_hour"><span class="lbl">5H</span><div class="track"><i></i></div><span class="val">—</span><b class="pace" hidden></b></div>
     </button>
     <div id="usagePanel" hidden></div>
     <input type="search" id="search" placeholder="Search  ( / )" aria-label="Search projects" autocomplete="off">
+    <select id="activeFilter" class="small" title="Show only projects with a commit, plan edit or handoff in this long" aria-label="Active within">
+      <option value="0">Any time</option><option value="86400">Active: 1 day</option><option value="259200">3 days</option><option value="604800">1 week</option>
+      <option value="1209600">2 weeks</option><option value="2592000">1 month</option><option value="7776000">3 months</option><option value="15552000">6 months</option><option value="31536000">1 year</option>
+    </select>
     <span id="count" class="dim"></span>
     <button id="newBtn" title="New project (or, on the sandbox, a new experiment)">+ New</button>
     <button id="backBtn" hidden title="Back to the main board (Esc)">← Projects</button>
@@ -29,6 +33,7 @@
       <div class="resizer" data-resize="console" title="Drag to resize · double-click to reset"></div>
       <h2>Console</h2>
       <div id="active" class="drop"></div>
+      <div id="also" hidden></div>
       <div id="questions"></div>
       <h3>Queue</h3>
       <ol id="queue" class="queue drop"></ol>

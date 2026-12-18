@@ -91,6 +91,41 @@ fn set_project_settings(app: State<'_, App>, id: String, settings: hotswap_core:
     edit(&app, &id, |m| m.settings = s)
 }
 
+/// The folders under `path` for the folder picker (D28); empty path = home.
+#[tauri::command]
+fn browse_dir(path: String, hidden: bool) -> Res<hotswap_core::browse::Listing> {
+    hotswap_core::browse::list(&path, hidden).map_err(err)
+}
+
+/// Add a folder from anywhere as a project: a link in the projects folder named after it. Returns
+/// its name on the board.
+#[tauri::command]
+fn add_project(app: State<'_, App>, path: String) -> Res<String> {
+    hotswap_core::browse::add_link(&app.root, &path)
+}
+
+/// Take an added folder off the board (the link only; the folder is never touched).
+#[tauri::command]
+fn remove_project_link(app: State<'_, App>, id: String) -> Res<()> {
+    let store = app.store.lock().map_err(err)?;
+    let (name, _) = store.by_id(&id).ok_or("unknown project")?;
+    hotswap_core::browse::remove_link(&app.root, name)
+}
+
+#[derive(Serialize)]
+struct RootCheck {
+    /// The folder as it will be used (quotes and `~` resolved).
+    path: String,
+    exists: bool,
+}
+
+/// Settings › Projects folder (D29): what a typed path means, and whether it is a folder.
+#[tauri::command]
+fn check_root(text: String) -> RootCheck {
+    let path = hotswap_core::root_from_setting(Some(&text));
+    RootCheck { exists: path.is_dir(), path: path.display().to_string() }
+}
+
 #[tauri::command]
 fn set_hidden(app: State<'_, App>, id: String, hidden: bool) -> Res<()> {
     edit(&app, &id, |m| m.hidden = hidden)
@@ -101,6 +136,9 @@ struct CreateReq {
     name: String,
     /// The Sandbox case to create it in; none = the projects root.
     case: Option<String>,
+    /// An existing group (or subgroup) to create it in.
+    #[serde(default)]
+    group: Option<String>,
     git: bool,
     plan: bool,
     first_step: Option<String>,
@@ -110,7 +148,7 @@ struct CreateReq {
 /// plan. Returns its board name; the next `get_board` gives it an id.
 #[tauri::command]
 fn create_project(app: State<'_, App>, req: CreateReq) -> Res<String> {
-    let p = hotswap_core::create::NewProject { name: &req.name, case: req.case.as_deref(), git: req.git, plan: req.plan, first_step: req.first_step.as_deref() };
+    let p = hotswap_core::create::NewProject { name: &req.name, case: req.case.as_deref(), group: req.group.as_deref(), git: req.git, plan: req.plan, first_step: req.first_step.as_deref() };
     hotswap_core::create::create(&app.root, &p).map(|(key, _)| key)
 }
 
@@ -157,7 +195,11 @@ async fn move_project(app: State<'_, App>, id: String, action: String, name: Opt
     .await
     .map_err(err)?
     .into_iter()
-    .filter(|s| s.status != "stale" && (s.project.as_deref() == Some(k.as_str()) || s.working_in.as_deref() == Some(k.as_str())))
+    .filter(|s| {
+        // A group's folder holds its members: agents in any of them are affected too.
+        let under = |p: &Option<String>| p.as_deref().is_some_and(|p| p == k || p.starts_with(&format!("{k}/")));
+        s.status != "stale" && (under(&s.project) || under(&s.working_in))
+    })
     .collect();
     let new = {
         let mut store = app.store.lock().map_err(err)?;
@@ -168,14 +210,17 @@ async fn move_project(app: State<'_, App>, id: String, action: String, name: Opt
             _ => Err(format!("unknown action {action}")),
         }?
     };
-    let (from, to) = (root.join(&key), root.join(&new));
-    let text = format!(
-        "This project's folder was moved from {} to {} (Hot Swap: {}). Your old working directory no longer exists: `cd {}` and use the new path from now on, including for files you have open and paths in your notes. Its Hot Swap id, plan and history are unchanged.",
-        from.display(), to.display(), action, to.display()
-    );
     let (mut told, mut untold) = (0, Vec::new());
     for s in here {
-        let (data, root, text) = (data.clone(), root.clone(), text.clone());
+        // Where this agent was working (its project, or one inside the group) and where that is now.
+        let old = s.working_in.clone().or_else(|| s.project.clone()).unwrap_or_else(|| key.clone());
+        let newer = format!("{new}{}", old.strip_prefix(key.as_str()).unwrap_or(""));
+        let (from, to) = (root.join(&old), root.join(&newer));
+        let text = format!(
+            "This project's folder was moved from {} to {} (Hot Swap: {}). Your old working directory no longer exists: `cd {}` and use the new path from now on, including for files you have open and paths in your notes. Its Hot Swap id, plan and history are unchanged.",
+            from.display(), to.display(), action, to.display()
+        );
+        let (data, root) = (data.clone(), root.clone());
         let label = s.name.clone().unwrap_or_else(|| s.session_id.clone());
         let r = tauri::async_runtime::spawn_blocking(move || deliver(&root, &data, &s.session_id, s.agent, &text)).await.map_err(err)?;
         match r {
@@ -307,12 +352,15 @@ fn save_layout(app: State<'_, App>, positions: Vec<Pos>) -> Res<()> {
 struct Console {
     queue: Vec<QueueRef>,
     active: Option<QueueRef>,
+    /// Runs beside the active slot (D30).
+    #[serde(default)]
+    also: Vec<QueueRef>,
 }
 
 #[tauri::command]
 fn get_console(app: State<'_, App>) -> Res<Console> {
     let store = app.store.lock().map_err(err)?;
-    Ok(Console { queue: store.state.queue.clone(), active: store.state.active.clone() })
+    Ok(Console { queue: store.state.queue.clone(), active: store.state.active.clone(), also: store.state.also.clone() })
 }
 
 /// Every card's description / agent / model, keyed `<project id>|<source>#<item id>`.
@@ -337,6 +385,7 @@ fn set_console(app: State<'_, App>, console: Console) -> Res<()> {
     let mut store = app.store.lock().map_err(err)?;
     store.state.queue = console.queue;
     store.state.active = console.active;
+    store.state.also = console.also;
     store.save().map_err(err)
 }
 
@@ -1097,7 +1146,7 @@ async fn add_item(app: State<'_, App>, card: NewCard) -> Res<records::WorkItem> 
     // them, so it can't pick up a removed card's run, review or queue entry.
     let mut used: Vec<String> = store.history().into_iter().filter(|h| h.project_id == card.project_id).filter_map(|h| h.item_id).collect();
     let in_project = |r: &hotswap_core::QueueRef| r.project_id == card.project_id;
-    used.extend(store.state.active.iter().chain(store.state.queue.iter()).filter(|r| in_project(r)).filter_map(|r| r.item_id.clone()));
+    used.extend(store.state.active.iter().chain(store.state.also.iter()).chain(store.state.queue.iter()).filter(|r| in_project(r)).filter_map(|r| r.item_id.clone()));
     records::add_item_avoiding(&dir, &card.source, card.phase.as_deref(), &card.title, card.status, None, card.expect_items, &used).map_err(err)
 }
 
@@ -1151,7 +1200,7 @@ fn follow_id(store: &mut hotswap_core::Store, project_id: &str, source: &str, ol
     let (from, to) = (format!("{source}#{old}"), format!("{source}#{new}"));
     let st = &mut store.state;
     let mut hit = false;
-    for r in st.queue.iter_mut().chain(st.active.iter_mut()) {
+    for r in st.queue.iter_mut().chain(st.active.iter_mut()).chain(st.also.iter_mut()) {
         if r.project_id == project_id && r.item_id.as_deref() == Some(from.as_str()) {
             r.item_id = Some(to.clone());
             if let Some(rest) = r.label.strip_prefix(old) {
@@ -1368,9 +1417,14 @@ async fn review_item(app: State<'_, App>, r: ItemReview) -> Res<String> {
         if holds {
             if let Some(a) = store.state.active.take() {
                 if r.accept {
-                    store.state.undo = Some((a, Some(key)));
+                    store.state.undo = Some((a, Some(key.clone())));
                 }
             }
+        }
+        // …or a run going on beside it (D30): decided, so it's done with.
+        let before = store.state.also.len();
+        store.state.also.retain(|a| !(a.project_id == r.project_id && a.item_id.as_deref() == Some(&key) && a.squad.is_none()));
+        if holds || store.state.also.len() != before {
             store.save().map_err(err)?;
         }
     }
