@@ -67,7 +67,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D29 bug: project directories don't seem to work as the main project if the directory name contains spaces. Putting it all in quotes also fails.
 - [x] D30 On console section and in Running tab, support multiple cards as "active" simultaneously. Currently only shows 1 for some reason.
 - [x] D31 update server with recent batch of updates including uncommitted changes
-- [ ] (review) D32 Claude usage rate indicator
+- [x] D32 Claude usage rate indicator
 - [ ] D33 cartridge and rack physics do not match when dragging a rack. adjust rack physics to match card physics feel, and lock cards to rack when it's being dragged. Allow racks to collide with each other like cards do, and make all the cards slide around on rack to rack collisions.
 - [ ] D34 When writing feedback to a review card, every few seconds it shrinks the text box back down if it were previously resized and it loses focus so I have to click into it again before continuing to type.
 - [ ] D35 hotswap agents can get stuck in certain cases and hold up queue
