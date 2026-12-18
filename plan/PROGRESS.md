@@ -4,7 +4,7 @@
 
 - New app/src/mobile.js + `body.mobile` CSS. On a narrow screen (≤820px), or forced with `?m=1` (`?m=0` turns it off; remembered in localStorage), the 3D board is replaced by a list: groups (collapsible, subgroups nested) and projects with phase, open count, next step; the search box filters it; the Sandbox case opens its own list with a back row. Tapping a project opens its kanban board full-screen (columns scroll sideways, one at a time, History/Terminal tabs as before); the console is a sheet behind a "Queue" button; Settings is full width. Desktop is unchanged.
 - Checked in headless Chromium at 390x780 with touch: list, tap into a project's board, Queue sheet all render. Not checked on a real phone: dragging cards between columns by touch (the context menu's Move to… entries are the fallback; long-press may not open it on iOS), the WebGL board still loads underneath (hidden), terminal tab on a phone.
-- Committed and published for the owner's testing: see the release below.
+- Committed (1b849fe, web-server, not pushed to origin) and published release `0.7.5+20261218073608.1b849fe` for the owner's testing (auto-update reported ON, so it may already be live).
 
 ## 2026-12-18: D23 plan check
 
