@@ -41,7 +41,7 @@ Done when: the open items below are done or consciously dropped.
 
 - [ ] D5 PR to upstream: fix/kill-group (one commit on upstream main, ready; no PR open yet, checked 2026-12-18)
 - [ ] D2 Rack shadows are large and very dark on the dark table: soften or limit them
-- [ ] (review) D1 Racks collide with each other (a rack dropped on another overlaps it today)
+- [x] D1 Racks collide with each other (a rack dropped on another overlaps it today)
 - [ ] D3 Tidy help text still says "flat on the table" (keys.js / tutorial): mention racks
 - [ ] D4 Prove the desktop (Tauri) build: CI only runs on push to main / PRs, so open a PR (fork main or upstream) and get CI green
 - [ ] D6 PR to upstream: hotswap-web (web/, commands.rs split, api.js transport, tools/web/)
