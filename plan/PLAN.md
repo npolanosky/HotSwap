@@ -116,7 +116,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D79 add a button so that I can review the agent irc chat
 - [ ] D80 if a task fails because a usage limit is hit, but another provider has usage available, automatically switch it over and resume work. Add a note to the prompt that it is working progress from another agent.
 - [ ] D81 Allow installation as a PWA
-- [ ] (doing) D82 name or rename the terminal sessions to match the item they are working on. Use a short summary and the task number
+- [x] D82 name or rename the terminal sessions to match the item they are working on. Use a short summary and the task number
 - [x] D83 Commit and deploy
 - [ ] D84 Make main project session (the one that pops up when double clicking on a cartridge) available in a tab in the project page
 - [ ] D86 allow items to have title edited if they are moved out of the queue and back to todo
