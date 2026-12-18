@@ -125,6 +125,13 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D89 add button to filter queue to Open Project or All Projects
 - [ ] D90 ollama sessions still showing as Codex in multiple places. They should be counted separately and have their own icon and status info/text
 - [ ] D91 scheduler - large tasks
+- [ ] D92 Move active projects towards center
+- [ ] D93 old projects gather dust
+- [ ] D94 Add prompt/context optimization layer for Ollama
+- [x] D95 Allow manual reassignment of tasks if an agent is struggling or getting stuck
+- [ ] D96 Top status bar "waiting on you" message should take me to the items(s) waiting on me.
+- [x] D97 allow terminal panes to be changed from read-only to read/write in case I need to manually interact for some reason. Also add a button to close it manually, with confirmation.
+- [ ] D98 Show deploy tasks in queue and a "loading" animation on the Deploy button so I can tell it's running and I don't duplicate when one is in progress.
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).

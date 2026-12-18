@@ -72,7 +72,11 @@ function create(key, pane) {
         }
       });
       if (v.closed) api.termClose(id).catch(() => {});
-      else v.id = id;
+      else {
+        v.id = id;
+        if (v.focusFrom && document.activeElement === v.focusFrom) term.focus();
+        v.focusFrom = null;
+      }
     } catch (e) {
       term.write(`\x1b[31m${String(e)}\x1b[0m\r\n`);
     }
@@ -138,6 +142,7 @@ export function mountTerms(root, focusKey = null) {
     const old = views.get(key);
     if (old?.ended) drop(key, old);
     const v = (!old?.ended && old) || create(key, ph.dataset.tpane);
+    if (!v.opened && key === focusKey) v.focusFrom = document.activeElement;
     const had = typingIn;
     ph.replaceWith(v.host);
     const free = !document.activeElement || document.activeElement === document.body;

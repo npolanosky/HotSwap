@@ -70,7 +70,8 @@ fn secs(updated: &Option<String>) -> Option<i64> {
     crate::store::parse_utc(&format!("{}Z", u.get(..19)?))
 }
 
-/// Started by Hot Swap: its runs are named `Hot Swap: <project>` (Claude) or open with `[Hot Swap]` (Codex).
+/// Started by Hot Swap: its runs are named `Hot Swap: D82 name or rename the terminal` (Claude,
+/// D82) or open with `[Hot Swap]` (Codex).
 fn ours(s: &Session) -> bool {
     let n = s.name.as_deref().unwrap_or("").trim_start().to_lowercase();
     n.starts_with("hot swap") || n.starts_with("[hot swap]")

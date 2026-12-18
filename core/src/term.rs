@@ -61,6 +61,26 @@ pub fn capture(pane_id: &str) -> io::Result<Snapshot> {
     Ok(Snapshot { identity: identity.into(), text })
 }
 
+/// Explicit user close. Check the server and pane process in the same tmux command
+/// so a recycled %N after a server restart cannot close a different split.
+pub fn close_pane(pane: &str, identity: &str) -> io::Result<()> {
+    validate_pane(pane)?;
+    let mut parts = identity.split(':');
+    if !(0..2).all(|_| parts.next().is_some_and(|p| p.parse::<u32>().is_ok()))
+        || parts.next() != Some(pane) || parts.next().is_some()
+    {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "Invalid pane identity"));
+    }
+    let check = format!("#{{==:#{{pid}}:#{{pane_pid}}:#{{pane_id}},{identity}}}");
+    let out = Command::new("tmux")
+        .args(["if-shell", "-F", "-t", pane, &check, &format!("kill-pane -t {pane}"), "display-message -p changed"])
+        .env_remove("TMUX").output()?;
+    if !out.status.success() || !out.stdout.is_empty() {
+        return Err(io::Error::other("Could not close pane. It may have changed or ended."));
+    }
+    Ok(())
+}
+
 fn is_rule(l: &str) -> bool {
     let t = l.trim_start();
     t.starts_with("──") && t.chars().filter(|&c| c == '─').count() * 2 >= t.chars().count()
@@ -112,6 +132,13 @@ mod tests {
         let t = super::tidy(&raw);
         assert_eq!(t.matches("Sonnet").count(), 1);
         assert!(t.starts_with("hello\n\nworld") && t.ends_with("auto mode"));
+    }
+
+    #[test]
+    fn close_rejects_mismatched_or_malformed_identity() {
+        for bad in ["", "1:2:%13", "1:2:%12:3", "1:bad:%12", "1}:2:%12"] {
+            assert_eq!(super::close_pane("%12", bad).unwrap_err().kind(), std::io::ErrorKind::InvalidInput);
+        }
     }
 
     #[test]

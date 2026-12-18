@@ -18,6 +18,7 @@ pub mod integrations;
 pub mod limits;
 pub mod models;
 pub mod pasted;
+pub mod reassign;
 pub mod records;
 pub mod review;
 pub mod scan;

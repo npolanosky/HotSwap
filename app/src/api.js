@@ -145,6 +145,8 @@ export const api = {
   undoAccept: () => invoke('undo_accept'),
   questions: () => invoke('get_questions'),
   answerQuestion: (id, text) => invoke('answer_question', { id, text }),
+  closePane: (pane, identity) => invoke('close_pane', { pane, identity }),
+  reassign: (expected, agent, mode, model, reassign) => invoke('start_run', { req: { expected, agent, mode, model, reassign } }),
   capturePane: (pane) => invoke('capture_pane', { pane }),
   addHistory: (entry) => invoke('add_history', { entry }),
   /** Web server only: its release, updates and auto-update (null in the desktop app). */

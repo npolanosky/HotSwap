@@ -51,7 +51,7 @@ impl Agent {
 }
 
 /// Is `name` installed (PATH or the usual install folders)?
-fn has_program(name: &str) -> bool {
+pub(crate) fn has_program(name: &str) -> bool {
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
     crate::deps::find_in(name, &crate::deps::search_dirs(&home)).is_some()
 }
@@ -395,7 +395,7 @@ fn sh_quote(s: &str) -> String {
 }
 
 /// How much of an item's title goes into a run's name (D82).
-const TITLE_CHARS: usize = 40;
+const TITLE_CHARS: usize = 44;
 
 /// The item's number, from its key: `plan/PLAN.md#D82` → `D82`.
 pub fn item_key(key: &str) -> Option<String> {
@@ -416,17 +416,17 @@ pub fn one_line(s: &str, chars: usize) -> String {
 }
 
 /// What a run is called after the work it is on: the item's number and a short summary of it,
-/// `D82 name or rename the terminal sessio…` (D82). `None` when there is no plan item: a side
-/// task keeps the project's name.
+/// `D82 name or rename the terminal sessio…` (D82). `None` when there is no plan item, or no
+/// usable number in its key: a side task keeps the project's name.
 pub fn item_name(item: Option<&str>, label: &str) -> Option<String> {
     let id = item.and_then(item_key)?;
     let title = one_line(label, TITLE_CHARS);
     Some(if title.is_empty() { id } else { format!("{id} {title}") })
 }
 
-/// The tmux window a run goes in, and the name it gives itself: `HotSwap · D82 name or rename
-/// the terminal` (D82). A window named only after the project is `project`, so the Terminal tab
-/// and a later Start still find it (see [`is_project_window`]).
+/// The tmux window a run goes in: `HotSwap · D82 name or rename the terminal` (D82). A run with
+/// no item takes the project's own name, the window the Terminal tab and a later Start look for
+/// (see [`is_project_window`]).
 pub fn window_name(project: &str, item: Option<&str>, label: &str) -> String {
     match item_name(item, label) {
         Some(n) => format!("{project} · {n}"),
@@ -680,6 +680,52 @@ mod tests {
         let two = [p("main", "2", "HotSwap", "%2", "vim", false), p("main", "2", "HotSwap", "%4", "vim", false), p("main", "5", "HotSwap", "%6", "vim", false)];
         assert_eq!(place_in(&two, "HotSwap"), Place::Split { window: "main:5".into() });
         assert_eq!(sh_quote("it's"), "'it'\\''s'");
+    }
+
+    #[test]
+    fn runs_are_named_after_the_item_they_work_on() {
+        // The item's number and a short summary of it (D82), in the window and the session name.
+        assert_eq!(item_key("plan/PLAN.md#D82").as_deref(), Some("D82"));
+        assert_eq!(item_key("TASKS.md#U12"), Some("U12".into()));
+        assert_eq!(item_key("plan/PLAN.md#"), None);
+        assert_eq!(item_key("no hash here"), None);
+        assert_eq!(item_key(&format!("plan/PLAN.md#{}", "x".repeat(17))), None);
+        let title = "name or rename the terminal sessions to match the item they are working on";
+        assert_eq!(item_name(Some("plan/PLAN.md#D82"), title).as_deref(), Some("D82 name or rename the terminal sessions to matc…"));
+        assert_eq!(item_name(Some("plan/PLAN.md#D82"), "  D82   short  ").as_deref(), Some("D82 D82 short"));
+        assert_eq!(item_name(Some("plan/PLAN.md#D82"), ""), Some("D82".to_string()));
+        assert_eq!(item_name(None, "a side task"), None);
+        // No item, or a key with no number in it: the project's name stands.
+        assert_eq!(window_name("HotSwap", None, "a side task"), "HotSwap");
+        assert_eq!(window_name("HotSwap", Some("plan/PLAN.md#"), "x"), "HotSwap");
+        assert_eq!(window_name("HotSwap", Some("plan/PLAN.md#D82"), title), "HotSwap · D82 name or rename the terminal sessions to matc…");
+        // A window named after an item is still the project's, so a later Start fills it.
+        assert!(is_project_window("HotSwap", "HotSwap") && is_project_window("hotswap", "HotSwap"));
+        assert!(is_project_window("HotSwap · D82 name terminals", "HotSwap"));
+        assert!(!is_project_window("HotSwap · D82 name terminals", "Hotswap2"));
+        assert!(!is_project_window("Other · D82 x", "HotSwap"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_window_named_after_an_item_is_the_projects_and_its_name_is_ours() {
+        // tmux is not reachable from a test, so only the naming decisions are checked here:
+        // which windows count as the project's, and which names Hot Swap may overwrite.
+        let p = |session: &str, window: &str, name: &str, id: &str| TmuxPane {
+            session: session.into(), window: window.into(), window_name: name.into(), id: id.into(), command: "bash".into(), in_view: false, attached: false, active: false,
+        };
+        let panes = [p("main", "3", "HotSwap · D82 name terminals", "%41"), p("main", "4", "notes", "%42")];
+        // The item-named window is the project's: a shell in it is the Terminal tab's, and a
+        // free one is where the next run goes.
+        assert_eq!(shell_in(&panes, "HotSwap").as_deref(), Some("%41"));
+        assert_eq!(place_in(&panes, "HotSwap"), Place::Free { pane: "%41".into(), target: "main:3".into() });
+        // Its name is Hot Swap's to give (the project's own name is the user's, not ours to take).
+        assert!(is_named_window("HotSwap · D82 name terminals", "HotSwap"));
+        assert!(!is_named_window("HotSwap", "HotSwap"));
+        // Adopting looks for a window of yours named after the project, item-named ones too.
+        let agent = p(TMUX_SESSION, "1", "HotSwap · D82 name terminals", "%43");
+        let mine = p("main", "4", "HotSwap · D82 name terminals", "%42");
+        assert_eq!(adopt_to(&[agent, mine], "%43", "HotSwap"), Some(Adopt::JoinWindow("main:4".into())));
     }
 
     #[cfg(target_os = "linux")]

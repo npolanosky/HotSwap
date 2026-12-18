@@ -1,6 +1,15 @@
 // Session links follow a pane ID, never the active split of its tmux window.
 // Keep output as text so the browser handles selection, copying and wrapping.
 import { api } from './api.js';
+import { mountTerms, sweepTerms } from './term.js';
+
+export async function confirmPaneClose(pane, current, expected) {
+  const { identity } = await api.capturePane(pane);
+  if (!current() || (expected && identity !== expected)) throw new Error('Session left this pane');
+  if (!confirm(`Close tmux pane ${pane}? This stops the shell or agent in that pane. Unsaved work may be lost.`)) return false;
+  await api.closePane(pane, identity);
+  return true;
+}
 
 // Last text per pane, so an inline view redrawn with its list doesn't flash empty.
 const lastText = new Map();
@@ -17,15 +26,18 @@ function fillPane(dialog, session, current, active, inline, onClose) {
         <button data-action="wrap" aria-pressed="true">Wrap</button>
         <button data-action="pause">Pause</button>
       </div>
-      ${inline ? '' : '<button data-action="close" aria-label="Close pane" title="Close (Esc)">✕</button>'}
+      ${inline ? '' : '<button data-action="close" aria-label="Dismiss viewer" title="Dismiss viewer (Esc)">✕</button>'}
     </header>
     <pre tabindex="0" aria-label="Pane output"${inline ? '' : ' autofocus'}></pre>
-    <footer><span role="status"></span><span class="dim">Read only</span></footer>`;
+    <footer><span role="status"></span><span class="dim" data-mode>Read only</span>
+      ${inline ? '' : `<button data-action="type" disabled>Enable typing</button>
+        <button data-action="kill" disabled>Close pane</button>`}</footer>`;
   const output = dialog.querySelector('pre');
   const status = dialog.querySelector('[role=status]');
   const button = action => dialog.querySelector('[data-action="' + action + '"]');
   dialog.querySelector('strong').textContent = session.name || session.id;
   dialog.querySelector('.paneWho span').textContent = [session.agent, session.working_in || session.project, session.pane.target].filter(Boolean).join(' · ');
+  let typing = false;
   let timer, identity, paused = false, ended = false, fetching = false;
   if (inline && lastText.has(session.pane.id)) output.textContent = lastText.get(session.pane.id);
   let size = Number(localStorage.getItem('hotswap.paneSize')) || 16;
@@ -55,17 +67,19 @@ function fillPane(dialog, session, current, active, inline, onClose) {
     ended = true;
     status.textContent = message;
     button('pause').disabled = true;
+    if (!inline) button('type').disabled = button('kill').disabled = true;
   }
 
   async function refresh() {
-    if (fetching || paused || ended || !active() || document.hidden) return;
+    if (typing || fetching || paused || ended || !active() || document.hidden) return;
     if (!current()) { stop('Session left this pane'); return; }
     fetching = true;
     try {
       const frame = await api.capturePane(session.pane.id);
-      if (!active() || paused) return;
+      if (typing || ended || !active() || paused) return;
       if (!current() || (identity && identity !== frame.identity)) { stop('Session left this pane'); return; }
       identity = frame.identity;
+      if (!inline) button('type').disabled = button('kill').disabled = false;
       if (output.textContent !== frame.text) {
         output.textContent = frame.text;
         lastText.set(session.pane.id, frame.text);
@@ -73,12 +87,12 @@ function fillPane(dialog, session, current, active, inline, onClose) {
       }
       status.textContent = frame.text ? 'Live' : 'Live · waiting for output';
     } catch (error) {
-      if (!active() || paused) return;
+      if (typing || ended || !active() || paused) return;
       if (String(error).includes('no longer available')) stop('Pane closed');
       else status.textContent = 'Connection interrupted · retrying';
     } finally {
       fetching = false;
-      if (active() && !paused && !ended) timer = setTimeout(refresh, 750);
+      if (!typing && active() && !paused && !ended) timer = setTimeout(refresh, 750);
     }
   }
 
@@ -90,7 +104,39 @@ function fillPane(dialog, session, current, active, inline, onClose) {
     const sel = getSelection();
     if (sel && !sel.isCollapsed && output.contains(sel.anchorNode)) pause(true);
   };
-  if (button('close')) button('close').onclick = onClose;
+  if (!inline) {
+    button('close').onclick = onClose;
+    button('kill').onclick = async () => {
+      try {
+        if (await confirmPaneClose(session.pane.id, current, identity)) onClose();
+      } catch (error) { status.textContent = String(error); }
+    };
+    dialog.oncancel = e => { if (typing && dialog.querySelector('.term')?.contains(document.activeElement)) e.preventDefault(); };
+    button('type').onclick = () => {
+      if (!typing && !current()) { stop('Session left this pane'); return; }
+      typing = !typing;
+      clearTimeout(timer);
+      output.hidden = dialog.querySelector('.paneTools').hidden = typing;
+      dialog.querySelector('[data-mode]').textContent = typing ? 'Read/write' : 'Read only';
+      button('type').textContent = typing ? 'Read only' : 'Enable typing';
+      if (typing) {
+        status.textContent = 'Typing into tmux · active split receives input';
+        const host = document.createElement('div');
+        host.dataset.term = 'fullscreen:' + session.pane.id;
+        host.dataset.tpane = session.pane.id;
+        output.after(host);
+        mountTerms(dialog, host.dataset.term);
+      } else {
+        dialog.querySelector('.term')?.remove();
+        sweepTerms();
+        paused = false;
+        button('pause').textContent = 'Pause';
+        status.textContent = 'Refreshing…';
+        output.focus();
+        refresh();
+      }
+    };
+  }
   button('pause').onclick = () => pause(!paused);
   button('larger').onclick = () => zoom(1);
   button('smaller').onclick = () => zoom(-1);
@@ -129,7 +175,7 @@ export function showPane(session, current) {
   dialog.setAttribute('aria-labelledby', 'paneTitle');
   document.body.append(dialog);
   const dispose = fillPane(dialog, session, current, () => dialog.open, false, () => dialog.close());
-  dialog.onclose = () => { dispose(); dialog.remove(); };
+  dialog.onclose = () => { dispose(); dialog.remove(); sweepTerms(); };
   dialog.showModal();
 }
 

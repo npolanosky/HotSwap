@@ -1,5 +1,28 @@
 # Progress
 
+## 2026-12-18 Web release preparation
+
+- Reviewed pending changes for waiting agents, terminal names and controls, and task reassignment. Core, integration, web and frontend tests passed with one ignored core test. The frontend built with a bundle size warning.
+- Handoff for publication via the documented web release script. The board deployment log records the release ID and verification. Installation is managed in Settings › About › Server.
+
+## 2026-12-18 D95 Manual reassignment
+
+- Reassign in the active console opens a one-run agent, model and permission picker with an optional note. Confirming closes the identified tmux pane and starts a fresh session with the task, prior log context and saved edits. Review keeps the original git baseline. Background runs, squad runs and shared panes are excluded.
+- The sandbox blocked the private tmux socket. The first isolated runs lacked a UTF-8 locale, so tmux replaced tab separators and session matching refused the close. With a UTF-8 fixture the web API test passed using stand-in agents. It rejected stale identity and replay, preserved the neighboring split, passed the note and retained the review baseline. Rust tests passed (102 core, one ignored, one integration, two web), as did frontend tests and web and frontend builds.
+- Handoff for review. Browser and desktop interactions and real providers remain untested. A launch failure after closing the pane requires retrying. No commit or deployment.
+
+## 2026-12-18 D97 Manual terminal input and close
+
+- Fullscreen and inline agent panes start read-only. Enable typing attaches the existing tmux window terminal, where the active split receives input. Read only detaches the view. Close pane confirms the original split by ID and checks its identity in tmux. Dismissing the viewer leaves the pane running. A manually closed shell stays closed until the kanban reopens.
+- Core suite passed (98 unit tests, one ignored, one integration test). Web and frontend builds and both frontend test files passed. The first browser attempts hit a sandbox socket restriction, a browser version mismatch and a dialog timing race. With an isolated server, installed Chromium and explicit dialog waits, the fullscreen test passed for autofocus, typing, returning to read-only, rejecting a stale identity, cancel and confirmed close with the neighboring split intact.
+- Handoff for review. Desktop and inline interactions were not exercised in a live client. No commit or deployment.
+
+## 2026-12-18 D70 Show waiting agents in Decisions
+
+- Decisions previously followed only explicit questions. The board now checks the console's blocked session status on each poll. A matching run moves its card into Decisions across phase filters with a link to the pane. Unlinked sessions get separate cards. Clearing a wait leaves any unanswered question in place.
+- Front-end tests and build passed. A simulated Codex pane 2.8 verified the column, pane button markup and return to Running. The original live pane and browser interaction were not tested.
+- Handoff for review. No commit or deployment.
+
 ## 2026-12-18 D68 Periodic tmux declutter
 
 - The plan line for D68 is cut off at "tmux window gets busy" and is no longer in plan/PLAN.md, so the rest of the request wasn't available. Built the part the visible text asks for, conservatively.

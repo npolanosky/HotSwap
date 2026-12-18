@@ -152,6 +152,7 @@ fn main() {
             set_limit_guard,
             limit_resume_now,
             capture_pane,
+            close_pane,
             focus_pane,
             add_history
         ])

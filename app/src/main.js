@@ -3,8 +3,10 @@
 import '@fontsource/audiowide/latin-400.css'; // the title's face, bundled with the app
 import { renderMarkdown, inline as inlineMd } from './markdown.js';
 import { route, capacity, preview, selection, assigned } from './router.js';
+import { projectWaits, waitSignature } from './decisions.js';
 import { api } from './api.js';
-import { showPane, mountPane } from './pane.js';
+import { reassign } from './reassign.js';
+import { showPane, mountPane, confirmPaneClose } from './pane.js';
 import { wantMobile, renderMobileList, decorateKanban, setMobileBadge, mobileModal, initBackStack } from './mobile.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
 import { mountTerms, focusedTerm, sweepTerms, onViewEnd, resetPane } from './term.js';
@@ -24,7 +26,7 @@ const COLUMNS = [
   ['Ready', 'To do'],
   ['Queued', 'Queued'],
   ['InProgress', 'Running'],
-  ['Decisions', 'Decisions'], // a run asked you something (`hotswap ask`): its card waits here for your answer (D36)
+  ['Decisions', 'Decisions'], // unanswered questions and live agents waiting for input
   ['Review', 'Review'],
   ['Done', 'Done'],
 ];
@@ -48,7 +50,7 @@ const state = {
   sessions: [],         // live agent sessions (Claude Code and Codex)
   questions: [],        // unanswered `hotswap ask` questions
   paneClosed: new Set(), // Terminal tab: sessions whose pane view is folded
-  liveTerm: new Set(),   // Terminal tab: sessions shown as the interactive terminal
+  liveTerm: new Map(),   // session → exact pane enabled for typing
   openSession: null,    // session id whose feed is expanded in the left panel
   focusKey: null,       // kanban card to keep focused across re-renders
   leftTab: 'agents',    // left panel tab: agents | overview | squad
@@ -583,6 +585,7 @@ function itemCard(item, { edit = false, ticket = null, kanban = false } = {}) {
     <div class="full">${rest ? detailHtml(rest) : ''}${prefOf(item)?.detail ? `<div class="md prefdetail">${renderMarkdown(prefOf(item).detail)}</div>` : ''}<div class="src">${esc(item.source)}:${item.line}${item.phase ? ` · ${esc(short(item.phase, 60))}` : ''}</div>${ticket && kanban && state.selected ? decideBox(ticket, state.selected) : ''}</div>
     ${kanban && orphaned(item, ticket) ? `<div class="note"><span class="tag bad">no agent</span> marked running, but no agent is working on it <button class="small" data-unstick="${key}" title="Put it back in To do">Back to To do</button></div>` : ''}
     ${item.status === 'Blocked' ? `<div class="note"><span class="tag bad">blocked</span>${item.note ? ` ${esc(item.note)}` : ''}</div>` : item.note ? `<div class="note">${esc(item.note)}</div>` : ''}
+    ${kanban && columnOf(item, ticket) === 'Decisions' ? waitsFor(item).map(waitNotice).join('') : ''}
     ${kanban && state.selected ? questionsFor(item).map((q) => questionForm(q, true)).join('') : ''}
     ${ticket ? `<div class="squadtag"><span class="tag ${SQUAD_TAG[ticket.stage] ?? ''}">${esc(ticket.worker)} · ${esc(ticket.stage)}</span> <span class="dim">${esc(ticket.job)}</span>${ticket.stage === 'review' || ticket.stage === 'failed' ? ' <span class="dim reviewhint">· click to review</span>' : ''}</div>` : ''}
   </li>`;
@@ -627,10 +630,26 @@ function orphaned(item, ticket = null) {
   return consoleSpot(item) == null && !liveHere(card.id);
 }
 
+function waitsFor(item) {
+  return (state.modalWaits ?? []).filter(w => w.key === itemKey(item));
+}
+
+function waitNotice({ session: s }) {
+  return `<div class="note"><span class="tag warn">${esc(s.agent)} · waiting on you</span>
+    ${s.pane ? paneButton(s) : `<button class="small" data-wait-session="${esc(s.session_id)}">Open session</button>`}
+    ${s.needs ? `<div>${esc(s.needs)}</div>` : ''}</div>`;
+}
+
+function waitCard(wait) {
+  return `<li class="card squadcard">
+    <div class="ch"><span class="hd">${esc(wait.session.name || wait.key || wait.session.agent)}</span></div>
+    ${waitNotice(wait)}</li>`;
+}
+
 /** The kanban column an item shows in (D44). */
 function columnOf(item, ticket = null) {
   const st = ticket && SQUAD_COLUMN[ticket.stage] ? SQUAD_COLUMN[ticket.stage] : item.status;
-  if (st !== 'Done' && st !== 'Queued' && questionsFor(item).length) return 'Decisions';
+  if (st !== 'Done' && st !== 'Queued' && (questionsFor(item).length || waitsFor(item).length)) return 'Decisions';
   if (st === 'Done' || st === 'Review' || st === 'Queued') return st;
   const spot = consoleSpot(item);
   if (spot === 'running') return 'InProgress';
@@ -664,7 +683,7 @@ function strayAgents(squad) {
   const items = state.detail?.records?.items ?? [];
   const loose = items.filter((i) => i.status === 'InProgress' && consoleSpot(i) == null && !ticketFor(squad, i)).length;
   const tickets = (squad?.tickets ?? []).filter((tk) => tk.stage === 'running').length;
-  return live.slice(Math.min(live.length, loose + tickets));
+  return live.slice(Math.min(live.length, loose + tickets)).filter(s => s.status !== 'blocked');
 }
 
 function strayCard(s) {
@@ -937,6 +956,7 @@ function editNext() {
 
 function openModal() {
   if (!state.selected) return;
+  state.liveTerm.clear();
   state.shellPanes = {}; // ask again: a shell you exited is gone, and its window may have moved
   state.modal = true;
   $('#modal').classList.add('open');
@@ -987,7 +1007,11 @@ function renderModalNow() {
   const archived = r?.archived ?? [];
   if (state.phaseFilter === 'archived' && !archived.length) state.phaseFilter = 'active';
   const filter = state.phaseFilter === 'active' && !p ? 'all' : state.phaseFilter;
-  const shown = all.filter((i) => filter === 'all' || i.phase === (filter === 'active' ? p.name : filter));
+  state.modalWaits = projectWaits(card, state.sessions, state.console);
+  const squad = squadOf(card);
+  // Decisions remain visible across phase filters. A missing or retired item
+  // leaves its waiting session a standalone card instead of hiding the prompt.
+  const shown = all.filter((i) => columnOf(i, ticketFor(squad, i)) === 'Decisions' || filter === 'all' || i.phase === (filter === 'active' ? p.name : filter));
   const locked = card.external;
   const phases = r?.phases ?? [];
   const target = addTarget(r, filter, p);
@@ -997,14 +1021,16 @@ function renderModalNow() {
   const visible = owners.filter(t => filter === 'all' || (filter === 'active'
     ? t.phase === p.name || !phases.some(x => x.name === t.phase)
     : t.phase === filter));
-  const squad = squadOf(card);
+  const unlinked = state.modalWaits.filter(w => !w.key || !shown.some(i =>
+    itemKey(i) === w.key && columnOf(i, ticketFor(squad, i)) === 'Decisions'));
   const col = ([status, label]) => {
     let list = shown.filter((i) => columnOf(i, ticketFor(squad, i)) === status);
     // Queued is in line order: the active slot first, then the queue.
     if (status === 'Queued') list.sort((a, b) => (consoleSpot(a) ?? 1e9) - (consoleSpot(b) ?? 1e9));
     const mine = visible.filter(t => status === (t.done ? 'Done' : 'Ready'));
     const strays = status === 'InProgress' ? strayAgents(squad) : [];
-    const total = list.length + strays.length;
+    const waiting = status === 'Decisions' ? unlinked : [];
+    const total = list.length + strays.length + waiting.length;
     // Done is in the order items were ticked (D29), newest first unless flipped; never by hand.
     if (status === 'Done') {
       const at = (i) => d?.done_at?.[itemKey(i)] ?? 0;
@@ -1015,7 +1041,7 @@ function renderModalNow() {
     return `<div class="col drop" data-col="${status}">
       <h3>${label} <span class="n">${total + mine.length}</span>${status === 'Done' && total > 1 ? `<button class="small addcard" id="doneOrder" title="${state.doneAsc ? 'Oldest first: show newest first' : 'Newest first: show oldest first'} (by when each was ticked)">${state.doneAsc ? '↑' : '↓'}</button>` : ''}${canAdd ? `<button class="small addcard" data-add="${status}" title="New card in ${esc(label)}">＋</button>` : ''}</h3>
       ${state.adding === status && canAdd ? `<form class="adder"><input type="text" placeholder="Title. Then details, a sentence each…" title="New card in ${esc(short(target.phase ?? target.source, 40))}: the first sentence is its title, each further sentence a bullet" maxlength="300" autocomplete="off" aria-label="New card title"></form>` : ''}
-      <ul class="items">${list.map((i) => itemCard(i, { ticket: ticketFor(squad, i), kanban: true })).join('')}${strays.map(strayCard).join('')}${(squad?.tickets ?? []).filter((tk) => !tk.item_id && (SQUAD_COLUMN[tk.stage] ?? (tk.worktree ? 'Done' : null)) === status).map(ticketCard).join('')}${ownerRows(mine, filter === 'all' || mine.some(t => !phases.some(x => x.name === t.phase)))}</ul>
+      <ul class="items">${list.map((i) => itemCard(i, { ticket: ticketFor(squad, i), kanban: true })).join('')}${waiting.map(waitCard).join('')}${strays.map(strayCard).join('')}${(squad?.tickets ?? []).filter((tk) => !tk.item_id && (SQUAD_COLUMN[tk.stage] ?? (tk.worktree ? 'Done' : null)) === status).map(ticketCard).join('')}${ownerRows(mine, filter === 'all' || mine.some(t => !phases.some(x => x.name === t.phase)))}</ul>
       ${status === 'Done' && total > list.length ? `<div class="dim small">latest ${list.length} shown</div>` : ''}
     </div>`;
   };
@@ -1043,7 +1069,7 @@ function renderModalNow() {
             ${locked ? '' : `<div class="row"><select id="setupAgent" class="small" aria-label="Agent"><option value="claude" ${startPick().agent === 'claude' ? 'selected' : ''}>Claude</option><option value="codex" ${startPick().agent === 'codex' ? 'selected' : ''}>Codex</option><option value="ollama" ${startPick().agent === 'ollama' ? 'selected' : ''}>Ollama</option></select>
               <button class="primary" id="setupPlan" title="Start an agent that looks at what's in the project and writes plan/PLAN.md in Hot Swap's format. It runs alongside the active item, without a Review.">Set up a plan ▸</button></div>`}
             <div class="dim small">Or write <code>plan/PLAN.md</code> yourself: phases as <code>##</code> headings, items as <code>- [ ]</code> lines (HotSwap/docs/plan-template.md).</div></div>`}
-      ${r && filter !== 'archived' && (all.length || owners.length) ? `<div class="kanban">${COLUMNS.map(col).join('')}</div>` : ''}
+      ${r && filter !== 'archived' && (all.length || owners.length || unlinked.length) ? `<div class="kanban">${COLUMNS.map(col).join('')}</div>` : ''}
     </div>` : state.modalTab === 'agents' ? '<div id="modalAgents"></div>' : `<div class="mhist">
       <section>
         <h3>Plan log ${r?.log_source ? `<span class="dim">${esc(r.log_source)}</span>` : ''}</h3>
@@ -1562,7 +1588,7 @@ async function toColumn(item, col, { target = null, after = false } = {}) {
   if (!card || !item) return;
   // A done card can be taken back to Review (D19); the review box then sends it back with a note.
   if (col === 'Review' && item.status === 'Done') { await changeStatus(item, 'Review'); return; }
-  if (AGENT_COLUMNS.includes(col)) { toast(col === 'Review' ? 'Review is where an agent\'s handoff puts a card' : col === 'Decisions' ? 'Decisions is where a card waits when its agent asks you something' : 'Running is where Start puts a card'); return; }
+  if (AGENT_COLUMNS.includes(col)) { toast(col === 'Review' ? 'Review is where an agent\'s handoff puts a card' : col === 'Decisions' ? 'Decisions shows agents waiting for your input' : 'Running is where Start puts a card'); return; }
   const ref = makeRef(card, item);
   const spot = consoleSpot(item);
   const dequeue = () => {
@@ -1958,7 +1984,8 @@ function drawConsole() {
       <div><span class="dim">${esc(nameOf(active.project_id))}</span> · ${esc(active.label)}</div>
       ${run ? `<div class="run st-${esc(runSession?.status ?? 'gone')}"><i class="dot"></i>
           ${esc(run.agent)}${run.model ? ' / ' + esc(run.model) : ''} · ${esc(runSession ? (STATUS_WORDS[runSession.status] ?? runSession.status) : 'not running')}${runSession?.pane ? '' : ` · ${esc(run.target)}`}${run.mode === 'auto' ? ' · auto' : run.mode === 'full' ? ' · full access' : ''}
-          ${run.pane && runSession ? paneButton(runSession) : ''}</div>
+          ${run.pane && runSession ? paneButton(runSession) : ''}
+          ${run.pane && !active.squad ? '<button class="small" id="reassignRun">Reassign…</button>' : ''}</div>
           ${rs.ready ? reviewBlock(active, rs) : ''}`
         : `${active.feedback ? `<div class="small sentback">Sent back: ${esc(active.feedback)}</div>` : ''}
         ${here ? `<div class="run st-${esc(here.status)}"><i class="dot"></i>
@@ -1974,6 +2001,19 @@ function drawConsole() {
           <div class="row"><button class="primary" data-offer="send">Give it this task</button><button data-offer="new">Start a new one</button></div></div>` : ''}`}
       ${run ? '' : '<div class="row"><button id="activeBack">Back to queue</button><button id="activeClear">Clear</button></div>'}
       ${ext ? '<div class="small ext">External project: the agent will follow its own conventions.</div>' : ''}`;
+    $('#reassignRun')?.addEventListener('click', () => {
+      if (state.console.active !== active) return renderConsole();
+      reassign(state.console, runSession, {
+        modelOptions, modeFor, modelFor,
+        refresh: async () => {
+          resetReview();
+          state.console = await api.getConsole();
+          renderConsole();
+          toast('Task reassigned');
+          setTimeout(pollSessions, 2500);
+        },
+      }).catch((error) => toast(String(error)));
+    });
     const strip = (r) => ({ ...r, run: undefined });
     $('#activeBack')?.addEventListener('click', async () => {
       if (active.item_id && state.startOverride?.ref === active) {
@@ -2370,7 +2410,7 @@ document.addEventListener('dblclick', (e) => {
     // Terminal tab on its agent; a done one does nothing.
     const item = itemByKey(li.dataset.key);
     const col = columnOf(item, ticketFor(state.squad, item));
-    if (col === 'InProgress') openRunningTerminal(item);
+    if (col === 'InProgress' || (col === 'Decisions' && waitsFor(item).length)) openRunningTerminal(item);
     else if (col !== 'Done') editCard(li.dataset.key);
     return;
   }
@@ -2753,7 +2793,10 @@ async function pollSessionsOnce() {
   const firstLoad = !state.sessionsLoaded;
   let fresh = false;
   try { state.sessions = await api.sessions(); state.sessionsLoaded = fresh = true; } catch { /* keep state.sessions */ }
-  if (firstLoad && state.sessionsLoaded && state.modal) renderModal(); // the no-agent tags need the sessions
+  if (fresh && state.modal && state.selected && state.modalTab === 'board' && !state.editing && !state.adding &&
+      (firstLoad || waitSignature(state.modalWaits ?? []) !== waitSignature(projectWaits(state.selected, state.sessions, state.console)))) {
+    renderModal();
+  }
   adoptAgents();
   try { state.hookInstalled = await api.inboxHookInstalled(); } catch { state.hookInstalled = false; }
   const live = new Map();
@@ -2879,7 +2922,7 @@ const porcelainPath = (l) => { const p = l.slice(3); const i = p.lastIndexOf(' -
 
 function paneButton(s) {
   if (!s.pane) return '';
-  return `<button class="small" data-pane="${esc(s.pane.id)}" data-sid="${esc(s.session_id)}" title="View only pane ${esc(s.pane.target)} fullscreen">pane ${esc(s.pane.label)}</button>`;
+  return `<button class="small" data-pane="${esc(s.pane.id)}" data-sid="${esc(s.session_id)}" title="View pane ${esc(s.pane.target)} fullscreen">pane ${esc(s.pane.label)}</button>`;
 }
 
 function openSessionPane(id, pane) {
@@ -2948,10 +2991,10 @@ function renderLeftAgents() {
   renderAgentBadges(card);
 }
 
-function renderModalAgents() {
+function renderModalAgents(focusKey = null) {
   const card = state.selected;
   if (!card) return;
-  renderAgentsInto($('#modalAgents'), card);
+  renderAgentsInto($('#modalAgents'), card, focusKey);
   renderAgentBadges(card);
 }
 
@@ -2970,7 +3013,8 @@ function renderShell(el, card, ended = []) {
   const pane = state.shellPanes[card.id];
   if (pane === false) {
     el._html = el._skeleton = null;
-    el.innerHTML = '<div class="dim small pad">No agent running. The shell here keeps closing: reopen the kanban to try again.</div>';
+    el.innerHTML = '<div class="dim small pad">No agent running. Shell closed. Reopen the kanban to try again.</div>';
+    sweepTerms();
     return;
   }
   if (!pane) {
@@ -2986,7 +3030,7 @@ function renderShell(el, card, ended = []) {
     return;
   }
   const gone = ended.length ? ` · ${ended.length} finished session${ended.length > 1 ? 's' : ''} in the Agents panel` : '';
-  const html = `<div class="dim small">No agent running · shell in <code>${esc(card.path)}</code> (tmux pane ${esc(pane)}; Start runs the next agent here)${gone}</div>
+  const html = `<div class="dim small">No agent running · shell in <code>${esc(card.path)}</code> (tmux pane ${esc(pane)}; Start runs the next agent here)${gone} <button class="small" data-close-pane="${esc(pane)}">Close pane</button></div>
     <div data-term="${esc(el.id)}:${esc(pane)}" data-tpane="${esc(pane)}"></div>`;
   if (el._html === html && el.firstChild) { sweepTerms(); return; }
   const focus = focusedTerm(el);
@@ -2999,9 +3043,10 @@ function renderShell(el, card, ended = []) {
 
 // A shell view that ended (you typed exit, or its window closed): find or open the project's
 // shell again and reconnect (F6).
+const closingPanes = new Set();
 onViewEnd((pane) => {
   const id = Object.keys(state.shellPanes ?? {}).find((k) => state.shellPanes[k] === pane);
-  if (!id) return;
+  if (!id || closingPanes.has(pane)) return;
   delete state.shellPanes[id];
   // A shell that dies straight away (a broken shell, tmux gone) mustn't reconnect in a loop.
   state.shellRetry ??= {};
@@ -3011,7 +3056,7 @@ onViewEnd((pane) => {
   if (state.modal && state.selected?.id === id) setTimeout(renderModalAgents, 300);
 });
 
-function renderAgentsInto(el, card) {
+function renderAgentsInto(el, card, focusKey = null) {
   if (!el || !card) return;
   const mine = state.sessions.filter((s) => workingIn(s) === card.name || s.project === card.name);
   if (el.hidden) return;
@@ -3030,7 +3075,7 @@ function renderAgentsInto(el, card) {
   // Each open thread keeps its scroll: pinned to the bottom only if it was there (or is new).
   const scrolls = {};
   el.querySelectorAll('ul.thread[data-sid]').forEach((t) => { scrolls[t.dataset.sid] = t.scrollHeight - t.scrollTop - t.clientHeight < 8 ? null : t.scrollTop; });
-  const termFocus = focusedTerm(el);
+  const termFocus = focusKey ?? focusedTerm(el);
   // `live` false: the same markup with the status left out, to tell a status change (patched
   // in place below) from a real change (redrawn).
   const expanded = mine.find(s => s.session_id === state.openSession) ?? (state.openSession === '' ? null : mine[0]);
@@ -3040,7 +3085,7 @@ function renderAgentsInto(el, card) {
       // `live` swaps it for the interactive terminal.
       const inPane = !!s.pane && el.id === 'modalAgents';
       const open = inPane ? !state.paneClosed.has(s.session_id) : s === expanded;
-      const asTerm = inPane && state.liveTerm.has(s.session_id);
+      const asTerm = inPane && state.liveTerm.get(s.session_id) === s.pane.id;
       const term = open && asTerm;
       const waiting = s.messages.filter((m) => !m.delivered_at);
       const lastSent = [...s.messages].reverse().find((m) => m.delivered_at);
@@ -3048,7 +3093,8 @@ function renderAgentsInto(el, card) {
         <div class="head" data-session="${esc(s.session_id)}" title="${esc(s.cwd)}">
           <i class="dot"></i>${agentTag(s)}<span class="nm">${esc(s.name ?? s.id)}</span>
           <span class="st">${esc(STATUS_WORDS[status] ?? status)}${s.updated && !term ? ` · ${since(s.updated)}` : ''}</span>
-          ${inPane ? `<button class="small" data-live="${esc(s.session_id)}" title="${asTerm ? 'Back to the read-only pane view' : 'Type into this session'}">${asTerm ? 'view' : 'terminal'}</button>` : ''}
+          ${inPane ? `<button class="small" data-live="${esc(s.session_id)}" data-target-pane="${esc(s.pane.id)}" title="${asTerm ? 'Back to the read-only pane view' : 'Type into this session'}">${asTerm ? 'Read only' : 'Enable typing'}</button>
+            <button class="small" data-close-pane="${esc(s.pane.id)}">Close pane</button>` : ''}
           ${paneButton(s)}
         </div>
         ${workingIn(s) !== card.name ? `<div class="said">working in ${esc(workingIn(s))}</div>` : ''}
@@ -3143,14 +3189,45 @@ document.addEventListener('wheel', (e) => {
 }, { passive: false });
 
 document.addEventListener('click', (e) => {
+  const wait = e.target.closest('[data-wait-session]');
+  if (wait) {
+    state.openSession = wait.dataset.waitSession;
+    state.modalTab = 'agents';
+    renderModal();
+    return;
+  }
   const pane = e.target.closest('[data-pane]');
   if (pane) { e.stopPropagation(); openSessionPane(pane.dataset.sid, pane.dataset.pane); return; }
+  const close = e.target.closest('[data-close-pane]');
+  if (close) {
+    e.stopPropagation();
+    const pane = close.dataset.closePane;
+    if (closingPanes.has(pane)) return;
+    const shells = state.shellPanes;
+    const id = Object.keys(shells ?? {}).find(k => shells[k] === pane);
+    closingPanes.add(pane);
+    confirmPaneClose(pane, () => close.isConnected).then(closed => {
+      if (!closed) return;
+      if (id) shells[id] = false; // don't auto-reopen a deliberately closed shell
+      const sid = close.closest('[data-session]')?.dataset.session;
+      if (sid) {
+        state.liveTerm.delete(sid);
+        state.paneClosed.add(sid);
+      }
+      if (state.modal) renderModalAgents();
+    }).catch(err => toast(String(err))).finally(() => closingPanes.delete(pane));
+    return;
+  }
   const live = e.target.closest('[data-live]');
   if (live) {
     e.stopPropagation();
     const id = live.dataset.live;
-    state.liveTerm.has(id) ? state.liveTerm.delete(id) : state.liveTerm.add(id);
-    renderModalAgents();
+    state.paneClosed.delete(id);
+    const target = live.dataset.targetPane;
+    const enable = state.liveTerm.get(id) !== target;
+    if (enable) state.liveTerm.set(id, target);
+    else state.liveTerm.delete(id);
+    renderModalAgents(enable ? `modalAgents:${target}` : null);
     return;
   }
   const head = e.target.closest('[data-session]');
@@ -3177,8 +3254,8 @@ function mobileCardEntries(item, col) {
   const e = [];
   if (col === 'Ready' || col === 'Queued') e.push(['m:edit', 'Edit text']);
   if (col === 'Review' && item.status === 'Review') e.push(['m:review', 'Review: accept or send back…']);
-  if (col === 'InProgress') e.push(['m:term', 'Open its terminal']);
-  if (col === 'Decisions') e.push(['m:answer', 'Answer its question…']);
+  if (col === 'InProgress' || (col === 'Decisions' && waitsFor(item).length)) e.push(['m:term', 'Open its terminal']);
+  if (col === 'Decisions' && questionsFor(item).length) e.push(['m:answer', 'Answer its question…']);
   if (col === 'Ready' || col === 'Queued') e.push(['m:start', 'Start it now (active slot)']);
   if (col === 'Ready') e.push(['m:col:Queued', 'Queue it']);
   if (col === 'Queued') e.push(['m:col:Ready', 'Back to To do']);

@@ -525,6 +525,7 @@ struct Route {
 
 #[derive(Deserialize)]
 struct StartReq {
+    reassign: Option<hotswap_core::reassign::Reassign>,
     // The card the user saw when choosing a model or accepting a pane offer.
     expected: Option<Console>,
     route: Option<Route>,
@@ -631,7 +632,11 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     let (active, name, external, default_model, detail, project) = {
         let store = app.store.lock().map_err(err)?;
         let active = req.target(&store)?;
-        if active.run.is_some() {
+        if req.reassign.is_some() {
+            if req.expected.is_none() || req.route.is_some() || req.existing.is_some() || active.squad.is_some() || active.run.is_none() {
+                return Err("Select a running single task to reassign".into());
+            }
+        } else if active.run.is_some() {
             return Err("already started: clear it or send it back to the queue first".into());
         }
         let (name, meta) = store.by_id(&active.project_id).ok_or("unknown project")?;
@@ -666,6 +671,26 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         None => prompt,
     };
     let (root, data) = (app.root.clone(), data_dir(&app)?);
+    if let Some(change) = req.reassign.clone() {
+        let old = active.run.clone().ok_or("No run")?;
+        let prompt = change.prompt(&old, &prompt);
+        let host = app.store.lock().map_err(err)?.state.settings.ollama_host.clone();
+        let (n, h, agent) = (name.clone(), host.clone(), req.agent);
+        let model = tauri::async_runtime::spawn_blocking(move || change.prepare(&root, &n, &old, agent, model, h.as_deref())).await.map_err(err)??;
+        let mut store = app.store.lock().map_err(err)?;
+        if req.target(&store)? != active || store.state.settings.ollama_host != host || !dir.is_dir() {
+            return Err("Task or project changed. Refresh before reassigning".into());
+        }
+        let old = active.run.as_ref().unwrap();
+        let change = req.reassign.as_ref().unwrap();
+        change.stop(&store, &active)?;
+        let run = start::start(&dir, &name, active.item_id.as_deref(), &active.label, agent, req.mode,
+            &format!("[Hot Swap] {prompt}"), model.as_deref(), host.as_deref())
+            .map_err(|e| format!("Old pane ended. Reassign again to retry: {e}"))?;
+        let run = hotswap_core::reassign::continue_review(old, run);
+        let how = format!("Reassigned from {} to", old.agent.key());
+        return finish_start(&mut store, active, run, &how, false, model.as_deref());
+    }
     let (wanted, n) = (req.existing.clone(), name.clone());
     let pane_wanted = req.pane.clone();
     let mut found = tauri::async_runtime::spawn_blocking(move || {
@@ -793,19 +818,23 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         mark_running(&app.root.join(&name), active.item_id.as_deref());
     }
     let mut store = app.store.lock().map_err(err)?;
-    record_start(&mut store, &active, &run, req.route.is_some());
+    finish_start(&mut store, active, run, how, req.route.is_some(), model.as_deref())
+}
+
+fn finish_start(store: &mut Store, active: QueueRef, run: hotswap_core::start::Run, how: &str, queued: bool, model: Option<&str>) -> Res<Started> {
+    record_start(store, &active, &run, queued);
     store.save().map_err(err)?;
     let agent = run.agent.key();
     hotswap_core::chat::event(store.dir(), &active.project_id, "hotswap",
-        &format!("Started {agent} on {}", active.item_id.as_deref().unwrap_or("project task")), false);
+        &format!("{how} {agent} on {}", active.item_id.as_deref().unwrap_or("project task")), false);
     store
         .append_history(&HistoryEntry {
             at: now_utc(),
             actor: "me".into(),
             project_id: active.project_id,
             item_id: active.item_id,
-            tried: if req.route.is_some() {
-                format!("{how} {agent} ({}) automatically on: {}", model.as_deref().unwrap_or("default"), active.label)
+            tried: if queued {
+                format!("{how} {agent} ({}) automatically on: {}", model.unwrap_or("default"), active.label)
             } else { format!("{how} {agent} on: {}", active.label) },
             outcome: String::new(),
             next: String::new(),
@@ -1286,6 +1315,11 @@ fn limit_resume_now(app: State<'_, App>) -> Res<hotswap_core::limits::Guard> {
 #[tauri::command]
 fn capture_pane(pane: String) -> Res<hotswap_core::term::Snapshot> {
     hotswap_core::term::capture(&pane).map_err(err)
+}
+
+#[tauri::command]
+fn close_pane(pane: String, identity: String) -> Res<()> {
+    hotswap_core::term::close_pane(&pane, &identity).map_err(err)
 }
 
 /// Switch tmux to a session's pane. Types nothing into it.

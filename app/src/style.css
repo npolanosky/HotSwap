@@ -459,7 +459,7 @@ button.primary { border-color: var(--accent); color: var(--accent); }
 button.primary:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 15%, var(--panel2)); }
 .startrow select { flex: 1; min-width: 0; }
 .startrow input { width: 82px; min-width: 0; }
-#active .run { display: flex; align-items: center; gap: 6px; margin: 6px 0; font-size: 13px; color: var(--dim); }
+#active .run { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; font-size: 13px; color: var(--dim); }
 #active .run .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--dim); flex: none; }
 #active .run.st-busy .dot { background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
 #active .run.st-idle .dot { background: var(--ok); }
@@ -945,6 +945,8 @@ dialog.paneView {
   user-select: text; -webkit-user-select: text; outline-offset: -2px;
 }
 .paneView pre.nowrap { white-space: pre; }
+#modalAgents .ag .head, .paneView footer { flex-wrap: wrap; }
+dialog.paneView .term { min-height: 0; margin: 0; }
 .paneView footer { justify-content: space-between; border-top: 1px solid var(--line); font-size: 12px; padding-block: 7px; }
 .paneView [role=status] { color: var(--accent); }
 @media (max-width: 650px) {
