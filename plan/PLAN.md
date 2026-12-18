@@ -1,0 +1,55 @@
+# Hot Swap (fork) plan
+
+the owner's fork of Seglectic/HotSwap (`origin` = npolanosky/HotSwap, `upstream` = Seglectic/HotSwap),
+run as a website on <machine> at <server-url>. Fork-only files: `plan/`, `CLAUDE.md`
+(leave them out of upstream PRs). Working branch: `web-server`.
+
+Active phase: **Phase D: Polish and upstream**
+Objective: racks feel finished, the desktop build is proven, and the fork's work is in upstreamable PRs
+
+## Phase A: Web server
+
+Done when: Hot Swap runs as a website behind Caddy with sign-in, terminals and self-updates.
+
+- [x] A1 hotswap-web: the desktop commands over HTTP + WebSockets (web/, commands.rs shared via include!)
+- [x] A2 Token sign-in, same-origin checks, terminals over WebSocket
+- [x] A3 Install outside the repo + systemd user service (tools/web/install.sh)
+- [x] A4 Releases + updater (tools/web/publish.sh, Settings › About › Server)
+- [x] A5 Caddy name <server-host> (names.conf + `names apply`)
+- [x] A6 Restart server button
+- [x] A7 Fix: squad watchdog's `kill -KILL -<pid>` killed every user process (procps-ng 4.0.4)
+
+## Phase B: Groups (2D)
+
+Done when: folders can be groups/subgroups and the board shows them as areas.
+
+- [x] B1 Core: ProjectMeta.group, scan of group contents, Card.parent / is_group, key_for
+- [x] B2 set_group command + right-click Make it a group / subgroup / Ungroup
+- [x] B3 Floor areas with name tabs, nested subgroups, colours, Tidy packs groups (groups.js)
+
+## Phase C: Groups (3D racks)
+
+Done when: groups show as display racks with slots, physics off-rack, and a setting to switch.
+
+- [x] C1 Rack model, procedural (rack.js)
+- [x] C2 Rack board integration: slots, pull out / put back, rack drag, Tidy, persistence (racks.js)
+- [x] C3 Setting: Groups as Racks / Floor areas (Settings › Appearance › Board)
+
+## Phase D: Polish and upstream
+
+Done when: the open items below are done or consciously dropped.
+
+- [ ] D1 Racks collide with each other (a rack dropped on another overlaps it today)
+- [ ] D2 Rack shadows are large and very dark on the dark table: soften or limit them
+- [ ] D3 Tidy help text still says "flat on the table" (keys.js / tutorial): mention racks
+- [ ] D4 Prove the desktop (Tauri) build: CI only runs on push to main / PRs, so open a PR (fork main or upstream) and get CI green
+- [ ] D5 PR to upstream: fix/kill-group (one commit on upstream main, ready)
+- [ ] D6 PR to upstream: hotswap-web (web/, commands.rs split, api.js transport, tools/web/)
+- [ ] D7 PR to upstream: groups + racks (after D4; split 2D and 3D if that reads easier)
+- [ ] D8 New project inside a group (New project… on a group's menu creates `<group>/<name>`)
+- [ ] D9 Rename / move for group folders (rename is refused for groups today)
+- [ ] D10 Empty <projects>/HotSwap folder shows as a project: delete it or hide it
+
+Known gaps:
+- "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
+- Releases are manual (auto-update off by choice): publish, then Settings › About › Server › Install.
