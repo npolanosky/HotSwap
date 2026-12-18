@@ -529,6 +529,7 @@ function itemCard(item, { edit = false, ticket = null, kanban = false } = {}) {
     ${rest && !cut ? `<div class="rest">${inlineMd(rest)}</div>` : ''}
     ${prefOf(item)?.agent ? `<div class="small dim prefbadge">▸ ${esc(prefOf(item).agent)}${prefOf(item).model ? ` · ${esc(prefOf(item).model)}` : ''}</div>` : ''}
     <div class="full">${rest ? detailHtml(rest) : ''}${prefOf(item)?.detail ? `<div class="md prefdetail">${renderMarkdown(prefOf(item).detail)}</div>` : ''}<div class="src">${esc(item.source)}:${item.line}${item.phase ? ` · ${esc(short(item.phase, 60))}` : ''}</div>${ticket && kanban && state.selected ? decideBox(ticket, state.selected) : ''}</div>
+    ${kanban && orphaned(item, ticket) ? `<div class="note"><span class="tag bad">no agent</span> marked running, but no agent is working on it <button class="small" data-unstick="${key}" title="Put it back in To do">Back to To do</button></div>` : ''}
     ${item.status === 'Blocked' ? `<div class="note"><span class="tag bad">blocked</span>${item.note ? ` ${esc(item.note)}` : ''}</div>` : item.note ? `<div class="note">${esc(item.note)}</div>` : ''}
     ${kanban && state.selected ? questionsFor(item).map((q) => questionForm(q, true)).join('') : ''}
     ${ticket ? `<div class="squadtag"><span class="tag ${SQUAD_TAG[ticket.stage] ?? ''}">${esc(ticket.worker)} · ${esc(ticket.stage)}</span> <span class="dim">${esc(ticket.job)}</span>${ticket.stage === 'review' || ticket.stage === 'failed' ? ' <span class="dim reviewhint">· click to review</span>' : ''}</div>` : ''}
@@ -563,6 +564,15 @@ function consoleSpot(item) {
   if (state.console.also?.some((r) => sameRef(r, ref))) return 'running';
   const i = state.console.queue.findIndex((r) => sameRef(r, ref));
   return i < 0 ? null : i + 1;
+}
+
+/** A card the plan marks running (InProgress) that nothing is running: not in the console, no
+ *  squad ticket, and no live agent in its project. An agent that exited or died without a handoff
+ *  leaves it so (D40, D43); the card offers to go back to To do. Only once the sessions have loaded. */
+function orphaned(item, ticket = null) {
+  const card = state.selected;
+  if (!card || card.external || ticket || item.status !== 'InProgress' || !state.sessionsLoaded) return false;
+  return consoleSpot(item) == null && !liveHere(card.id);
 }
 
 /** The kanban column an item shows in (D44). */
@@ -2206,6 +2216,8 @@ document.addEventListener('click', (e) => {
   }
   if (e.target.closest('[data-q-project]') && state.selected) { queueAdd(state.selected); return; }
   if (e.target.closest('[data-edit-next]')) { editNext(); return; }
+  const unstick = e.target.closest('[data-unstick]');
+  if (unstick) { const it = itemByKey(unstick.dataset.unstick); if (it) changeStatus(it, 'Ready'); return; }
   if (e.target.closest('[data-open]')) openModal();
 });
 
@@ -2386,7 +2398,9 @@ function adoptAgents() {
 
 async function pollSessionsOnce() {
   // A failed read keeps the last list rather than making every agent vanish.
-  try { state.sessions = await api.sessions(); } catch { /* keep state.sessions */ }
+  const firstLoad = !state.sessionsLoaded;
+  try { state.sessions = await api.sessions(); state.sessionsLoaded = true; } catch { /* keep state.sessions */ }
+  if (firstLoad && state.sessionsLoaded && state.modal) renderModal(); // the no-agent tags need the sessions
   adoptAgents();
   try { state.hookInstalled = await api.inboxHookInstalled(); } catch { state.hookInstalled = false; }
   const live = new Map();

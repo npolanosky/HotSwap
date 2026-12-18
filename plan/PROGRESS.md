@@ -277,3 +277,9 @@ Handoff: next is Phase D in PLAN.md. Install the racks release and try it on the
 
 - Cloned the fork, added hotswap-web, installed it on <machine> (user service, the live server's port, Caddy
   name <server-host>), releases + updater, Rust stable via rustup.
+
+## 2026-12-18: D40 and D43 stuck as running
+
+- Found: the plan marked D40 and D43 `(doing)` but the console had no active run, no queue, and no agent session worked in the project. D40 was finished (a1b2314, accepted) but its line was never ticked; D43's agent was gone with no handoff and no commits (its tmux pane was later reused by another run). Nothing records the plan line when an agent exits, so the card stayed in Running.
+- Fixed by hand: D40 ticked, D43 back to To do.
+- Countermeasure (main.js `orphaned`): a Running card with no console entry, no squad ticket and no live agent in its project shows a "no agent" note with a Back to To do button. Deliberately not automatic: it writes the plan, and the check is per project (any live agent there hides the note). Built; not tried in a browser.
