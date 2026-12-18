@@ -28,4 +28,4 @@ pub use board::{build as build_board, Card};
 pub use check::{check, GitState};
 pub use directory::{shell_for_icon, Shell};
 pub use scan::{scan, Entry};
-pub use store::{default_data_dir, resolve_root, HistoryEntry, ProjectMeta, Question, QueueRef, Settings, State, Store};
+pub use store::{default_data_dir, resolve_root, HistoryEntry, ItemPref, ProjectMeta, ProjectSettings, Question, QueueRef, Settings, State, Store};

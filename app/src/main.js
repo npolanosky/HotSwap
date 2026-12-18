@@ -372,6 +372,75 @@ function splitTitle(t) {
   return { head: `${words.slice(0, 8).join(' ')}…`, rest: t, cut: true };
 }
 
+// ---------- Card description, agent and model (D15) ----------
+// Kept in Hot Swap's data (not the plan), so it works for external projects too.
+const prefKey = (projectId, key) => `${projectId}|${key}`;
+const prefOf = (item) => state.itemPrefs?.[prefKey(state.selected?.id, itemKey(item))];
+const prefOfRef = (ref) => ref?.item_id ? state.itemPrefs?.[prefKey(ref.project_id, ref.item_id)] : null;
+async function loadItemPrefs() { try { state.itemPrefs = await api.getItemPrefs(); } catch { state.itemPrefs ??= {}; } }
+
+/** Right-click a card › Description & agent: a long (Markdown) description, and the agent and
+ *  model Start picks for it. */
+function editItemPref(item) {
+  const pref = prefOf(item) ?? {};
+  const dlg = document.createElement('dialog');
+  dlg.className = 'prefdlg';
+  const agents = [['', 'default'], ['claude', 'Claude'], ['codex', 'Codex'], ['ollama', 'Ollama']];
+  dlg.innerHTML = `<form method="dialog">
+    <h3>${esc(item.id)} · ${esc(short(item.title, 60))}</h3>
+    <label class="small">Description (Markdown), sent to the agent with the card
+      <textarea id="prefDetail" rows="10" placeholder="Context, constraints, links, acceptance criteria…">${esc(pref.detail ?? '')}</textarea></label>
+    <div class="row"><label class="small">Agent <select id="prefAgent">${agents.map(([v, l]) => `<option value="${v}" ${v === (pref.agent ?? '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="small">Model <select id="prefModel">${modelOptions(pref.agent ?? '', pref.model ?? '')}</select></label></div>
+    <div class="row"><button value="save" class="primary">Save</button><button value="cancel" formnovalidate>Cancel</button></div></form>`;
+  document.body.append(dlg);
+  const agent = dlg.querySelector('#prefAgent'), model = dlg.querySelector('#prefModel');
+  agent.onchange = () => { model.innerHTML = modelOptions(agent.value, ''); };
+  dlg.onclose = async () => {
+    const save = dlg.returnValue === 'save';
+    const next = { detail: dlg.querySelector('#prefDetail').value, agent: agent.value || null, model: agent.value ? model.value || null : null };
+    dlg.remove();
+    if (!save) return;
+    try {
+      await guard(api.setItemPref(state.selected.id, itemKey(item), next));
+      await loadItemPrefs();
+      renderModal(); renderConsole();
+    } catch { /* guard showed it */ }
+  };
+  dlg.showModal();
+  dlg.querySelector('#prefDetail').focus();
+}
+
+/** Right-click a project › Project settings (D20): instructions for every run, the agent and
+ *  model it starts with, and how many agents may run at once. A card's own choice wins. */
+function editProjectSettings(card) {
+  const st = card.settings ?? {};
+  const dlg = document.createElement('dialog');
+  dlg.className = 'prefdlg';
+  const agents = [['', 'your default'], ['claude', 'Claude'], ['codex', 'Codex'], ['ollama', 'Ollama']];
+  dlg.innerHTML = `<form method="dialog">
+    <h3>${esc(card.name)} · project settings</h3>
+    <label class="small">Instructions (Markdown), added to every run's prompt here
+      <textarea id="psInstr" rows="8" placeholder="Conventions, what not to touch, how to test…">${esc(st.instructions ?? '')}</textarea></label>
+    <div class="row"><label class="small">Agent <select id="psAgent">${agents.map(([v, l]) => `<option value="${v}" ${v === (st.agent ?? '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label class="small">Model <select id="psModel">${modelOptions(st.agent ?? '', st.model ?? '')}</select></label>
+      <label class="small">Max agents at once <input id="psMax" type="number" min="1" max="20" style="width:5em" value="${st.max_agents ?? ''}" placeholder="no limit"></label></div>
+    <div class="row"><button value="save" class="primary">Save</button><button value="cancel" formnovalidate>Cancel</button></div></form>`;
+  document.body.append(dlg);
+  const agent = dlg.querySelector('#psAgent'), model = dlg.querySelector('#psModel');
+  agent.onchange = () => { model.innerHTML = modelOptions(agent.value, ''); };
+  dlg.onclose = async () => {
+    const save = dlg.returnValue === 'save';
+    const n = parseInt(dlg.querySelector('#psMax').value, 10);
+    const next = { instructions: dlg.querySelector('#psInstr').value, agent: agent.value || null, model: agent.value ? model.value || null : null, max_agents: n > 0 ? n : null };
+    dlg.remove();
+    if (!save) return;
+    try { await guard(api.setProjectSettings(card.id, next)); await loadBoard(); toast('Project settings saved'); } catch { /* guard showed it */ }
+  };
+  dlg.showModal();
+  dlg.querySelector('#psInstr').focus();
+}
+
 /** One work item as a card: headline, detail, blocked reason, its id in the top-right corner.
  *  Drag it to the console, a column or a phase tab. */
 function itemCard(item, { edit = false, ticket = null, kanban = false } = {}) {
@@ -392,7 +461,8 @@ function itemCard(item, { edit = false, ticket = null, kanban = false } = {}) {
   return `<li tabindex="0" data-key="${key}" class="card st-${item.status}${open ? ' open' : ''}${id ? ' has-id' : ''}${inReview ? ' inreview' : ''}" aria-expanded="${open}" ${inReview ? `title="${ticket?.stage === 'review' ? 'Click to review this ticket' : 'Double-click to review it in the console'}"` : ''}>
     <div class="ch"><span class="hd">${inlineMd(head)}</span>${edit ? '<button class="small" data-edit-next title="Set your own next step (N)">✎</button>' : ''}${id ? `<span class="cid">${esc(id)}</span>` : ''}</div>
     ${rest && !cut ? `<div class="rest">${inlineMd(rest)}</div>` : ''}
-    <div class="full">${rest ? detailHtml(rest) : ''}<div class="src">${esc(item.source)}:${item.line}${item.phase ? ` · ${esc(short(item.phase, 60))}` : ''}</div>${ticket && kanban && state.selected ? decideBox(ticket, state.selected) : ''}</div>
+    ${prefOf(item)?.agent ? `<div class="small dim prefbadge">▸ ${esc(prefOf(item).agent)}${prefOf(item).model ? ` · ${esc(prefOf(item).model)}` : ''}</div>` : ''}
+    <div class="full">${rest ? detailHtml(rest) : ''}${prefOf(item)?.detail ? `<div class="md prefdetail">${renderMarkdown(prefOf(item).detail)}</div>` : ''}<div class="src">${esc(item.source)}:${item.line}${item.phase ? ` · ${esc(short(item.phase, 60))}` : ''}</div>${ticket && kanban && state.selected ? decideBox(ticket, state.selected) : ''}</div>
     ${item.status === 'Blocked' ? `<div class="note"><span class="tag bad">blocked</span>${item.note ? ` ${esc(item.note)}` : ''}</div>` : item.note ? `<div class="note">${esc(item.note)}</div>` : ''}
     ${ticket ? `<div class="squadtag"><span class="tag ${SQUAD_TAG[ticket.stage] ?? ''}">${esc(ticket.worker)} · ${esc(ticket.stage)}</span> <span class="dim">${esc(ticket.job)}</span>${ticket.stage === 'review' || ticket.stage === 'failed' ? ' <span class="dim reviewhint">· click to review</span>' : ''}</div>` : ''}
   </li>`;
@@ -832,6 +902,7 @@ function renderModal() {
       const entries = [];
       if (item) phases.filter((x) => x.source === item.source && x.name !== item.phase).forEach((x) => entries.push([`phase:${x.name}`, `Move to ${short(x.name, 40)}`]));
       if (item && ['Ready', 'Blocked'].includes(item.status)) entries.push(item.status === 'Blocked' ? ['unblock', 'Unblock'] : ['block', 'Mark blocked']);
+      if (item) entries.push(['pref', prefOf(item) ? 'Description & agent…' : 'Add description & agent…']);
       if (item) entries.push(['delete', 'Delete card']);
       if (target && c.dataset.col === 'Ready') entries.push(['newcard', 'New card here']);
       if (!entries.length) return;
@@ -842,6 +913,7 @@ function renderModal() {
       openMenu(head, entries, x, y, (cmd) => {
         if (cmd === 'newcard') openAdder(c.dataset.col);
         else if (cmd === 'delete') confirmDelete(item, x, y);
+        else if (cmd === 'pref') editItemPref(item);
         else if (cmd === 'block') changeStatus(item, 'Blocked');
         else if (cmd === 'unblock') changeStatus(item, 'Ready');
         else moveToPhase(item, cmd.slice(6));
@@ -1198,7 +1270,7 @@ async function changeStatus(item, status) {
   if (!card || !item || item.status === status) return;
   if (card.external) { toast(`${card.name} is external: Hot Swap won't write to it`); return; }
   await guard(api.setItemStatus({
-    project_id: card.id, source: item.source, item_id: item.id, line: item.line, status, note: null,
+    project_id: card.id, source: item.source, item_id: item.id, line: item.line, status, note: null, reopened: item.status === 'Done',
   }));
   const label = { Blocked: 'blocked', Ready: 'To do' }[status] ?? COLUMNS.find(([v]) => v === status)?.[1] ?? status;
   toast(`${short(item.title, 50)} → ${label}  (${item.source})`);
@@ -1249,6 +1321,8 @@ async function deleteCard(item) {
 async function toColumn(item, col, { target = null, after = false } = {}) {
   const card = state.selected;
   if (!card || !item) return;
+  // A done card can be taken back to Review (D19); the review box then sends it back with a note.
+  if (col === 'Review' && item.status === 'Done') { await changeStatus(item, 'Review'); return; }
   if (AGENT_COLUMNS.includes(col)) { toast(col === 'Review' ? 'Review is where an agent\'s handoff puts a card' : 'Running is where Start puts a card'); return; }
   const ref = makeRef(card, item);
   const spot = consoleSpot(item);
@@ -1564,7 +1638,10 @@ function drawConsole() {
     const runSession = rs?.session;
     const here = run ? null : liveHere(active.project_id);
     state.runSig = runSig(rs);
-    const pick = startPick();
+    // The card's own agent / model first, then the project's, then your last pick.
+    const ip = run ? null : (prefOfRef(active)?.agent ? prefOfRef(active) : state.cards.get(active.project_id)?.settings);
+    const pick = ip?.agent && state.pickedFor !== active.item_id ? { ...startPick(), agent: ip.agent } : startPick();
+    const pickModel = state.startModel ?? (ip?.agent === pick.agent && ip.model ? ip.model : modelFor(pick.agent));
     a.innerHTML = `<div class="slotlabel">ACTIVE</div>
       <div><span class="dim">${esc(nameOf(active.project_id))}</span> · ${esc(active.label)}</div>
       ${run ? `<div class="run st-${esc(runSession?.status ?? 'gone')}"><i class="dot"></i>
@@ -1578,7 +1655,7 @@ function drawConsole() {
         <div class="row startrow">
           <select id="startAgent" class="small" aria-label="Agent"><option value="claude" ${pick.agent === 'claude' ? 'selected' : ''}>Claude</option><option value="codex" ${pick.agent === 'codex' ? 'selected' : ''}>Codex</option><option value="ollama" ${pick.agent === 'ollama' ? 'selected' : ''}>Ollama</option></select>
           <select id="startMode" class="small" aria-label="Permissions" title="Your defaults: the agent asks as it normally would. Auto: routine steps go ahead without asking. Full access: no permission prompts, and Codex runs without its sandbox."><option value="default" ${pick.mode === 'default' ? 'selected' : ''}>your defaults</option><option value="auto" ${pick.mode === 'auto' ? 'selected' : ''}>auto</option><option value=\"full\" ${pick.mode === 'full' ? 'selected' : ''}>full access</option></select>
-          <select id="startModel" class="small" aria-label="Model" title="Model for this run; default uses the agent's own">${modelOptions(pick.agent, state.startModel ?? modelFor(pick.agent))}</select>
+          <select id="startModel" class="small" aria-label="Model" title="Model for this run; default uses the agent's own">${modelOptions(pick.agent, pickModel)}</select>
           <button id="startRun" class="${here ? 'small' : 'primary'}" title="Start a new agent on this card in the project's tmux window (a free pane, or a new split), else in the hotswap session">${here ? 'New agent' : 'Start ▸'}</button>
         </div>
         ${state.offer ? `<div class="offer small">${esc(state.offer.agent)} <b>${esc(state.offer.name)}</b> is already running here (${esc(state.offer.target)}).
@@ -1631,6 +1708,7 @@ function drawConsole() {
     });
     ['startAgent', 'startMode'].forEach((id) => $('#' + id)?.addEventListener('change', (e) => {
       pickChanged($('#startAgent'), $('#startMode'), e);
+      state.pickedFor = active.item_id; // an agent picked here beats the card's own
       if (e.target.id === 'startAgent') {
         state.startModel = modelFor(e.target.value);
         $('#startModel').innerHTML = modelOptions(e.target.value, state.startModel);
@@ -1722,7 +1800,7 @@ function dropTarget(e) {
   const col = el?.closest('.col[data-col]');
   // Running and Review are reached only through an agent (Start, its handoff): a card dropped
   // there by hand would claim a run that doesn't exist (D42, D44). They show red while hovered.
-  if (AGENT_COLUMNS.includes(col?.dataset.col)) return null;
+  if (AGENT_COLUMNS.includes(col?.dataset.col) && !(col.dataset.col === 'Review' && drag.item?.status === 'Done' && !state.selected?.external)) return null;
   // Over another card of the same file: drop just above or below it (D23). Cards that moved
   // aside to make room are judged where they stood, so the gap doesn't flicker.
   const over = col && el.closest('li[data-key]:not(.dragging)');
@@ -1819,7 +1897,7 @@ document.addEventListener('pointermove', (e) => {
   else if (t) t.el.classList.add('over');
   // Over Review, which takes no drops (D42): show it refusing.
   const under = drag.item && document.elementFromPoint(e.clientX, e.clientY)?.closest('.col[data-col]');
-  if (under && AGENT_COLUMNS.includes(under.dataset.col)) under.classList.add('refuse');
+  if (under && AGENT_COLUMNS.includes(under.dataset.col) && !dropTarget(e)) under.classList.add('refuse');
   if (t?.kind === 'queue') markInsert(t.at);
 });
 
@@ -2510,6 +2588,7 @@ function openContext(cards, x, y) {
       ${one && (one.is_group || canGroup(one)) ? item('group', one.is_group ? 'Ungroup (back to one project)' : one.parent ? 'Make it a subgroup' : 'Make it a group') : ''}
       ${one?.group ? item('promote', 'Upgrade Project (move to ~/Projects)') : ''}
       ${one && !one.group && !one.case && !one.external && !one.parent && !one.is_group && [...state.cards.values()].some((c) => c.case) ? item('demote', 'Move to the sandbox') : ''}
+      ${one && !one.is_group && !one.case ? item('psettings', 'Project settings…') : ''}
       ${one ? item('external', `${one.external ? '✓ ' : ''}External (not mine)`) : ''}
       ${one ? item('folder', 'Open in file browser') : ''}
       ${one ? item('copy', 'Copy path') : ''}`
@@ -2670,6 +2749,7 @@ $('#ctxmenu').addEventListener('click', async (e) => {
       toast(hide ? `Hidden ${ids.length} (right-click the table → Show hidden)` : `Unhid ${ids.length}`);
       break;
     }
+    case 'psettings': editProjectSettings(cards[0]); break;
     case 'external': await guard(api.setExternal(ids[0], !cards[0].external)); await loadBoard(); break;
     case 'group': await toggleGroup(cards[0]); break;
     case 'folder': await guard(api.openFolder(ids[0])); break;
@@ -2681,15 +2761,6 @@ $('#ctxmenu').addEventListener('click', async (e) => {
     case 'fit': board.fit(); break;
     case 'resetView': board.resetView(); break;
     case 'showHidden': state.showHidden = !state.showHidden; board.setFilter({ showHidden: state.showHidden }); break;
-    case 'shelves': {
-      const flat = board.groupStyle === 'racks'; // racks -> flat floor boxes; anything else -> racks
-      const st = flat ? 'zones' : 'racks';
-      localStorage.setItem('hotswap.groupStyle', st);
-      localStorage.setItem('hotswap.groupsHidden', '0');
-      board.setGroupStyle(st);
-      toast(flat ? 'Shelves hidden' : 'Shelves shown');
-      break;
-    }
     case 'rescan': loadBoard().then(() => toast('Rescanned')); break;
   }
 });
@@ -3068,6 +3139,11 @@ function renderSettings() {
         <span class="small">model</span>
         <select data-agentmodel="${a}" class="small" aria-label="${label} model">${modelOptions(a, modelFor(a))}</select>`).join('')}</div>
       <div class="dim small">Full access: no permission prompts, and Codex runs without its sandbox. You can still change it for one run when starting.</div>
+      <h3>Ollama server</h3>
+      <div class="row"><input id="ollamaHost" type="text" size="38" aria-label="Ollama server" placeholder="this machine (localhost:11434)" value="${esc(state.settings.ollama_host ?? '')}">
+        <button class="small" id="ollamaSave">Save</button>
+        <button class="small" id="ollamaReset" ${state.settings.ollama_host ? '' : 'disabled'}>Local</button></div>
+      <div class="dim small">Where Ollama runs: an address like <span class="mono">192.168.1.5</span>, <span class="mono">gpu-box:11434</span> or a full URL (port defaults to 11434). The model list and Ollama runs use it. Leave empty for this machine.</div>
       <h3>Agent skill</h3>
       ${(() => {
         const k = state.skill;
@@ -3145,6 +3221,16 @@ function renderSettings() {
     renderSettings();
   });
   $('#rootReset')?.addEventListener('click', () => { state.settings.projects_root = null; saveSettings(); renderSettings(); });
+  const setOllama = (v) => {
+    state.settings.ollama_host = v || null;
+    saveSettings();
+    state.models = { ...state.models, ollama: [] };
+    api.agentModels().then((m) => { state.models = m; if (settingsOpen()) renderSettings(); }).catch(() => {});
+    renderSettings();
+  };
+  $('#ollamaSave')?.addEventListener('click', () => setOllama($('#ollamaHost').value.trim()));
+  $('#ollamaHost')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') setOllama(e.target.value.trim()); });
+  $('#ollamaReset')?.addEventListener('click', () => setOllama(''));
   $('#soundBox')?.addEventListener('change', (e) => { state.settings.sound = e.target.checked; saveSettings(); });
   document.querySelectorAll('#settings [data-agentmode]').forEach((sel) => {
     sel.onchange = () => {
@@ -3352,6 +3438,16 @@ document.addEventListener('keydown', (e) => {
       toast(hide ? 'Groups hidden' : 'Groups shown');
       break;
     }
+    case 'shelves': {
+      // Switch the group type: shelves (racks) <-> flat floor boxes; also brings hidden groups back.
+      const flat = board.groupStyle === 'racks';
+      const st = flat ? 'zones' : 'racks';
+      localStorage.setItem('hotswap.groupStyle', st);
+      localStorage.setItem('hotswap.groupsHidden', '0');
+      board.setGroupStyle(st);
+      toast(flat ? 'Groups: flat boxes' : 'Groups: shelves');
+      break;
+    }
     case 'rescan': loadBoard().then(() => toast('Rescanned')); break;
     case 'fit': board.fit(); break;
     case 'tiltLower': board.tilt(-5); break;
@@ -3383,6 +3479,7 @@ useTheme(state.settings.theme);
   board.setView(state.settings.camera ? { az: state.settings.camera[0], el: state.settings.camera[1] } : defaultView(), false);
   state.console = await guard(api.getConsole());
   api.agentModels().then((m) => { state.models = m; }).catch(() => {});
+  loadItemPrefs();
   await loadBoard();
   board.fit(false);
   $('#stage').focus();

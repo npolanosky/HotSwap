@@ -55,6 +55,7 @@ function webTermOpen(pane, cols, rows, onEvent) {
 export const api = {
   board: () => invoke('get_board'),
   detail: (id) => invoke('project_detail', { id }),
+  setProjectSettings: (id, settings) => invoke('set_project_settings', { id, settings }),
   setNextStep: (id, text) => invoke('set_next_step', { id, text }),
   setHidden: (id, hidden) => invoke('set_hidden', { id, hidden }),
   createProject: (req) => invoke('create_project', { req }),
@@ -68,6 +69,8 @@ export const api = {
   setGroup: (id, group) => invoke('set_group', { id, group }),
   saveLayout: (positions) => invoke('save_layout', { positions }),
   getConsole: () => invoke('get_console'),
+  getItemPrefs: () => invoke('get_item_prefs'),
+  setItemPref: (project_id, item_key, pref) => invoke('set_item_pref', { projectId: project_id, itemKey: item_key, pref }),
   setConsole: (console) => invoke('set_console', { console }),
   setItemStatus: (change) => invoke('set_item_status', { change }),
   addItem: (card) => invoke('add_item', { card }),

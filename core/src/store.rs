@@ -36,6 +36,29 @@ pub struct ProjectMeta {
     /// folders and the direct subfolders of a group.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub group: bool,
+    /// How agents behave in this project (D20).
+    #[serde(skip_serializing_if = "ProjectSettings::is_empty")]
+    pub settings: ProjectSettings,
+}
+
+/// Project-level behaviour: instructions added to every run's prompt, the agent and model to
+/// start with unless the card says otherwise, and how many agents may run at once.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProjectSettings {
+    /// Markdown; goes into every prompt Start sends for this project.
+    pub instructions: Option<String>,
+    /// `claude`, `codex` or `ollama`.
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    /// Start refuses a new agent while this many are already running here. None = no limit.
+    pub max_agents: Option<u32>,
+}
+
+impl ProjectSettings {
+    pub fn is_empty(&self) -> bool {
+        *self == ProjectSettings::default()
+    }
 }
 
 /// A reference in the console. Never a copy of the backlog item.
@@ -80,11 +103,13 @@ pub struct Settings {
     pub agent_models: BTreeMap<String, String>,
     /// The projects folder; `None` = `~/Projects`. `HOTSWAP_ROOT` still wins. Read at startup.
     pub projects_root: Option<String>,
+    /// The Ollama server agents use: `host`, `host:port` or a URL; `None` = this machine's.
+    pub ollama_host: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: "hotswap".into(), sound: true, done_sound: true, camera: None, default_view: None, keys: BTreeMap::new(), agent_modes: BTreeMap::new(), agent_models: BTreeMap::new(), projects_root: None }
+        Settings { theme: "hotswap".into(), sound: true, done_sound: true, camera: None, default_view: None, keys: BTreeMap::new(), agent_modes: BTreeMap::new(), agent_models: BTreeMap::new(), projects_root: None, ollama_host: None }
     }
 }
 
@@ -101,11 +126,30 @@ pub struct State {
     /// plan item (`source#id`) the accept marked done, if it did.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub undo: Option<(QueueRef, Option<String>)>,
+    /// Per-card extras set in Hot Swap, keyed `<project id>|<source>#<item id>`.
+    pub item_prefs: BTreeMap<String, ItemPref>,
+}
+
+/// A card's long description (Markdown) and the agent / model it should run with. Kept in Hot
+/// Swap's data, not the plan, so it works for external projects too.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItemPref {
+    pub detail: Option<String>,
+    /// `claude`, `codex` or `ollama`.
+    pub agent: Option<String>,
+    pub model: Option<String>,
+}
+
+impl ItemPref {
+    pub fn is_empty(&self) -> bool {
+        self.detail.is_none() && self.agent.is_none() && self.model.is_none()
+    }
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { version: SCHEMA, projects: BTreeMap::new(), queue: Vec::new(), active: None, settings: Settings::default(), undo: None }
+        State { version: SCHEMA, projects: BTreeMap::new(), queue: Vec::new(), active: None, settings: Settings::default(), undo: None, item_prefs: BTreeMap::new() }
     }
 }
 

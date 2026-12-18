@@ -60,18 +60,69 @@ pub fn parse_ollama(text: &str) -> Vec<Model> {
     text.lines().skip(1).filter_map(|l| l.split_whitespace().next()).map(|n| m(n, n)).collect()
 }
 
-pub fn ollama(home: &Path) -> Vec<Model> {
-    let Some(bin) = crate::deps::find_in("ollama", &crate::deps::search_dirs(home)) else { return vec![] };
-    std::process::Command::new(bin).arg("list").output().ok().filter(|o| o.status.success()).map(|o| parse_ollama(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+/// The Ollama server's base URL from what's typed in Settings: `192.168.1.5`, `box:11500` or a
+/// full URL. A missing scheme is `http://`, a missing port 11434. None / blank = this machine.
+pub fn ollama_url(host: Option<&str>) -> String {
+    let h = host.map(str::trim).filter(|h| !h.is_empty()).unwrap_or("localhost");
+    let (scheme, rest) = match h.split_once("://") {
+        Some((s, r)) => (s.to_string(), r),
+        None => ("http".to_string(), h),
+    };
+    let rest = rest.trim_end_matches('/');
+    let authority = rest.split('/').next().unwrap_or(rest);
+    // A port is a `:digits` ending that isn't inside an IPv6 `[..]` address.
+    let has_port = authority.rsplit_once(':').is_some_and(|(a, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) && (!a.contains(':') || a.ends_with(']')));
+    let rest = if has_port { rest.to_string() } else { format!("{authority}:11434{}", &rest[authority.len()..]) };
+    format!("{scheme}://{rest}")
 }
 
-pub fn list(home: &Path) -> Models {
-    Models { claude: claude(), codex: codex(home), ollama: ollama(home) }
+/// The model names in the JSON of Ollama's `/api/tags`.
+pub fn parse_ollama_tags(json: &str) -> Vec<Model> {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return vec![] };
+    v["models"].as_array().map(|a| a.iter().filter_map(|x| x["name"].as_str()).map(|n| m(n, n)).collect()).unwrap_or_default()
+}
+
+/// What the Ollama server has pulled: a server set in Settings is asked over HTTP (`curl`, so a
+/// remote box needs no local Ollama); the local one through `ollama list`.
+pub fn ollama(home: &Path, host: Option<&str>) -> Vec<Model> {
+    if host.is_some_and(|h| !h.trim().is_empty()) {
+        let url = format!("{}/api/tags", ollama_url(host));
+        let got = std::process::Command::new("curl").args(["-s", "-m", "4", &url]).output().ok().filter(|o| o.status.success()).map(|o| parse_ollama_tags(&String::from_utf8_lossy(&o.stdout)));
+        if let Some(list) = got.filter(|l| !l.is_empty()) {
+            return list;
+        }
+    }
+    let Some(bin) = crate::deps::find_in("ollama", &crate::deps::search_dirs(home)) else { return vec![] };
+    let mut cmd = std::process::Command::new(bin);
+    cmd.arg("list");
+    if host.is_some_and(|h| !h.trim().is_empty()) {
+        cmd.env("OLLAMA_HOST", ollama_url(host));
+    }
+    cmd.output().ok().filter(|o| o.status.success()).map(|o| parse_ollama(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
+}
+
+pub fn list(home: &Path, ollama_host: Option<&str>) -> Models {
+    Models { claude: claude(), codex: codex(home), ollama: ollama(home, ollama_host) }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ollama_server_urls_are_completed() {
+        assert_eq!(ollama_url(None), "http://localhost:11434");
+        assert_eq!(ollama_url(Some("  ")), "http://localhost:11434");
+        assert_eq!(ollama_url(Some("192.168.1.5")), "http://192.168.1.5:11434");
+        assert_eq!(ollama_url(Some("box:11500")), "http://box:11500");
+        assert_eq!(ollama_url(Some("https://gpu.example.com/")), "https://gpu.example.com:11434");
+        assert_eq!(ollama_url(Some("http://10.0.0.2:8080/")), "http://10.0.0.2:8080");
+        assert_eq!(ollama_url(Some("[::1]")), "http://[::1]:11434");
+        assert_eq!(ollama_url(Some("[::1]:9")), "http://[::1]:9");
+        let tags = parse_ollama_tags(r#"{"models":[{"name":"qwen3:8b"},{"name":"llama3"}]}"#);
+        assert_eq!(tags.iter().map(|x| x.id.as_str()).collect::<Vec<_>>(), ["qwen3:8b", "llama3"]);
+        assert!(parse_ollama_tags("nope").is_empty());
+    }
 
     #[test]
     fn reads_ollama_list_output() {

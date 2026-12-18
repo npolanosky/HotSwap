@@ -332,7 +332,7 @@ export class Rack {
         drawTag(canvas, tiers[ti], colors[ti], ti > 0);
         this.textures.push(tex);
         const g = new THREE.PlaneGeometry(tw, th).rotateX(-Math.PI / 2).translate(0, lipH + 0.004, LIP / 2);
-        const tag = new THREE.Mesh(place(g, Kr), new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.5 }));
+        const tag = new THREE.Mesh(place(g, Kr), new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.5, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
         tag.name = 'rack-tag';
         tag.userData.tier = ti;
         this.object.add(tag);
@@ -395,7 +395,7 @@ export class Rack {
     mk(place(frame, top.K), this.frameMat, 'rack-sign-frame');
     this.bulbMat = new THREE.MeshBasicMaterial();
     mk(place(merge(bulbs), top.K), this.bulbMat, 'rack-sign-bulbs', false);
-    this.marquee = mk(place(faceGeo, top.K), new THREE.MeshBasicMaterial({ map: mt.tex }), 'rack-marquee', false);
+    this.marquee = mk(place(faceGeo, top.K), new THREE.MeshBasicMaterial({ map: mt.tex, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }), 'rack-marquee', false);
     this.marquee.receiveShadow = true;
     // Collider for the sign's frame (the board under it is already in).
     boardBox(top.K, mz - MARQ_H / 2, mz + MARQ_H / 2, 0, fd + fb * 2, mw);

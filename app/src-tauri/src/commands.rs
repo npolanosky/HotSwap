@@ -71,6 +71,19 @@ fn set_next_step(app: State<'_, App>, id: String, text: Option<String>) -> Res<(
     edit(&app, &id, |m| m.next_step = text)
 }
 
+/// Right-click a project › Project settings (D20). An empty field clears it.
+#[tauri::command]
+fn set_project_settings(app: State<'_, App>, id: String, settings: hotswap_core::ProjectSettings) -> Res<()> {
+    let clean = |v: Option<String>| v.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    let s = hotswap_core::ProjectSettings {
+        instructions: clean(settings.instructions),
+        agent: clean(settings.agent),
+        model: clean(settings.model),
+        max_agents: settings.max_agents.filter(|n| *n > 0),
+    };
+    edit(&app, &id, |m| m.settings = s)
+}
+
 #[tauri::command]
 fn set_hidden(app: State<'_, App>, id: String, hidden: bool) -> Res<()> {
     edit(&app, &id, |m| m.hidden = hidden)
@@ -295,6 +308,23 @@ fn get_console(app: State<'_, App>) -> Res<Console> {
     Ok(Console { queue: store.state.queue.clone(), active: store.state.active.clone() })
 }
 
+/// Every card's description / agent / model, keyed `<project id>|<source>#<item id>`.
+#[tauri::command]
+fn get_item_prefs(app: State<'_, App>) -> Res<std::collections::BTreeMap<String, hotswap_core::ItemPref>> {
+    Ok(app.store.lock().map_err(err)?.state.item_prefs.clone())
+}
+
+/// Right-click a card › Description & agent: save (an empty pref removes the entry).
+#[tauri::command]
+fn set_item_pref(app: State<'_, App>, project_id: String, item_key: String, pref: hotswap_core::ItemPref) -> Res<()> {
+    let clean = |v: Option<String>| v.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    let pref = hotswap_core::ItemPref { detail: clean(pref.detail), agent: clean(pref.agent), model: clean(pref.model) };
+    let mut store = app.store.lock().map_err(err)?;
+    let key = format!("{project_id}|{item_key}");
+    if pref.is_empty() { store.state.item_prefs.remove(&key); } else { store.state.item_prefs.insert(key, pref); }
+    store.save().map_err(err)
+}
+
 #[tauri::command]
 fn set_console(app: State<'_, App>, console: Console) -> Res<()> {
     let mut store = app.store.lock().map_err(err)?;
@@ -413,7 +443,7 @@ struct Started {
 #[tauri::command]
 async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     use hotswap_core::start;
-    let (active, name, external, default_model) = {
+    let (active, name, external, default_model, detail, project) = {
         let store = app.store.lock().map_err(err)?;
         let active = store.state.active.clone().ok_or("nothing in the active slot")?;
         if active.run.is_some() {
@@ -421,8 +451,16 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         }
         let (name, meta) = store.by_id(&active.project_id).ok_or("unknown project")?;
         let agent = req.agent.key();
-        (active, name.clone(), meta.external, store.state.settings.agent_models.get(agent).cloned())
+        let earlier = active.item_id.as_ref().map(|i| earlier_work(&store.history(), &active.project_id, i)).unwrap_or_default();
+        let detail = active.item_id.as_ref().and_then(|i| store.state.item_prefs.get(&format!("{}|{i}", active.project_id))).and_then(|p| p.detail.clone());
+        let detail = match (detail, earlier.is_empty()) {
+            (d, true) => d,
+            (d, false) => Some(format!("{}{earlier}", d.map(|d| format!("{d}\n\n")).unwrap_or_default())),
+        };
+        (active, name.clone(), meta.external, store.state.settings.agent_models.get(agent).cloned(), detail, meta.settings.clone())
     };
+    // The project's own model applies when it names this agent (or no agent at all).
+    let default_model = if project.agent.as_deref().is_none_or(|a| a == req.agent.key()) { project.model.clone().or(default_model) } else { default_model };
     let model = req.model.or(default_model).and_then(|m| (!m.trim().is_empty()).then(|| m.trim().to_string()));
     let dir = app.root.join(&name);
     let cli = cli_path();
@@ -433,6 +471,14 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     let prompt = match &active.squad {
         Some(b) => start::squad_prompt(&name, b, external, &cli, active.feedback.as_deref(), skill),
         None => start::prompt(&name, &active.label, active.item_id.as_deref(), external, &cli, active.feedback.as_deref(), skill),
+    };
+    let prompt = match detail {
+        Some(d) => format!("{prompt}\n\nDetails for this card:\n{d}"),
+        None => prompt,
+    };
+    let prompt = match &project.instructions {
+        Some(i) => format!("{prompt}\n\nProject instructions (set in Hot Swap):\n{i}"),
+        None => prompt,
     };
     let (root, data) = (app.root.clone(), data_dir(&app)?);
     let (wanted, n) = (req.existing.clone(), name.clone());
@@ -468,9 +514,22 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
             return Ok(Started { run: None, offer: Some(Offer { session_id: s.session_id, agent: s.agent, name: s.name.unwrap_or(s.id), pane: pane.id, target: pane.target }) });
         }
         (None, _) => {
+            if let Some(max) = project.max_agents {
+                let (root, n) = (app.root.clone(), name.clone());
+                let running = tauri::async_runtime::spawn_blocking(move || {
+                    hotswap_core::sessions::list(&root, 0)
+                        .into_iter()
+                        .filter(|s| ["busy", "idle", "blocked"].contains(&s.status.as_str()) && (s.working_in.as_deref() == Some(n.as_str()) || s.project.as_deref() == Some(n.as_str())))
+                        .count()
+                }).await.map_err(err)?;
+                if running >= max as usize {
+                    return Err(format!("{name} already has {running} agent{} running (limit {max}, Project settings): finish one first", if running == 1 { "" } else { "s" }));
+                }
+            }
             // A new session's first message gets the prefix the other deliveries add.
             let (n, p) = (name.clone(), format!("[Hot Swap] {prompt}"));
-            let run = tauri::async_runtime::spawn_blocking(move || start::start(&dir, &n, req.agent, req.mode, &p, model.as_deref())).await.map_err(err)?.map_err(err)?;
+            let ollama = app.store.lock().map_err(err)?.state.settings.ollama_host.clone();
+            let run = tauri::async_runtime::spawn_blocking(move || start::start(&dir, &n, req.agent, req.mode, &p, model.as_deref(), ollama.as_deref())).await.map_err(err)?.map_err(err)?;
             (run, "Started")
         }
     };
@@ -530,7 +589,8 @@ async fn start_side(app: State<'_, App>, req: SideRun) -> Res<String> {
     let objective = req.objective.replace("{template}", &hotswap_core::skill::template_path());
     let prompt = format!("[Hot Swap] {}", start::prompt(&name, &objective, None, external, &cli, None, skill));
     let (n, agent, mode) = (name.clone(), req.agent, req.mode);
-    let run = tauri::async_runtime::spawn_blocking(move || start::start(&dir, &n, agent, mode, &prompt, model.as_deref())).await.map_err(err)?.map_err(err)?;
+    let ollama = app.store.lock().map_err(err)?.state.settings.ollama_host.clone();
+    let run = tauri::async_runtime::spawn_blocking(move || start::start(&dir, &n, agent, mode, &prompt, model.as_deref(), ollama.as_deref())).await.map_err(err)?.map_err(err)?;
     let who = req.agent.key();
     app.store
         .lock()
@@ -566,8 +626,9 @@ async fn check_deps() -> hotswap_core::deps::Deps {
 
 /// The models each agent can be started with, for the pickers.
 #[tauri::command]
-fn agent_models() -> hotswap_core::models::Models {
-    hotswap_core::models::list(&home())
+async fn agent_models(app: State<'_, App>) -> Res<hotswap_core::models::Models> {
+    let host = app.store.lock().map_err(err)?.state.settings.ollama_host.clone();
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::models::list(&home(), host.as_deref())).await.map_err(err)
 }
 
 /// Whether the `hotswap` agent skill is installed for Claude Code and Codex, and current.
@@ -949,6 +1010,21 @@ fn set_settings(app: State<'_, App>, settings: hotswap_core::Settings) -> Res<()
     store.save().map_err(err)
 }
 
+/// What was logged on a card before (its handoffs, sent-backs, reopenings), newest last, so a
+/// run on a reopened card starts with the earlier context (D19). Empty if there is none.
+fn earlier_work(history: &[HistoryEntry], project_id: &str, item_key: &str) -> String {
+    let cut = |s: &str| -> String { let t: String = s.chars().take(400).collect(); if t.len() < s.len() { format!("{t}…") } else { t } };
+    let mine: Vec<&HistoryEntry> = history.iter().filter(|h| h.project_id == project_id && h.item_id.as_deref() == Some(item_key)).collect();
+    let skip = mine.len().saturating_sub(6);
+    let lines: Vec<String> = mine[skip..].iter().map(|h| {
+        let mut l = format!("- {}: {}", h.at.get(..10).unwrap_or(&h.at), cut(&h.tried));
+        if !h.outcome.is_empty() { l.push_str(&format!(" → {}", cut(&h.outcome))); }
+        if !h.next.is_empty() { l.push_str(&format!(" (next: {})", cut(&h.next))); }
+        l
+    }).collect();
+    if lines.is_empty() { String::new() } else { format!("Earlier work on this card (Hot Swap's log, oldest first; the plan/ files have the detail):\n{}", lines.join("\n")) }
+}
+
 #[derive(Deserialize)]
 struct StatusChange {
     project_id: String,
@@ -957,6 +1033,10 @@ struct StatusChange {
     line: usize,
     status: records::Status,
     note: Option<String>,
+    /// The card was Done and is being taken back (D19): logged against it, so the next run and
+    /// the History tab keep the link to the earlier work.
+    #[serde(default)]
+    reopened: bool,
 }
 
 /// The one repo write: a checklist line's status, from a kanban drag.
@@ -968,8 +1048,21 @@ async fn set_item_status(app: State<'_, App>, change: StatusChange) -> Res<recor
         return Err(format!("{name} is marked external (not yours): Hot Swap won't write to it"));
     }
     let dir = app.root.join(name);
-    records::set_status(&dir, &change.source, &change.item_id, change.line, change.status, change.note.as_deref())
-        .map_err(err)
+    let item = records::set_status(&dir, &change.source, &change.item_id, change.line, change.status, change.note.as_deref()).map_err(err)?;
+    if change.reopened {
+        let to = if change.status == records::Status::Review { "review" } else { "to do" };
+        store.append_history(&HistoryEntry {
+            at: now_utc(),
+            actor: "me".into(),
+            project_id: change.project_id.clone(),
+            item_id: Some(format!("{}#{}", change.source, item.id)),
+            tried: format!("Reopened: {} was done, back to {to}", item.id),
+            outcome: String::new(),
+            next: String::new(),
+            link: None,
+        }).map_err(err)?;
+    }
+    Ok(item)
 }
 
 #[derive(Deserialize)]

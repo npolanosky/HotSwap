@@ -169,19 +169,25 @@ pub fn squad_prompt(project: &str, batch: &Batch, external: bool, cli: &str, fee
 
 /// The agent's command line.
 pub fn command(agent: Agent, mode: Mode, name: &str, prompt: &str, model: Option<&str>) -> Vec<String> {
-    command_with(agent, agent.harness(), mode, name, prompt, model)
+    command_with(agent, agent.harness(), mode, name, prompt, model, None)
 }
 
 /// `harness`: "claude" or "codex", the program that runs it (only differs from the agent for Ollama).
-pub fn command_with(agent: Agent, harness: &str, mode: Mode, name: &str, prompt: &str, model: Option<&str>) -> Vec<String> {
+/// `ollama`: the Ollama server's host as typed in Settings (None = this machine's).
+pub fn command_with(agent: Agent, harness: &str, mode: Mode, name: &str, prompt: &str, model: Option<&str>, ollama: Option<&str>) -> Vec<String> {
     let codex = harness == "codex";
-    let mut c: Vec<String> = if codex {
+    let url = crate::models::ollama_url(ollama);
+    let custom = ollama.is_some_and(|h| !h.trim().is_empty());
+    let mut c: Vec<String> = if codex && agent == Agent::Ollama && custom {
+        // Codex's local-provider mode reads its server from these.
+        vec!["env".into(), format!("CODEX_OSS_BASE_URL={url}/v1"), format!("OLLAMA_HOST={url}"), "codex".into(), "--add-dir".into(), crate::store::default_data_dir().display().to_string()]
+    } else if codex {
         // Codex's sandbox writes only to the workspace; `hotswap log` / `ask` write to Hot Swap's
         // data folder, so that one is added (nothing else).
         vec!["codex".into(), "--add-dir".into(), crate::store::default_data_dir().display().to_string()]
     } else if agent == Agent::Ollama {
         // Claude Code against Ollama's Anthropic-compatible endpoint.
-        ["env", "ANTHROPIC_BASE_URL=http://localhost:11434", "ANTHROPIC_AUTH_TOKEN=ollama", "ANTHROPIC_API_KEY=", "claude", "-n", name].iter().map(|s| s.to_string()).collect()
+        ["env".to_string(), format!("ANTHROPIC_BASE_URL={url}"), "ANTHROPIC_AUTH_TOKEN=ollama".into(), "ANTHROPIC_API_KEY=".into(), "claude".into(), "-n".into(), name.into()].into()
     } else {
         vec!["claude".into(), "-n".into(), name.into()]
     };
@@ -218,6 +224,8 @@ pub struct TmuxPane {
     pub in_view: bool,
     /// Its session has a client attached (you're using it).
     pub attached: bool,
+    /// The window's active pane: the one you last used there, looked at or not.
+    pub active: bool,
 }
 
 /// Where a run goes.
@@ -238,14 +246,14 @@ pub enum Place {
 const SHELLS: &[&str] = &["bash", "zsh", "fish", "sh", "dash", "ksh", "nu", "tcsh"];
 
 fn tmux_panes() -> Vec<TmuxPane> {
-    let fmt = "#{session_name}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_current_command}\t#{&&:#{session_attached},#{&&:#{window_active},#{pane_active}}}\t#{session_attached}";
+    let fmt = "#{session_name}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_current_command}\t#{&&:#{session_attached},#{&&:#{window_active},#{pane_active}}}\t#{session_attached}\t#{pane_active}";
     let Ok(out) = tmux(&["list-panes", "-a", "-F", fmt]) else { return Vec::new() };
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
             // Hot Swap's own terminal views (D38) share the panes: never place into them.
-            (f.len() == 7 && !f[0].starts_with(crate::term::VIEW_PREFIX)).then(|| TmuxPane {
+            (f.len() == 8 && !f[0].starts_with(crate::term::VIEW_PREFIX)).then(|| TmuxPane {
                 session: f[0].into(),
                 window: f[1].into(),
                 window_name: f[2].into(),
@@ -253,13 +261,15 @@ fn tmux_panes() -> Vec<TmuxPane> {
                 command: f[4].into(),
                 in_view: f[5] == "1",
                 attached: f[6] != "0",
+                active: f[7] == "1",
             })
         })
         .collect()
 }
 
 /// Pick where to run in `panes`: a window named after the project (yours before Hot Swap's
-/// own session), a free shell pane in it that you aren't looking at, else a split of it. With no
+/// own session), a free shell pane in it that you aren't looking at and isn't the window's active
+/// pane (your own working shell, even when no client of yours is attached), else a split of it. With no
 /// such window, a new one in the session you're attached to (the one in view first), and only
 /// then Hot Swap's own session.
 pub fn place_in(panes: &[TmuxPane], project: &str) -> Place {
@@ -270,7 +280,7 @@ pub fn place_in(panes: &[TmuxPane], project: &str) -> Place {
         attached.sort_by_key(|p| !p.in_view);
         return attached.first().map_or(Place::Own, |p| Place::NewWindow { session: p.session.clone() });
     };
-    if let Some(free) = windows.iter().find(|p| SHELLS.contains(&p.command.as_str()) && !p.in_view) {
+    if let Some(free) = windows.iter().find(|p| SHELLS.contains(&p.command.as_str()) && !p.in_view && !p.active) {
         let index = free.window.clone();
         return Place::Free { pane: free.id.clone(), target: format!("{}:{index}", free.session) };
     }
@@ -351,7 +361,7 @@ fn sh_quote(s: &str) -> String {
 }
 
 /// Start the agent in `dir`. Returns where it runs.
-pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, model: Option<&str>) -> io::Result<Run> {
+pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, model: Option<&str>, ollama_host: Option<&str>) -> io::Result<Run> {
     let harness = agent.harness();
     if agent == Agent::Ollama && !has_program(harness) {
         return Err(io::Error::other("Ollama runs need Codex or Claude Code installed to drive the model"));
@@ -361,15 +371,15 @@ pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, m
     let model = match (agent, harness, model.filter(|m| !m.is_empty())) {
         (Agent::Ollama, "claude", None) => {
             let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
-            first = crate::models::ollama(&home).into_iter().next().map(|m| m.id);
+            first = crate::models::ollama(&home, ollama_host).into_iter().next().map(|m| m.id);
             if first.is_none() {
-                return Err(io::Error::other("Ollama has no models: pull one (`ollama pull qwen3:8b`) and start `ollama serve`"));
+                return Err(io::Error::other("Ollama has no models: pull one (`ollama pull qwen3:8b`) and start `ollama serve`, or check the server in Settings"));
             }
             first.as_deref()
         }
         (_, _, m) => m,
     };
-    let cmd = command_with(agent, harness, mode, &format!("Hot Swap: {window}"), prompt, model);
+    let cmd = command_with(agent, harness, mode, &format!("Hot Swap: {window}"), prompt, model, ollama_host);
     let dir_s = dir.to_string_lossy();
     let started_at = crate::store::now_utc();
     let base = crate::check::head(dir);
@@ -460,21 +470,26 @@ mod tests {
         assert!(command(Agent::Claude, Mode::Full, "n", "p", None).contains(&"--dangerously-skip-permissions".to_string()));
         assert_eq!(command(Agent::Claude, Mode::Default, "n", "p", Some("sonnet")), ["claude", "-n", "n", "--model", "sonnet", "p"]);
         assert_eq!(
-            command_with(Agent::Ollama, "codex", Mode::Auto, "n", "p", Some("qwen3:8b")),
+            command_with(Agent::Ollama, "codex", Mode::Auto, "n", "p", Some("qwen3:8b"), None),
             ["codex", "--add-dir", data.as_str(), "--oss", "--local-provider", "ollama", "--approve-for-me", "--model", "qwen3:8b", "p"]
         );
         assert_eq!((Agent::Ollama.key(), Agent::Ollama.harness_with(true), Agent::Ollama.harness_with(false), Agent::Claude.harness_with(true)), ("ollama", "codex", "claude", "claude"));
         assert_eq!(
-            command_with(Agent::Ollama, "claude", Mode::Full, "n", "p", Some("qwen3:8b")),
+            command_with(Agent::Ollama, "claude", Mode::Full, "n", "p", Some("qwen3:8b"), None),
             ["env", "ANTHROPIC_BASE_URL=http://localhost:11434", "ANTHROPIC_AUTH_TOKEN=ollama", "ANTHROPIC_API_KEY=", "claude", "-n", "n", "--dangerously-skip-permissions", "--model", "qwen3:8b", "p"]
         );
+        // A server set in Settings reaches both harnesses.
+        let c = command_with(Agent::Ollama, "claude", Mode::Default, "n", "p", None, Some("10.0.0.2"));
+        assert!(c.contains(&"ANTHROPIC_BASE_URL=http://10.0.0.2:11434".to_string()));
+        let c = command_with(Agent::Ollama, "codex", Mode::Default, "n", "p", None, Some("10.0.0.2:9"));
+        assert_eq!(&c[..4], ["env", "CODEX_OSS_BASE_URL=http://10.0.0.2:9/v1", "OLLAMA_HOST=http://10.0.0.2:9", "codex"]);
         assert_eq!(command(Agent::Codex, Mode::Default, "n", "p", Some("gpt-6")), ["codex", "--add-dir", data.as_str(), "--model", "gpt-6", "p"]);
     }
 
     #[test]
     fn agents_in_hot_swaps_session_move_to_yours() {
         let p = |session: &str, window: &str, name: &str, id: &str, in_view: bool, attached: bool| TmuxPane {
-            session: session.into(), window: window.into(), window_name: name.into(), id: id.into(), command: "claude".into(), in_view, attached,
+            session: session.into(), window: window.into(), window_name: name.into(), id: id.into(), command: "claude".into(), in_view, attached, active: in_view,
         };
         let mine = p(TMUX_SESSION, "3", "HotSwap", "%9", false, false);
         // Nothing attached of yours: it stays.
@@ -493,7 +508,7 @@ mod tests {
     #[test]
     fn the_terminal_shell_is_a_shell_in_the_projects_window() {
         let p = |session: &str, name: &str, id: &str, command: &str| TmuxPane {
-            session: session.into(), window: "1".into(), window_name: name.into(), id: id.into(), command: command.into(), in_view: false, attached: false,
+            session: session.into(), window: "1".into(), window_name: name.into(), id: id.into(), command: command.into(), in_view: false, attached: false, active: false,
         };
         assert_eq!(shell_in(&[p("main", "notes", "%1", "bash")], "HotSwap"), None);
         assert_eq!(shell_in(&[p("main", "HotSwap", "%2", "claude")], "HotSwap"), None); // an agent in your window, not a shell
@@ -506,7 +521,7 @@ mod tests {
     #[test]
     fn runs_go_to_the_projects_own_window_first() {
         let p = |session: &str, window: &str, name: &str, id: &str, command: &str, in_view: bool| TmuxPane {
-            session: session.into(), window: window.into(), window_name: name.into(), id: id.into(), command: command.into(), in_view, attached: in_view,
+            session: session.into(), window: window.into(), window_name: name.into(), id: id.into(), command: command.into(), in_view, attached: in_view, active: in_view,
         };
         // No window named after the project: a new one in the session you're attached to…
         let other = [p("old", "1", "x", "%7", "bash", false), p("main", "1", "notes", "%1", "bash", true)];
@@ -526,6 +541,13 @@ mod tests {
         // Only busy panes, or the one you're typing in: split the window.
         let busy = [p("main", "2", "HotSwap", "%2", "bash", true), p("main", "2", "HotSwap", "%4", "vim", false)];
         assert_eq!(place_in(&busy, "HotSwap"), Place::Split { window: "main:2".into() });
+        // Nobody attached (so nothing is "in view"), but the first shell is the window's active
+        // pane, your own: take the idle one next to it, never that one.
+        let mut mine = p("main", "2", "HotSwap", "%5", "bash", false);
+        mine.active = true;
+        let idle = p("main", "2", "HotSwap", "%11", "bash", false);
+        assert_eq!(place_in(&[mine.clone(), idle], "HotSwap"), Place::Free { pane: "%11".into(), target: "main:2".into() });
+        assert_eq!(place_in(&[mine], "HotSwap"), Place::Split { window: "main:2".into() });
         assert_eq!(sh_quote("it's"), "'it'\\''s'");
     }
 

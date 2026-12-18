@@ -48,6 +48,8 @@ pub struct Card {
     pub parent: Option<String>,
     /// A group folder: drawn as the area its projects sit in, not as a cartridge.
     pub is_group: bool,
+    /// Project-level behaviour set in Hot Swap (D20).
+    pub settings: crate::store::ProjectSettings,
 }
 
 /// Scan `root`, give new folders ids (saved), and build the cards.
@@ -111,6 +113,7 @@ pub fn build(store: &mut Store, root: &Path) -> io::Result<Vec<Card>> {
                     group: e.group,
                     parent: e.parent,
                     is_group: e.is_group,
+                    settings: meta.settings.clone(),
                 }
             })
             .collect()

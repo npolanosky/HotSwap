@@ -603,3 +603,13 @@ h3 #depsRecheck { margin-left: 8px; font-weight: 400; }
 /* Web server: "updated, reload" banner (web.js) */
 .webbanner { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); z-index: 1000; display: flex; gap: 10px; align-items: center;
   padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel, var(--bg)); color: var(--ink); font-size: 13px; box-shadow: 0 6px 24px rgba(0,0,0,.35); }
+
+/* Card description / agent / model dialog (D15) */
+.prefdlg { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; width: min(560px, 92vw); }
+.prefdlg::backdrop { background: rgba(0, 0, 0, .5); }
+.prefdlg h3 { margin: 0 0 10px; font-size: 15px; }
+.prefdlg label { display: block; margin-bottom: 8px; }
+.prefdlg textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; resize: vertical; }
+.prefdlg .row { display: flex; gap: 10px; align-items: end; }
+.prefbadge { margin-top: 4px; }
+.prefdetail { margin-top: 6px; }

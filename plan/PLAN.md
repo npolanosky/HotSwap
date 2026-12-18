@@ -56,6 +56,10 @@ Done when: the open items below are done or consciously dropped.
 - [x] D15 allow right click on a board card to add long/rich description, and select desired LLM provider and model for that task
 - [ ] D16 add notification icon in top bar of webapp to indicate when a new update is ready without needing to go into the settings menu
 - [x] D17 Push new webserver release
+- [x] D18 pressing "new agent" on a card opens it in the first tmux pane, not in a free one or a new split as intended. Investigate and resolve.
+- [x] D19 allow dragging "done" items back to review if there's a problem located later with them that needs further work. keep linked with previous work for best preservation of context.
+- [x] D20 Project level behaviors - project level instructions and llm provider/model settings, max number of agents, etc
+- [ ] (review) D21 expanded ollama settings - allow manual server URL/IP&port entry
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
