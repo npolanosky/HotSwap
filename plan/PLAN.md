@@ -107,7 +107,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D69 tmux pane pages sometimes seem to show multiple copies of the same thing at once. figure out why it's working like this and adjust tmux settings or make adjustments to hotswap to make sure terminal page stays as clean and clutter free as possible.
 - [ ] D70 If an agent is waiting on me always place it in Decisions
 - [ ] D71 usage status bars: add small logo/icons for respective services instead of CL/CX text.
-- [ ] D72 running agents do not always show up in the Running column.
+- [x] D72 running agents do not always show up in the Running column.
 - [ ] D73 some permissions requests do not show up as waiting/needing attention. Call attention to sessions stuck on permissions with a yellow highlight on the running card for that task, and give it a small periodic bounce for attention
 - [ ] D74 auto-router - respect user manual queue order changes
 - [ ] D75 mcp configuration menu in settings
