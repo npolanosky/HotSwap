@@ -89,7 +89,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D51 Codex model list not populating
 - [x] D52 On review, if a note is added but I press Accept not Send Back, just save that note with the card for future reference instead of discarding it
 - [x] D53 When trying to run card tasks with OpenAI, tasks never start. Check logs and code to find cause
-- [ ] (review) D54 The New Agent button doesn't seem to work how it should - It's seemingly not grabbing an open/idle tmux window and it's not spawning new ones. seems to just step on top of other ones sometimes. Check on code and on tmux settings to ensure this is all working properly
+- [x] D54 The New Agent button doesn't seem to work how it should - It's seemingly not grabbing an open/idle tmux window and it's not spawning new ones. seems to just step on top of other ones sometimes. Check on code and on tmux settings to ensure this is all working properly
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
