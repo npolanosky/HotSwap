@@ -119,6 +119,8 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D81 Allow installation as a PWA
 - [ ] D82 name or rename the terminal sessions to match the item they are working on. Use a short summary and the task number
 - [x] D83 Commit and deploy
+- [ ] D84 Make main project session (the one that pops up when double clicking on a cartridge) available in a tab in the project page
+- [ ] D85 Add a scheduler hierarchy viewer/editor in settings. Prefer local ollama/herd for running scheduler and other admin/supervisor flows which are fairly lightweight. This ensures it's always available even if cloud services are at their limit. only fall back to cloud if ollama is unavailable
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).

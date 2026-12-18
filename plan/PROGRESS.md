@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-12-18 D63 Unstick missed finished sessions
+
+- Cleaned up by hand: closed 15 idle Hot Swap Claude panes in this project by pane id (each checked idle through `claude agents --json`; my own pane, the running plate-queue card and other projects untouched).
+- Why Unstick left them: they were healthy but finished. Each had handed off, then sat at an empty prompt. The only close rule was "stuck or idle 2 hours", and they were 15 to 60 minutes old; the run record was already gone after Accept, so nothing marked them as Hot Swap's.
+- Now: a session Hot Swap started (named `Hot Swap: …`, or a Codex one opening `[Hot Swap]`), idle 10 minutes with no unfinished card and nothing waiting to be delivered, has its pane closed. A card waiting in Review keeps its session 60 minutes (send-back falls back to Start again). Unfinished card: nudged, never closed. Other sessions only after the 2 hour rule. Unit tests cover each case; 97 core tests and the builds pass.
+- Not run against the live server (it needs a release). Handoff for review; no commit or deployment.
+
 ## 2026-12-18 D71 Usage bars: service icons instead of CL/CX
 
 - The top-bar usage meter labels the two agents with small inline marks instead of CL/CX text: an orange spark for Claude and a `>_` box for Codex (`SVC_ICON` in app/src/main.js, the Codex mark also inline in app/index.html). Single-agent view still shows `5H`. The marks are simple drawings, not the brands' logo artwork; swap in official SVGs if wanted.

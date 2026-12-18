@@ -3872,7 +3872,7 @@ function renderSettings() {
       })()}
       <h3>Unstick</h3>
       <div class="row"><button class="small" id="unstick" ${unstickRes === 'busy' ? 'disabled' : ''}>Unstick</button>
-        <span class="dim small">Checks the open sessions for idle, orphaned or stuck ones. Nudges an idle session that has unfinished work, re-points a run at its live pane, and closes the tmux pane of any session that has been stuck or idle for 2 hours or more (not one you are looking at, not one the limit guard paused). Anything else is left as a todo for you. It answers no prompts.</span></div>
+        <span class="dim small">Checks the open sessions for idle, orphaned or stuck ones. Nudges an idle session that has unfinished work, re-points a run at its live pane, and closes the tmux pane of a Hot Swap session that finished its card and sat idle for 10 minutes, and of any session stuck or idle for 2 hours or more (never one with an unfinished card, one you are looking at, not one the limit guard paused). Anything else is left as a todo for you. It answers no prompts.</span></div>
       ${Array.isArray(unstickRes) ? (unstickRes.length ? `<ul class="unstick">${unstickRes.map((f) => `<li class="${f.state}"><b>${esc(f.label)}</b>${f.project ? ` <span class="dim">${esc(f.project)}</span>` : ''} · ${esc(f.state)}: ${esc(f.note)}${f.done ? ` <span class="dim">→ ${esc(f.done)}</span>` : ''}</li>`).join('')}</ul>` : '<div class="dim small">No open sessions.</div>') : ''}`,
     about: `
       <h3>Paths</h3>
@@ -3929,7 +3929,7 @@ function renderSettings() {
   $('#limitOn')?.addEventListener('change', saveLimit);
   $('#limitAt')?.addEventListener('change', saveLimit);
   $('#unstick')?.addEventListener('click', async () => {
-    if (!confirm('Unstick: this closes the tmux panes of agent sessions that have been stuck or idle for 2 hours or more. Continue?')) return;
+    if (!confirm('Unstick: this closes the tmux panes of Hot Swap sessions that are finished and idle (10 min), and any session stuck or idle for 2 hours or more. Continue?')) return;
     unstickRes = 'busy'; renderSettings();
     try { unstickRes = await guard(api.unstick()); } catch { unstickRes = null; }
     renderSettings();

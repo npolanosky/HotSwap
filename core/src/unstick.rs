@@ -16,6 +16,12 @@ const STUCK: i64 = 45 * 60;
 const COLD: i64 = 120;
 /// Stuck or idle this long, a session is excess and its pane is closed.
 const EXCESS: i64 = 2 * 60 * 60;
+/// A session Hot Swap started whose card is handed off (or has none) and that sat idle this long
+/// is finished: its pane is closed. Quicker than EXCESS, because it is only ever Hot Swap's own.
+const FINISHED: i64 = 10 * 60;
+/// ...but one whose card still waits for your review keeps its session this long (a send-back
+/// types into it; with the session gone, Start again carries the note instead).
+const REVIEW_HOLD: i64 = 60 * 60;
 const NUDGE: &str = "Hot Swap noticed you've been idle. If your task isn't finished, continue it; if it is, post your handoff.";
 
 /// An active card's run, as the checks need it.
@@ -60,6 +66,12 @@ fn secs(updated: &Option<String>) -> Option<i64> {
     crate::store::parse_utc(&format!("{}Z", u.get(..19)?))
 }
 
+/// Started by Hot Swap: its runs are named `Hot Swap: <project>` (Claude) or open with `[Hot Swap]` (Codex).
+fn ours(s: &Session) -> bool {
+    let n = s.name.as_deref().unwrap_or("").trim_start().to_lowercase();
+    n.starts_with("hot swap") || n.starts_with("[hot swap]")
+}
+
 fn name(s: &Session) -> String {
     s.name.clone().unwrap_or_else(|| s.id.clone())
 }
@@ -78,6 +90,7 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[String], now: i6
     for s in sessions {
         let idle_for = secs(&s.updated).map(|t| now - t);
         let pane = s.pane.as_ref().map(|p| p.id.clone());
+        let in_review = pane.is_some() && runs.iter().any(|r| r.finished && r.pane == pane);
         let open_run = pane.is_some() && runs.iter().any(|r| !r.finished && r.pane == pane);
         let f = if paused.contains(&s.session_id) {
             find(s, "ok", "paused for the usage limit; resumes after the reset", Plan::None)
@@ -94,6 +107,9 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[String], now: i6
         } else if s.status == "busy" && idle_for.is_some_and(|t| t > STUCK) {
             let why = format!("Session {} says busy but has made no progress for {} min. Look at its pane.", name(s), idle_for.unwrap_or(0) / 60);
             find(s, "stuck", "busy with no progress for a long time", Plan::Owner(why))
+        } else if let (Some(p), true) = (&pane, s.status == "idle" && s.kind == "interactive" && ours(s) && !open_run
+            && idle_for.is_some_and(|t| t > if in_review { REVIEW_HOLD } else { FINISHED }) && !s.messages.iter().any(|m| m.delivered_at.is_none())) {
+            find(s, "idle", "finished: handed off and idle, closing its pane", Plan::Close(p.clone()))
         } else if s.status == "idle" && s.kind == "interactive" && idle_for.is_some_and(|t| t > IDLE) {
             let plan = match (&pane, open_run) {
                 (Some(p), true) => Plan::Nudge(p.clone()),
@@ -218,5 +234,25 @@ mod tests {
         assert_eq!(f[1].plan, Plan::Close("%8".into()));
         assert_ne!(f[2].plan, Plan::Close("%1".into())); // idle with an unfinished card: nudged, not closed
         assert!(close_pane("%1; rm").is_err());
+        // Hot Swap's own finished sessions go after 10 minutes; a user's own, or one with an open card, stay.
+        let soon = "2026-01-01T11:40:00Z";
+        let mut mine = session("m", "idle", Some("%20"), soon);
+        mine.name = Some("Hot Swap: p".into());
+        let mut codex = session("n", "idle", Some("%21"), soon);
+        codex.name = Some("[Hot Swap] D5 do a thing".into());
+        let theirs = session("o", "idle", Some("%22"), soon);
+        let mut open = session("q", "idle", Some("%23"), soon);
+        open.name = Some("Hot Swap: p".into());
+        let mut recent = session("r", "idle", Some("%24"), "2026-01-01T11:55:00Z");
+        recent.name = Some("Hot Swap: p".into());
+        let f = assess(&[mine, codex, theirs, open, recent], &[run("%23", false)], &[], now);
+        assert_eq!((&f[0].plan, &f[1].plan), (&Plan::Close("%20".into()), &Plan::Close("%21".into())));
+        assert_eq!(f[2].plan, Plan::None);
+        assert_eq!(f[3].plan, Plan::Nudge("%23".into())); // its card is unfinished: nudged, never closed
+        assert_eq!(f[4].plan, Plan::None);
+        // Waiting in Review: held for an hour before it is closed.
+        let mut held = session("s", "idle", Some("%25"), soon);
+        held.name = Some("Hot Swap: p".into());
+        assert_eq!(assess(&[held], &[run("%25", true)], &[], now)[0].plan, Plan::None);
     }
 }
