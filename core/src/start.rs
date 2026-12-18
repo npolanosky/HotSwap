@@ -5,6 +5,7 @@
 //! explicit click.
 
 use serde::{Deserialize, Serialize};
+use std::fs;
 use std::io;
 use std::path::Path;
 use std::process::Command;
@@ -195,7 +196,10 @@ pub fn command_with(agent: Agent, harness: &str, mode: Mode, name: &str, prompt:
         c.extend(["--oss".into(), "--local-provider".into(), "ollama".into()]);
     }
     match (mode, codex) {
-        (Mode::Default, _) => {}
+        (Mode::Default, false) => {}
+        // Without a sandbox set, Codex picks read-only in a project it doesn't trust, and then
+        // ignores --add-dir ("effective permissions do not allow additional writable roots").
+        (Mode::Default, true) => c.extend(["--sandbox".into(), "workspace-write".into()]),
         (Mode::Auto, false) => c.extend(["--permission-mode".into(), "auto".into()]),
         (Mode::Auto, true) => c.push("--approve-for-me".into()),
         (Mode::Full, false) => c.push("--dangerously-skip-permissions".into()),
@@ -245,20 +249,37 @@ pub enum Place {
 
 const SHELLS: &[&str] = &["bash", "zsh", "fish", "sh", "dash", "ksh", "nu", "tcsh"];
 
+/// What a shell pane is really running: tmux names the terminal's foreground process group, and
+/// a program started from `sh -c` without job control (how Hot Swap ran agents before D54) stays
+/// in the shell's group, so a busy pane reads as "bash". A shell with a child isn't idle. Linux
+/// only (/proc); elsewhere tmux's name stands.
+fn busy_as(command: &str, pane_pid: &str) -> String {
+    if !SHELLS.contains(&command) {
+        return command.into();
+    }
+    // Each thread lists its own children.
+    let tasks = fs::read_dir(format!("/proc/{pane_pid}/task")).into_iter().flatten().flatten();
+    let kids: String = tasks.filter_map(|t| fs::read_to_string(t.path().join("children")).ok()).collect::<Vec<_>>().join(" ");
+    kids.split_whitespace()
+        .next()
+        .map(|kid| fs::read_to_string(format!("/proc/{kid}/comm")).map(|c| c.trim().to_string()).unwrap_or_else(|_| "?".into()))
+        .unwrap_or_else(|| command.into())
+}
+
 fn tmux_panes() -> Vec<TmuxPane> {
-    let fmt = "#{session_name}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_current_command}\t#{&&:#{session_attached},#{&&:#{window_active},#{pane_active}}}\t#{session_attached}\t#{pane_active}";
+    let fmt = "#{session_name}\t#{window_index}\t#{window_name}\t#{pane_id}\t#{pane_current_command}\t#{&&:#{session_attached},#{&&:#{window_active},#{pane_active}}}\t#{session_attached}\t#{pane_active}\t#{pane_pid}";
     let Ok(out) = tmux(&["list-panes", "-a", "-F", fmt]) else { return Vec::new() };
     String::from_utf8_lossy(&out.stdout)
         .lines()
         .filter_map(|l| {
             let f: Vec<&str> = l.split('\t').collect();
             // Hot Swap's own terminal views (D38) share the panes: never place into them.
-            (f.len() == 8 && !f[0].starts_with(crate::term::VIEW_PREFIX)).then(|| TmuxPane {
+            (f.len() == 9 && !f[0].starts_with(crate::term::VIEW_PREFIX)).then(|| TmuxPane {
                 session: f[0].into(),
                 window: f[1].into(),
                 window_name: f[2].into(),
                 id: f[3].into(),
-                command: f[4].into(),
+                command: busy_as(f[4], f[8]),
                 in_view: f[5] == "1",
                 attached: f[6] != "0",
                 active: f[7] == "1",
@@ -284,7 +305,11 @@ pub fn place_in(panes: &[TmuxPane], project: &str) -> Place {
         let index = free.window.clone();
         return Place::Free { pane: free.id.clone(), target: format!("{}:{index}", free.session) };
     }
-    Place::Split { window: format!("{}:{}", first.session, first.window) }
+    // The emptiest of its windows in that session: once one is full a Start opens another (see
+    // `start`), and the next ones fill that one rather than each opening its own.
+    let count = |w: &str| windows.iter().filter(|p| p.session == first.session && p.window == w).count();
+    let w = windows.iter().filter(|p| p.session == first.session).min_by_key(|p| count(&p.window)).map_or(&first.window, |p| &p.window);
+    Place::Split { window: format!("{}:{}", first.session, w) }
 }
 
 /// A plain shell for the project's Terminal tab when no agent is running there (F5): a shell
@@ -402,8 +427,10 @@ pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, m
     let printed = "#{session_name}:#{window_index} #{pane_id}";
     let out = match place_in(&tmux_panes(), window) {
         Place::Free { pane, target } => {
-            // Replace the idle shell with the agent; the shell comes back when it exits.
-            let line = format!("{}; exec \"${{SHELL:-/bin/sh}}\"", cmd.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" "));
+            // Replace the idle shell with the agent; the shell comes back when it exits. `set -m`
+            // gives the agent its own foreground group, so tmux shows it as busy, not as the shell
+            // (else the next Start took the pane and killed the agent, D54).
+            let line = format!("set -m; {}; exec \"${{SHELL:-/bin/sh}}\"", cmd.iter().map(|a| sh_quote(a)).collect::<Vec<_>>().join(" "));
             let out = tmux(&["respawn-pane", "-k", "-t", &pane, "-c", &dir_s, &line])?;
             if !out.status.success() {
                 return Err(fail(out));
@@ -414,7 +441,17 @@ pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, m
             // More than one argument after the options: tmux runs it directly, no shell quoting.
             let mut args = vec!["split-window", "-d", "-t", &w, "-c", &dir_s, "-P", "-F", printed];
             args.extend(cmd.iter().map(String::as_str));
-            tmux(&args)?
+            let out = tmux(&args)?;
+            // tmux splits the window's active pane and refuses once it's too small ("no space for
+            // new pane"): open another window named after the project in that session instead.
+            if out.status.success() {
+                out
+            } else {
+                let target = format!("{}:", w.split(':').next().unwrap_or(TMUX_SESSION));
+                let mut args = vec!["new-window", "-d", "-t", &target, "-n", window, "-c", &dir_s, "-P", "-F", printed];
+                args.extend(cmd.iter().map(String::as_str));
+                tmux(&args)?
+            }
         }
         Place::NewWindow { session } => {
             let target = format!("{session}:");
@@ -462,7 +499,7 @@ mod tests {
         let c = command(Agent::Claude, Mode::Auto, "n", "p", None);
         assert_eq!(c, ["claude", "-n", "n", "--permission-mode", "auto", "p"]);
         let data = crate::store::default_data_dir().display().to_string();
-        assert_eq!(command(Agent::Codex, Mode::Default, "n", "p", None), ["codex", "--add-dir", data.as_str(), "p"]);
+        assert_eq!(command(Agent::Codex, Mode::Default, "n", "p", None), ["codex", "--add-dir", data.as_str(), "--sandbox", "workspace-write", "p"]);
         assert!(command(Agent::Codex, Mode::Auto, "n", "p", None).contains(&"--approve-for-me".to_string()));
         let all: Vec<String> = [Agent::Claude, Agent::Codex].iter().flat_map(|a| command(*a, Mode::Auto, "n", "p", None)).collect();
         assert!(!all.iter().any(|a| a.contains("dangerously") || a.contains("bypass")));
@@ -484,7 +521,7 @@ mod tests {
         assert!(c.contains(&"ANTHROPIC_BASE_URL=http://10.0.0.2:11434".to_string()));
         let c = command_with(Agent::Ollama, "codex", Mode::Default, "n", "p", None, Some("10.0.0.2:9"));
         assert_eq!(&c[..4], ["env", "CODEX_OSS_BASE_URL=http://10.0.0.2:9/v1", "OLLAMA_HOST=http://10.0.0.2:9", "codex"]);
-        assert_eq!(command(Agent::Codex, Mode::Default, "n", "p", Some("gpt-6")), ["codex", "--add-dir", data.as_str(), "--model", "gpt-6", "p"]);
+        assert_eq!(command(Agent::Codex, Mode::Default, "n", "p", Some("gpt-6")), ["codex", "--add-dir", data.as_str(), "--sandbox", "workspace-write", "--model", "gpt-6", "p"]);
     }
 
     #[test]
@@ -549,7 +586,23 @@ mod tests {
         let idle = p("main", "2", "HotSwap", "%11", "bash", false);
         assert_eq!(place_in(&[mine.clone(), idle], "HotSwap"), Place::Free { pane: "%11".into(), target: "main:2".into() });
         assert_eq!(place_in(&[mine], "HotSwap"), Place::Split { window: "main:2".into() });
+        // Two windows of the project (the first one full): split the emptier one.
+        let two = [p("main", "2", "HotSwap", "%2", "vim", false), p("main", "2", "HotSwap", "%4", "vim", false), p("main", "5", "HotSwap", "%6", "vim", false)];
+        assert_eq!(place_in(&two, "HotSwap"), Place::Split { window: "main:5".into() });
         assert_eq!(sh_quote("it's"), "'it'\\''s'");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_shell_with_a_child_is_busy() {
+        // Not a shell, or no such process: tmux's name stands.
+        assert_eq!(busy_as("claude", "1"), "claude");
+        assert_eq!(busy_as("bash", "999999999"), "bash");
+        // This test process with a child of its own reads as busy (whichever child it finds).
+        let mut kid = Command::new("sleep").arg("5").spawn().unwrap();
+        assert_ne!(busy_as("bash", &std::process::id().to_string()), "bash");
+        kid.kill().ok();
+        kid.wait().ok();
     }
 
     #[test]

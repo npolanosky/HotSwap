@@ -1,5 +1,20 @@
 # Progress
 
+## 2026-12-18: D54 New agent steps on running agents, doesn't open new panes
+
+- Cause 1 (steps on top): an agent put into an idle shell pane ran as `sh -c 'agent; exec $SHELL'`. Without job control the agent stays in that shell's process group, so tmux's `pane_current_command` says "bash". The next Start counted it as a free shell and `respawn-pane -k` killed the agent. Seen live: this run's own pane (%68) read as "bash" while Claude ran in it. The likely history: D52's Codex replaced the D49 Claude in %11 this way.
+- Cause 2 (no new ones): Split ran `split-window -t <window>`, which splits the window's active pane; after a few, tmux says "no space for new pane" and Start just failed. `window-size latest` (tmux.conf) can make that come sooner when the last client was a small one (e.g. the web terminal on a phone).
+- Fix (core/src/start.rs): the launch line starts with `set -m`, so the agent gets its own foreground group and tmux names it; `tmux_panes` also treats a shell pane with a child process as busy (Linux /proc, every thread's children), which covers agents started by the old code that are still running; a split that fails opens another window named after the project in that session; Split goes to the project window with the fewest panes, so the new window fills up before another opens.
+- tmux settings checked: fine (Hot Swap's windows keep their names, allow-rename off). `remain-on-exit off` means an agent that dies at once in a split pane leaves nothing to read (as in D53); not changed.
+- Checked: core tests 89 pass (new: busy shell, emptiest window). On a separate tmux server (TMUX_TMPDIR in scratch, a fake `claude` that sleeps) with a temporary example calling `start::start`: an old-style agent pane was not taken, a real idle shell was reused, 12 Starts in a row gave 0 errors (window 1 filled to 5 panes, then window 2, then 3). Not checked: the board's New agent button in a browser, macOS (no /proc: only the `set -m` half applies there). Not released.
+
+## 2026-12-18: D53 Codex card runs never start
+
+- Cause: Codex 0.179 (updated today at 11:43; 0.131 before) refuses to start when `--add-dir` can't be honoured: "Error adding directories: Ignoring --add-dir (<data dir>) because the effective permissions do not allow additional writable roots", exit 1. Hot Swap's Default-mode Codex command set no sandbox, so in a folder Codex doesn't trust (anything outside the home folder, e.g. this repo) Codex picks read-only and quits. Projects under the home folder are trusted (`~/.codex/config.toml`), hence "sometimes".
+- Evidence: D52's run record (pane %11, 11:46:47) has no Codex process in `~/.codex/logs_2.sqlite`; the pane's start command was `codex --add-dir … --model …`, and the shell came back at once. Reproduced in a scratch tmux session: same message, EXIT=1.
+- Fix (core/src/start.rs, written earlier by the Claude session the user ran in that pane, checked here): Default mode for Codex adds `--sandbox workspace-write`. Reproduced with it, and with Auto (`--approve-for-me`) and Full: Codex gets past the error in all three. Core tests 88 pass.
+- Left: in an untrusted folder Codex then shows a one-time "Trust this folder?" prompt in the pane; the run waits until it's answered there. Not checked: a full run with a prompt (would spend Codex usage), and whether the prompt survives the trust screen. Not built into a release.
+
 ## 2026-12-18: D40 title goes home
 
 - Clicking (or Enter/Space on) the HotSwap title in the top bar: closes Settings, leaves the sandbox, closes the project modal, deselects, resets the camera (main.js `goHome`; h1 gets tabindex/role/title, pointer cursor).
