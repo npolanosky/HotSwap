@@ -124,7 +124,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D88 unstick button: add manual delete buttons per session, and make sessions clickable to pull up their single terminal page so I can verify status before manually clearing
 - [ ] D89 add button to filter queue to Open Project or All Projects
 - [x] D90 ollama sessions still showing as Codex in multiple places. They should be counted separately and have their own icon and status info/text
-- [ ] D91 scheduler - large tasks
+- [x] D91 scheduler - large tasks
 - [ ] D92 Move active projects towards center
 - [ ] D93 old projects gather dust
 - [ ] D94 Add prompt/context optimization layer for Ollama
