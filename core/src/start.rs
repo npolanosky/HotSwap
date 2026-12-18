@@ -366,10 +366,11 @@ pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, m
     if agent == Agent::Ollama && !has_program(harness) {
         return Err(io::Error::other("Ollama runs need Codex or Claude Code installed to drive the model"));
     }
-    // Claude Code has no built-in local default, so give it the first model Ollama has.
+    // Neither harness has a default that a given server is likely to have (Codex asks for
+    // gpt-oss:20b), so give it the first model Ollama lists.
     let first;
-    let model = match (agent, harness, model.filter(|m| !m.is_empty())) {
-        (Agent::Ollama, "claude", None) => {
+    let model = match (agent, model.filter(|m| !m.is_empty())) {
+        (Agent::Ollama, None) => {
             let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
             first = crate::models::ollama(&home, ollama_host).into_iter().next().map(|m| m.id);
             if first.is_none() {
@@ -377,7 +378,7 @@ pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, m
             }
             first.as_deref()
         }
-        (_, _, m) => m,
+        (_, m) => m,
     };
     let cmd = command_with(agent, harness, mode, &format!("Hot Swap: {window}"), prompt, model, ollama_host);
     let dir_s = dir.to_string_lossy();
