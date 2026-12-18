@@ -80,7 +80,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D42 tmux terminal not copying to local clipboard when text is drag-selected or ctrl/cmd+c
 - [x] D43 Ollama seemingly not working right - Check notes
 - [x] D44 If a card is moved from Done back to another status, allow also dragging it back to Done in case it was a mistake or is no longer needed.
-- [ ] D45 extensive mobile UI expansion
+- [ ] (doing) D45 extensive mobile UI expansion
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
