@@ -176,6 +176,7 @@ const board = new Board($('#stage'), {
   onCount: (c) => { state.counts = c; renderCount(); },
 });
 board.setGroupStyle(localStorage.getItem('hotswap.groupStyle') === 'zones' ? 'zones' : 'racks'); // Settings › Appearance
+if (localStorage.getItem('hotswap.groupsHidden') === '1') board.setGroupStyle('none'); // the g key
 
 /** The cards the board shows (F1): the main board's folders, with the Sandbox case listing its
  *  experiments, or, inside the sandbox, just its mini projects. `state.cards` keeps them all. */
@@ -2680,6 +2681,15 @@ $('#ctxmenu').addEventListener('click', async (e) => {
     case 'fit': board.fit(); break;
     case 'resetView': board.resetView(); break;
     case 'showHidden': state.showHidden = !state.showHidden; board.setFilter({ showHidden: state.showHidden }); break;
+    case 'shelves': {
+      const flat = board.groupStyle === 'racks'; // racks -> flat floor boxes; anything else -> racks
+      const st = flat ? 'zones' : 'racks';
+      localStorage.setItem('hotswap.groupStyle', st);
+      localStorage.setItem('hotswap.groupsHidden', '0');
+      board.setGroupStyle(st);
+      toast(flat ? 'Shelves hidden' : 'Shelves shown');
+      break;
+    }
     case 'rescan': loadBoard().then(() => toast('Rescanned')); break;
   }
 });
@@ -3205,7 +3215,7 @@ function renderSettings() {
   $('#camBuiltin')?.addEventListener('click', () => setDefaultView(null));
   $('#doneSoundBox')?.addEventListener('change', (e) => { state.settings.done_sound = e.target.checked; saveSettings(); });
   $('#doneSoundTry')?.addEventListener('click', () => { const on = state.settings.done_sound; state.settings.done_sound = true; doneChime(); state.settings.done_sound = on; });
-  $('#groupStyle')?.addEventListener('change', (e) => { localStorage.setItem('hotswap.groupStyle', e.target.value); board.setGroupStyle(e.target.value); });
+  $('#groupStyle')?.addEventListener('change', (e) => { localStorage.setItem('hotswap.groupStyle', e.target.value); localStorage.setItem('hotswap.groupsHidden', '0'); board.setGroupStyle(e.target.value); });
   $('#fpsBox')?.addEventListener('change', (e) => { localStorage.setItem('hotswap.fps', e.target.checked ? '1' : '0'); $('#fps').hidden = !e.target.checked; });
   el.querySelectorAll('[data-bind]').forEach((b) => { b.onclick = () => { capturing = capturing === b.dataset.bind ? null : b.dataset.bind; renderSettings(); }; });
   el.querySelectorAll('[data-unbind-reset]').forEach((b) => {
@@ -3335,6 +3345,13 @@ document.addEventListener('keydown', (e) => {
     case 'undo': if (!board.step(-1)) toast('Nothing to undo'); break;
     case 'redo': if (!board.step(1)) toast('Nothing to redo'); break;
     case 'tidy': board.tidy(); break;
+    case 'groups': {
+      const hide = board.groupStyle !== 'none';
+      localStorage.setItem('hotswap.groupsHidden', hide ? '1' : '0');
+      board.setGroupStyle(hide ? 'none' : localStorage.getItem('hotswap.groupStyle') === 'zones' ? 'zones' : 'racks');
+      toast(hide ? 'Groups hidden' : 'Groups shown');
+      break;
+    }
     case 'rescan': loadBoard().then(() => toast('Rescanned')); break;
     case 'fit': board.fit(); break;
     case 'tiltLower': board.tilt(-5); break;
