@@ -77,6 +77,9 @@ Done when: the open items below are done or consciously dropped.
 - [x] D39 check if hotswap can hit ollama at the Herd URL (https://<herd-host>) without the port number or if it needs it. verify url handling for local LLM works as intended. Add Test Connection button for local sources.
 - [ ] (doing) D40 Clicking HotSwap title in top left should take user to main home screen
 - [x] D41 Add buttons on the Board page to the right of History and Terminal for "commit all" and "deploy", which are off by default but can be toggled on in project settings. These run skills for the related task. write and install skills too.
+- [ ] (review) D42 tmux terminal not copying to local clipboard when text is drag-selected or ctrl/cmd+c
+- [ ] (doing) D43 Ollama seemingly not working right - Check notes
+- [ ] D44 If a card is moved from Done back to another status, allow also dragging it back to Done in case it was a mistake or is no longer needed.
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).

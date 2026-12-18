@@ -1,5 +1,16 @@
 # Progress
 
+## 2026-12-18: D40 title goes home
+
+- Clicking (or Enter/Space on) the HotSwap title in the top bar: closes Settings, leaves the sandbox, closes the project modal, deselects, resets the camera (main.js `goHome`; h1 gets tabindex/role/title, pointer cursor).
+- Built the front end; not tried in a browser.
+
+## 2026-12-18: D42 terminal copy to clipboard
+
+- Cause: xterm.js ignored tmux's OSC 52 copy (drag-select with tmux mouse mode), and Ctrl/Cmd+C always sent ^C.
+- Fix in term.js: added `@xterm/addon-clipboard` (OSC 52 -> local clipboard); Ctrl/Cmd+C copies when text is selected (else ^C as before); xterm's own selections copy on select.
+- Built the front end; not tried in a browser, so tmux's OSC 52 path is unverified (tmux may need `set-clipboard on`; I didn't change the server-wide option).
+
 ## 2026-12-18: D37 again: commit and push the new work
 
 - Committed 9f1fa85 (D33 rack weight and collider fixes, D41 buttons and skills; core tests 85 pass first) and pushed `web-server` to the fork (1175d47..9f1fa85). The fork's `main` was not touched this time.
