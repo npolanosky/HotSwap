@@ -13,6 +13,8 @@ export const ACTIONS = [
   { group: 'Board', id: 'undo', label: 'Undo cartridge moves', key: 'Ctrl+z' },
   { group: 'Board', id: 'redo', label: 'Redo (also Ctrl+Shift+Z)', key: 'Ctrl+y' },
   { group: 'Board', id: 'tidy', label: 'Tidy (line up, flat on the table)', key: 't' },
+  { group: 'Board', id: 'groups', label: 'Show / hide groups (carts intermingle)', key: 'g' },
+  { group: 'Board', id: 'shelves', label: 'Show / hide shelves (groups stay as flat boxes)', key: 'Shift+g' },
   { group: 'Board', id: 'search', label: 'Search', key: '/' },
   { group: 'Board', id: 'rescan', label: 'Rescan projects', key: 'r' },
   { group: 'Board', id: 'fit', label: 'Frame all cartridges', key: 'f' },

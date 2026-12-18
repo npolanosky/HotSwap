@@ -511,7 +511,8 @@ export class Board {
     this.invalidate();
   }
 
-  /** How groups are drawn: `racks` (3D racks the carts stand in) or `zones` (floor areas). */
+  /** How groups are drawn: `racks` (3D racks the carts stand in), `zones` (floor areas) or
+   *  `none` (not at all: every cart is loose and Tidy ignores groups). */
   setGroupStyle(style) {
     if (this.groupStyle === style) return;
     this.groupStyle = style;
@@ -519,6 +520,11 @@ export class Board {
     for (const it of this.zones.items.values()) it.sig = ''; // carts moved while they were away
     this.racks.setOn(style === 'racks');
     this.invalidate(true);
+  }
+
+  /** Groups shape the layout (not hidden by the `none` style, nor in the sandbox's lack of them). */
+  grouping() {
+    return this.groupStyle !== 'none' && this.zones.nodes.size > 0;
   }
 
   /** Cart size and Tidy spacing for the board shown now. */
@@ -862,7 +868,7 @@ export class Board {
     if (missing.length === all.length) { this.tidy({ animate: false }); return; }
     let maxZ = -Infinity, minX = Infinity;
     for (const c of all) if (c.hasPos) { maxZ = Math.max(maxZ, c.target.z); minX = Math.min(minX, c.target.x); }
-    const nodes = this.zones.nodes;
+    const nodes = this.grouping() ? this.zones.nodes : new Map();
     let grouped = missing.filter((c) => nodes.has(c.card.parent));
     if (this.racks.active()) { for (const c of grouped) { c.hasPos = true; c.racked = true; } grouped = []; } // into their racks
     const loose = missing.filter((c) => !nodes.has(c.card.parent));
@@ -904,7 +910,7 @@ export class Board {
     let cols = Math.max(1, Math.ceil(Math.sqrt(list.length * 1.5)));
     let rows = Math.ceil(list.length / cols);
     const spots = new Map();
-    if (this.zones.nodes.size) {
+    if (this.grouping()) {
       // With groups: each group's carts as a block (groups.js); hidden ones still go below.
       // As racks, every member goes back in and each rack is one block.
       const racks = this.racks.active() ? this.racks.prepareTidy(animate) : null;
@@ -1312,7 +1318,7 @@ export class Board {
     // Ctrl on an already selected group falls through: dragging moves it (onUp still toggles on a click).
     const dragGroup = cart && this.multi.size > 1 && this.multi.has(cart.card.id);
     // A group's name tab (or rack sign): select every cart in it (then drag any of them to move the group).
-    const zone = hit ? null : this.groupStyle === 'racks' ? this.racks.pick(this.raycaster) : this.zones.pick(this.raycaster);
+    const zone = hit || this.groupStyle === 'none' ? null : this.groupStyle === 'racks' ? this.racks.pick(this.raycaster) : this.zones.pick(this.raycaster);
     if (e.button === 0 && !cart && zone?.tab && zone.card) {
       this.h.onGroupPick?.(zone.card, add);
       return;

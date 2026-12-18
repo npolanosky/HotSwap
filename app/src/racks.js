@@ -140,7 +140,11 @@ export class GroupRacks {
     }
     const rows = keys.map((k) => mem.filter((c) => c.racked && c.card.parent === k)
       .sort((x, y) => byName(x.card.name, y.card.name)));
-    this.build(it, tiers, rows.map((r) => r.length));
+    let counts = rows.map((r) => r.length);
+    // A member in the hand keeps its slot's room: lifting one out of the fullest row would
+    // otherwise narrow the rack and reflow it into fewer rows until it's put back.
+    if (it.counts?.length === counts.length && all.some((c) => c.mode === 'held')) counts = counts.map((n, i) => Math.max(n, it.counts[i]));
+    this.build(it, tiers, counts);
     if (!it.placed) this.place(it, mem);
     it.fresh = false;
     for (const c of pending) c.rackNew = false;
@@ -345,6 +349,7 @@ export class GroupRacks {
 
   /** Light the rim of the rack a held cart would go back into. */
   hover(c) {
+    if (!c) this.needSync = true; // let go: a rack kept wide for a held cart may shrink now
     let changed = false;
     for (const it of this.items.values()) {
       if (it.rim && this.hoverRim(it, !!c && this.itemFor(c) === it && this.inside(it, c.target.x, c.target.z))) changed = true;

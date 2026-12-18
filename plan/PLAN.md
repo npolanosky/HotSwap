@@ -39,8 +39,8 @@ Done when: groups show as display racks with slots, physics off-rack, and a sett
 
 Done when: the open items below are done or consciously dropped.
 
-- [ ] D1 Racks collide with each other (a rack dropped on another overlaps it today)
 - [ ] D2 Rack shadows are large and very dark on the dark table: soften or limit them
+- [ ] D1 Racks collide with each other (a rack dropped on another overlaps it today)
 - [ ] D3 Tidy help text still says "flat on the table" (keys.js / tutorial): mention racks
 - [ ] D4 Prove the desktop (Tauri) build: CI only runs on push to main / PRs, so open a PR (fork main or upstream) and get CI green
 - [ ] D5 PR to upstream: fix/kill-group (one commit on upstream main, ready)
@@ -49,6 +49,13 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D8 New project inside a group (New project… on a group's menu creates `<group>/<name>`)
 - [ ] D9 Rename / move for group folders (rename is refused for groups today)
 - [ ] D10 Empty /srv/SoftwareProjects/HotSwap folder shows as a project: delete it or hide it
+- [ ] D11 Rack labels and cartridge labels both seem to have z-fighting issues
+- [x] D12 rack cartridge dragging issue - When dragging a cartridge on a multi row rack, it will sometimes snap the rack to one fewer row while the card is hovering and then snap back afterwards when it is dropped. It should keep the number of rows unless a cartridge is hidden or created
+- [x] D13 add keybind to hide shelves and just keep the groups on their 2d rectangular boxes
+- [x] D14 add keybind to hide groups entirely and let the project folder/cartridges intermingle without groups
+- [ ] D15 allow right click on a board card to add long/rich description, and select desired LLM provider and model for that task
+- [ ] D16 add notification icon in top bar of webapp to indicate when a new update is ready without needing to go into the settings menu
+- [x] D17 Push new webserver release
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on harbor's desktop).
