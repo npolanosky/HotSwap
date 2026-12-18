@@ -46,6 +46,7 @@ kbd { border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; font-si
   border-bottom: 1px solid var(--line); background: var(--bg);
 }
 #bar h1 { font-family: 'Audiowide', sans-serif; font-weight: 400; font-size: 14px; letter-spacing: .2em; margin: 0 8px 0 0; color: var(--accent); }
+#bar h1 { cursor: pointer; }
 #bar h1 .hot { color: var(--bad); } /* every theme has a red for "bad" */
 #search { width: 260px; }
 #backBtn { font-weight: 700; color: var(--bg); background: var(--accent); border-color: var(--accent); }

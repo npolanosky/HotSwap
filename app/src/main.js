@@ -3673,6 +3673,17 @@ document.addEventListener('pointerdown', (e) => {
   const box = $('#newProject');
   if (!box.hidden && !box.contains(e.target) && e.target.id !== 'newBtn') box.hidden = true;
 }, true);
+// The title goes home: main board, nothing open or selected, view reset.
+const goHome = () => {
+  if (!$('#settings').hidden) closeSettings();
+  if (state.sandbox) openSandbox(null);
+  if (state.modal) closeModal();
+  board.select(null);
+  board.resetView();
+  $('#stage').focus();
+};
+$('#bar h1').addEventListener('click', goHome);
+$('#bar h1').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goHome(); } });
 $('#backBtn').addEventListener('click', () => { openSandbox(null); $('#stage').focus(); });
 $('#search').addEventListener('input', (e) => { board.setFilter({ query: e.target.value }); renderMobile(); });
 // Only projects active in the last X (D27), remembered.
