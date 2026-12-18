@@ -25,6 +25,7 @@ pub mod skill;
 pub mod squad;
 pub mod sessions;
 pub mod start;
+pub mod unstick;
 pub mod usage;
 pub mod store;
 pub mod term;

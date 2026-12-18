@@ -117,6 +117,7 @@ export const api = {
   sessions: () => invoke('get_sessions'),
   usage: () => invoke('get_usage'),
   limitGuard: () => invoke('limit_guard'),
+  unstick: () => invoke('unstick'),
   setLimitGuard: (enabled, threshold) => invoke('set_limit_guard', { enabled, threshold }),
   limitResumeNow: () => invoke('limit_resume_now'),
   sendMessage: (sessionId, text, agent = null) => invoke('send_message', { sessionId, text, agent }),
