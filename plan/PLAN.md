@@ -80,7 +80,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D42 tmux terminal not copying to local clipboard when text is drag-selected or ctrl/cmd+c
 - [x] D43 Ollama seemingly not working right - Check notes
 - [x] D44 If a card is moved from Done back to another status, allow also dragging it back to Done in case it was a mistake or is no longer needed.
-- [ ] (review) D45 extensive mobile UI expansion
+- [x] D45 extensive mobile UI expansion
 - [ ] D46 when date filter is on, tidy/sort should pack shelves and projects based on what's visible, and ignore what is not visible
 - [ ] D47 shelf collisions seem to not actually track shelves, but instead track mouse? improve this, make sure collisions and physics are real and not making assumptions.
 - [ ] D48 allow shelves to rotate or even topple over during collisions
