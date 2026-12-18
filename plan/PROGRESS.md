@@ -1,5 +1,9 @@
 # Progress
 
+## 2026-12-18: release e929384 (D11, D13-D15, D18-D21)
+
+- Committed the batch (e929384, web-server, not pushed to origin) and ran `tools/web/publish.sh`: release `0.7.5+20261218065819.e929384`, clean tree. Not installed: Nick installs from Settings › About › Server.
+
 ## 2026-12-18: D21 Ollama server setting
 
 - Settings › General › "Ollama server": host, host:port, IP or full URL (scheme defaults to http, port to 11434); empty = this machine. Stored as `Settings.ollama_host`.
