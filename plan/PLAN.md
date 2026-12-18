@@ -131,7 +131,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D95 Allow manual reassignment of tasks if an agent is struggling or getting stuck
 - [x] D96 Top status bar "waiting on you" message should take me to the items(s) waiting on me.
 - [x] D97 allow terminal panes to be changed from read-only to read/write in case I need to manually interact for some reason. Also add a button to close it manually, with confirmation.
-- [ ] D98 Show deploy tasks in queue and a "loading" animation on the Deploy button so I can tell it's running and I don't duplicate when one is in progress.
+- [x] D98 Show deploy tasks in queue and a "loading" animation on the Deploy button so I can tell it's running and I don't duplicate when one is in progress.
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
