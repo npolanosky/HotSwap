@@ -106,7 +106,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D68 scheduler/supervisor: periodically de-clutter tmux by removing idle or empty sessions which are no longer in use. do not clear any terminals the user is working in or which may just be running a long task or subagents. Be deliberate and conservative when choosing what to clear. tmux window gets busy
 - [x] D69 tmux pane pages sometimes seem to show multiple copies of the same thing at once. figure out why it's working like this and adjust tmux settings or make adjustments to hotswap to make sure terminal page stays as clean and clutter free as possible.
 - [ ] D70 If an agent is waiting on me always place it in Decisions
-- [ ] D71 usage status bars: add small logo/icons for respective services instead of CL/CX text.
+- [x] D71 usage status bars: add small logo/icons for respective services instead of CL/CX text.
 - [x] D72 running agents do not always show up in the Running column.
 - [ ] D73 some permissions requests do not show up as waiting/needing attention. Call attention to sessions stuck on permissions with a yellow highlight on the running card for that task, and give it a small periodic bounce for attention
 - [ ] D74 auto-router - respect user manual queue order changes
