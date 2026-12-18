@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-12-18 D77 Touch cards: scroll, hold to drag, tap for menu
+
+- On touch, a card now drags only after a press-and-hold (about 0.4 s, with a small vibration and a lifted look) without moving. Moving earlier is a plain scroll and nothing else. One tap opens the card's context menu, two taps edit it. A browser takeover (pointercancel) used to leave the card half-grabbed, which was the stuck drag; it now drops the grab. Mouse behaviour is unchanged.
+- Changes are in app/src/main.js (the card pointer handlers) and style.css. The front end builds. Not run on a real phone or touch emulation, so the hold time and the tap delay (0.3 s before the menu, to allow a second tap) are untested by feel.
+- Handoff for review. No commit or deployment.
+
 ## 2026-12-18 D65 Owner to-dos
 
 - Added `hotswap todo add` and `todo list`, agent guidance and a separate per-project file for owner actions. Explicit card links follow phase moves. Locked updates protect simultaneous writes and retries skip matching open tasks.

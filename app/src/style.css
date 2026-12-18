@@ -948,3 +948,6 @@ dialog.paneView {
 .owner-task input { flex: none; accent-color: var(--accent); }
 .owner-task small { display: block; margin-top: 3px; }
 .owner-task input:checked + span { text-decoration: line-through; }
+/* D77: a card held long enough to be picked up; no native callout or selection while touching. */
+body.mobile li.card { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+li.card.lifted { transform: scale(1.03); box-shadow: 0 6px 18px #0009; transition: transform .12s; }

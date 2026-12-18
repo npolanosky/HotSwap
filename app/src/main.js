@@ -2165,8 +2165,44 @@ function reviewDraggable(li) {
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || e.target.closest('button, input, textarea, select, a')) return;
   const li = e.target.closest('li[data-key], li[data-qi]');
-  if (li && (!li.classList.contains('inreview') || reviewDraggable(li))) drag = { li, x: e.clientX, y: e.clientY, started: false };
+  if (li && (!li.classList.contains('inreview') || reviewDraggable(li))) {
+    drag = { li, x: e.clientX, y: e.clientY, started: false };
+    // D77: a finger scrolls; only a press-and-hold (without moving) picks the card up.
+    if (e.pointerType === 'touch') {
+      drag.touch = true;
+      drag.timer = setTimeout(() => { if (drag?.li === li) { drag.armed = true; li.classList.add('lifted'); navigator.vibrate?.(15); } }, 380);
+    }
+  }
 });
+
+// D77 touch taps on a modal card: one tap opens its menu, two edit it (dblclick doesn't fire on touch).
+let lastTap = { li: null, at: 0, timer: 0 };
+function touchTap(li) {
+  if (!li.dataset.key || !li.closest('.col[data-col]')) return;
+  const now = performance.now();
+  clearTimeout(lastTap.timer);
+  if (lastTap.li === li && now - lastTap.at < 350) {
+    lastTap = { li: null, at: 0, timer: 0 };
+    li.dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }));
+    return;
+  }
+  const r = li.getBoundingClientRect();
+  lastTap = { li, at: now, timer: setTimeout(() => {
+    lastTap.li = null;
+    li.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
+  }, 300) };
+}
+function abandonTouchDrag() {
+  if (!drag?.touch) return;
+  clearTimeout(drag.timer);
+  drag.li.classList.remove('lifted');
+  if (drag.started) endDrag(true); else drag = null;
+}
+// A browser takeover for scrolling cancels the pointer: never leave a half-grabbed card.
+document.addEventListener('pointercancel', abandonTouchDrag);
+document.addEventListener('touchmove', (e) => { if (drag?.started && drag.touch) e.preventDefault(); }, { passive: false });
+// A long press must not also pop the native menu while it picks the card up.
+document.addEventListener('contextmenu', (e) => { if (e.isTrusted && drag?.touch) e.preventDefault(); }, true);
 
 // The press that may become a drag starts no text selection: otherwise WebKit begins one on
 // mousedown (before the 5 px threshold) and extends it across the UI as the card is carried.
@@ -2175,6 +2211,11 @@ document.addEventListener('selectstart', (e) => { if (drag) e.preventDefault(); 
 document.addEventListener('pointermove', (e) => {
   if (!drag) return;
   if (!drag.started) {
+    if (drag.touch && !drag.armed) {
+      // Moved before the hold finished: it's a scroll, not a grab.
+      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 8) { clearTimeout(drag.timer); drag = null; }
+      return;
+    }
     if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return;
     const li = drag.li, r = li.getBoundingClientRect();
     drag.item = li.dataset.key ? itemByKey(li.dataset.key) : null;
@@ -2208,7 +2249,16 @@ document.addEventListener('pointermove', (e) => {
 });
 
 document.addEventListener('pointerup', (e) => {
-  if (!drag?.started) { drag = null; return; }
+  if (!drag?.started) {
+    if (drag?.touch) {
+      clearTimeout(drag.timer);
+      drag.li.classList.remove('lifted');
+      if (!drag.armed && e.pointerType === 'touch') touchTap(drag.li);
+    }
+    drag = null;
+    return;
+  }
+  if (drag.touch) { clearTimeout(drag.timer); drag.li.classList.remove('lifted'); }
   const t = dropTarget(e);
   const { item, qi } = drag;
   endDrag(true);
