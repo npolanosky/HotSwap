@@ -1,5 +1,34 @@
 # Progress
 
+## 2026-12-18: D23 plan check
+
+- Went through every open item against the code, git and GitHub: D2 (shadows still `radius 3`, untouched), D3 (Tidy label still says "flat on the table"), D4 (no CI proof), D5-D7 (no PRs open on either repo), D8 (create.rs has no group parent), D9 (rename still hidden for groups), D24-D26 are all genuinely open. Nothing else was already done or redundant.
+- Closed: D10 (the empty <projects>/HotSwap folder is gone). Moved D5 up with the other PR items' note. D1, D16, D22 stay in review for the owner.
+
+## 2026-12-18: D1 racks no longer overlap
+
+- racks.js `moveRack` now goes through `apart()`: the rack's spot is moved the shortest way off any other rack's footprint (mat included, 0.3 gap), repeated up to 8 times. A dragged rack therefore slides around the others instead of sitting on them, and a drop never ends overlapped. `place()` (new racks) already avoided overlaps; Tidy and undo/redo place racks exactly as before.
+- Checked in headless Chromium on a fixture: dragging the Machines rack onto Shop Admin left it just in front of it, mats clear. Not checked: three racks in a row, or dragging into a gap too narrow for the rack (it gets pushed out the near side).
+- Carts loose on the board still don't stop a rack (they are cleared out of its way on drop, as before).
+
+## 2026-12-18: D16 update button in the top bar
+
+- web.js: when `/api/_server` says an installed release is older than the latest (`update_available`), a pulsing "⬆ Update" button appears left of the gear (id `updateBtn`, tooltip names the release and its note); it goes away when up to date. Clicking it opens Settings › About (a `hotswap:open-settings` event that main.js handles), where Install and restart is. Web only; the desktop app is untouched. Rides the existing 15 s poll.
+- Checked in headless Chromium on a fixture with the server status stubbed: the button showed, a click opened Settings with the Install button. Not seen against a real new release.
+
+## 2026-12-18: D22 grouping improvements (part 1)
+
+Done:
+- Drag shelves and flat group areas by their labels (marquee sign, name tab): a press on one drags the group, a click still selects it (Ctrl+click adds). board.js onDown.
+- Shelf grid: right-click a group › "Shelf grid size…" sets columns (top-level group; the rack shares them) and rows, blank = automatic; empty cells are kept. Stored on the group's ProjectMeta `layout` {cols, rows, order} (core/src/store.rs, `set_group_layout`), Card.layout; rack.js takes `cols`, a tier's count includes empty cells.
+- Reorder by dragging a cart over its own shelf (racks.js `aim`, `commitDrop`, `cellsFor`): the pointer picks a cell on screen; the wide side bands insert between two carts (a bar lights the gap; later carts shift, using up the next empty cell), the lower-centre band swaps/places into that cell. The order is saved per tier (`layout.order`); lifting a cart pins the other carts' cells so nothing shifts while it is held. Dropping on an empty cell works.
+- Checked in headless Chromium on a fixture (port 8666, stopped): 3x3 grid with empty cells drew; dragging a cart to an empty cell and to a gap saved the expected order via set_group_layout.
+
+Not done (split into D25, D26 in the plan):
+- Isolate view on double-click (shelf hidden, cart positions remembered, blurred and pushed-away surroundings, click outside / Esc to leave).
+- The upper-centre "stack" drop (currently lights up and does nothing) and the lift animation of neighbouring carts.
+- Reorder only works within one tier; the highlight sits under the held cart so it is easy to miss.
+
 ## 2026-12-18: release e929384 (D11, D13-D15, D18-D21)
 
 - Committed the batch (e929384, web-server, not pushed to origin) and ran `tools/web/publish.sh`: release `0.7.5+20261218065819.e929384`, clean tree. Not installed: the owner installs from Settings › About › Server.

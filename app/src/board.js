@@ -1319,7 +1319,9 @@ export class Board {
     const dragGroup = cart && this.multi.size > 1 && this.multi.has(cart.card.id);
     // A group's name tab (or rack sign): select every cart in it (then drag any of them to move the group).
     const zone = hit || this.groupStyle === 'none' ? null : this.groupStyle === 'racks' ? this.racks.pick(this.raycaster) : this.zones.pick(this.raycaster);
-    if (e.button === 0 && !cart && zone?.tab && zone.card) {
+    // Ctrl-click adds the whole group to the selection; a plain press on the tab or sign drags the
+    // group like the rest of it (a click without a drag selects it).
+    if (e.button === 0 && !cart && zone?.tab && zone.card && add) {
       this.h.onGroupPick?.(zone.card, add);
       return;
     }
@@ -1331,7 +1333,7 @@ export class Board {
       this.h.onHover?.(null);
       return;
     }
-    if (e.button === 0 && !cart && zone && !zone.tab && !zone.rack && zone.card && !add) {
+    if (e.button === 0 && !cart && zone && !zone.rack && zone.card && !add) {
       // Grabbing a flat group's area moves it with every cart in it (a click selects the group).
       const name = zone.card.name;
       const members = this.visibleCarts().filter((c) => c.card.parent === name || c.card.parent?.startsWith(`${name}/`));
@@ -1347,6 +1349,7 @@ export class Board {
         this.h.onHover?.(null);
         return;
       }
+      if (zone.tab) { this.h.onGroupPick?.(zone.card, false); return; } // an empty group: just select it
     }
     if (e.button === 0 && ((add && !dragGroup) || !cart)) {
       // Left-drag on the table draws a selection box; with Ctrl it adds to the selection.
@@ -1411,6 +1414,7 @@ export class Board {
         pr.mode = pr.zoneCard ? null : arrangeMode(e); // a moved area keeps its layout
         this.arrange(pr);
         this.racks.hover(pr.cart);
+        if (pr.group.length === 1) this.racks.aim(pr.cart, e.clientX, e.clientY); else this.racks.showSpot(null);
         this.h.onDragOver?.(pr.cart.card, document.elementFromPoint(e.clientX, e.clientY));
       }
       return;
@@ -1468,6 +1472,7 @@ export class Board {
             if (c.low && c.handV) this.fling(c, c.handV);
             else if (!this.racks.claim(c)) this.drop(c, c.target.x, c.target.z); // lowest first: stacks keep their order
           }
+          this.racks.showSpot(null);
           this.click();
         }
       } else if (pr.zoneCard) {

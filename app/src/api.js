@@ -55,6 +55,7 @@ function webTermOpen(pane, cols, rows, onEvent) {
 export const api = {
   board: () => invoke('get_board'),
   detail: (id) => invoke('project_detail', { id }),
+  setGroupLayout: (id, layout) => invoke('set_group_layout', { id, layout }),
   setProjectSettings: (id, settings) => invoke('set_project_settings', { id, settings }),
   setNextStep: (id, text) => invoke('set_next_step', { id, text }),
   setHidden: (id, hidden) => invoke('set_hidden', { id, hidden }),

@@ -14,7 +14,24 @@ async function refresh() {
   info = await api.server().catch(() => null);
   if (info && loaded === null) loaded = info.release;
   if (info && loaded !== null && info.release !== loaded) showBanner();
+  updateBadge();
   return info;
+}
+
+/** A button in the top bar while the server has a newer release than the one running; it opens
+ *  Settings › About, where Install is (an event, so this file needn't know the settings code). */
+function updateBadge() {
+  const ready = !!(info?.installed && info.update_available && info.latest);
+  let b = document.getElementById('updateBtn');
+  if (!ready) { b?.remove(); return; }
+  if (!b) {
+    b = document.createElement('button');
+    b.id = 'updateBtn';
+    b.textContent = '⬆ Update';
+    b.onclick = () => document.dispatchEvent(new CustomEvent('hotswap:open-settings', { detail: 'about' }));
+    document.getElementById('settingsBtn')?.before(b);
+  }
+  b.title = `A new Hot Swap release is ready: ${info.latest.id}${info.latest.note ? ` (${info.latest.note})` : ''}. Click to install it.`;
 }
 
 function showBanner() {

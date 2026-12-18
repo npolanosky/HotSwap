@@ -50,6 +50,8 @@ pub struct Card {
     pub is_group: bool,
     /// Project-level behaviour set in Hot Swap (D20).
     pub settings: crate::store::ProjectSettings,
+    /// A group's shelf grid and cell order (D22).
+    pub layout: crate::store::GroupLayout,
 }
 
 /// Scan `root`, give new folders ids (saved), and build the cards.
@@ -114,6 +116,7 @@ pub fn build(store: &mut Store, root: &Path) -> io::Result<Vec<Card>> {
                     parent: e.parent,
                     is_group: e.is_group,
                     settings: meta.settings.clone(),
+                    layout: meta.layout.clone(),
                 }
             })
             .collect()

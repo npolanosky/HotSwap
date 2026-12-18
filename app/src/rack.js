@@ -31,6 +31,8 @@
 //   rack.pickables   meshes to raycast for grabbing / right-clicking the rack itself.
 //   rack.marquee     the mesh showing the group's name (click it to select the group).
 //   rack.setTheme(theme), rack.dispose()
+//   new Rack({ …, cols }): slots per row, set by the user (else automatic); a tier's `count` then
+//   includes its empty cells, so slot i is cell i, row by row.
 //   (also: rack.cols = slots per row; rack.rows = [{ tier, first, count }] front to back)
 //
 // A Rack is immutable in shape: when counts, labels or colours change, build a new one.
@@ -208,7 +210,7 @@ function canvasTexture(w, h) {
 }
 
 export class Rack {
-  constructor({ tiers, dims, theme }) {
+  constructor({ tiers, dims, theme, cols: wantCols }) {
     const { W, D, H } = dims;
     const b = 0.03 * THREE.MathUtils.clamp(H / 0.3, 0.65, 1);   // the cart body's bevel (board.js: 0.03 × scale)
     const hx = W / 2 + b, hy = H / 2 + b, hz = D / 2 + b;      // a cart's physics half extents
@@ -229,7 +231,7 @@ export class Rack {
 
     // Columns: up to MAX_COLS; a longer tier wraps into balanced rows.
     const maxCount = Math.max(...tiers.map((t) => Math.max(1, t.count | 0)));
-    const cols = this.cols = maxCount <= MAX_COLS ? maxCount : Math.ceil(maxCount / Math.ceil(maxCount / MAX_COLS));
+    const cols = this.cols = wantCols > 0 ? wantCols : maxCount <= MAX_COLS ? maxCount : Math.ceil(maxCount / Math.ceil(maxCount / MAX_COLS)); // `cols` set: the shelf's own grid
     const innerW = cols * pitch + 2 * MARGIN;
     const xi = innerW / 2, xo = xi + CHEEK;
     const rows = this.rows = [];
