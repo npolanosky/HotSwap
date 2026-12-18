@@ -1,0 +1,13 @@
+[package]
+name = "hotswap-web-macros"
+version = "0.7.5"
+edition = "2021"
+description = "#[command] for the Hot Swap web server: registers a command for HTTP, as #[tauri::command] does for Tauri"
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full"] }

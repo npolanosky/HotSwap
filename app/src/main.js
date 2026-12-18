@@ -3,6 +3,7 @@
 import '@fontsource/audiowide/latin-400.css'; // the title's face, bundled with the app
 import { renderMarkdown, inline as inlineMd } from './markdown.js';
 import { api } from './api.js';
+import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
 import { mountTerms, focusedTerm, sweepTerms, onViewEnd, resetPane } from './term.js';
 import { Board, SHELL_COLORS, DEFAULT_VIEW, TILT } from './board.js';
 import { THEMES, themeById, applyTheme } from './themes.js';
@@ -3058,6 +3059,7 @@ function renderSettings() {
         <dt>Plan format</dt><dd>${esc(state.paths.data_dir)}/plan-template.md</dd>
         <dt>Usage meters</dt><dd>Claude: a status line (set up in General) · Codex: codex app-server, session logs as fallback</dd>
       </dl>
+      ${serverSettingsHtml()}
       <h3>Welcome tour</h3>
       <div class="row"><button class="small" id="tutorialReplay">Show the tutorial again</button></div>`,
   }[settingsTab];
@@ -3081,6 +3083,7 @@ function renderSettings() {
     };
   });
   $('#tutorialReplay')?.addEventListener('click', () => { closeSettings(); showTutorial(true); });
+  if (settingsTab === 'about') wireServerSettings(el, renderSettings, toast);
   // Claude Code connections: the first click arms (and says what it will do), the second does it.
   const armed = (btn, what, run) => btn?.addEventListener('click', async () => {
     if (!btn.dataset.armed) {
@@ -3325,6 +3328,7 @@ document.addEventListener('keydown', (e) => {
 useTheme(state.settings.theme);
 
 (async () => {
+  startWebWatch();
   state.settings = await guard(api.getSettings());
   useTheme(state.settings.theme);
   board.sound = state.settings.sound;

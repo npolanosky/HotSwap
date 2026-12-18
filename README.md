@@ -32,6 +32,17 @@ The app checks for these when it first starts and tells you what's missing.
 
 A first-launch tour covers the basics. Settings › General can install the `hotswap` skill (which teaches agents to post back to the board), the usage meters and the message hook for Claude Code. Each of those edits only its own entry, asks first, and keeps a backup of `~/.claude/settings.json`.
 
+## Run it as a website
+
+`hotswap-web` serves the same app to any browser from a machine that has your projects, tmux and agents (`web/`; it compiles the desktop app's commands unchanged). On that machine, from a checkout:
+
+```
+tools/web/install.sh                       # builds, installs to ~/.local/share/hotswap-web, starts a systemd user service on 127.0.0.1:8655
+tools/web/publish.sh --note "what changed" # publish a new release; with auto-update on, the server installs it within ~10 s
+```
+
+Put a reverse proxy with HTTPS in front of it (it handles WebSockets for the terminals). Sign-in uses the token in `~/.local/share/hotswap-web/config.json`; each browser stays signed in for a year. Settings › About › Server shows the release, installs or switches releases, and turns auto-update on or off. The source checkout is only read at publish time, so work on it never touches the running server. For a dev server next to it: `cd app && npm run build && cd .. && HOTSWAP_DATA=/tmp/hs-dev cargo run -p hotswap-web -- --port 8656 --no-auth`.
+
 ## Where things live
 
 - Projects: `~/Projects` by default; change it in Settings › General (or set `HOTSWAP_ROOT`).

@@ -1,0 +1,19 @@
+[package]
+name = "hotswap-web"
+version = "0.7.5"
+edition = "2021"
+description = "Hot Swap as a web server: the desktop app's commands over HTTP and WebSockets"
+
+[[bin]]
+name = "hotswap-web"
+path = "src/main.rs"
+
+[dependencies]
+hotswap-core = { path = "../core" }
+hotswap-web-macros = { path = "macros" }
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
+tower-http = { version = "0.6", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+inventory = "0.3"

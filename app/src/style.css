@@ -599,3 +599,7 @@ h3 #depsRecheck { margin-left: 8px; font-weight: 400; }
 .warnmark { color: var(--warn); cursor: help; }
 
 #vitals[hidden] { display: none; }
+
+/* Web server: "updated, reload" banner (web.js) */
+.webbanner { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); z-index: 1000; display: flex; gap: 10px; align-items: center;
+  padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel, var(--bg)); color: var(--ink); font-size: 13px; box-shadow: 0 6px 24px rgba(0,0,0,.35); }

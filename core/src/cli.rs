@@ -261,7 +261,12 @@ fn squad(name: &str, id: &str, repo: &std::path::Path, external: bool, actor: &s
 /// This binary's path. On Linux, once the file is rebuilt under a running process (as `tauri dev`
 /// does), the kernel reports it as `… (deleted)`: the new file is at the same path, so that's
 /// the one to give agents and to spawn.
+/// `$HOTSWAP_CLI` overrides it: an installed server sets a path that stays the same across
+/// releases, so agents and installed skills keep working after an update.
 pub fn exe_path() -> Option<String> {
+    if let Some(p) = std::env::var_os("HOTSWAP_CLI").filter(|p| !p.is_empty()) {
+        return Some(p.to_string_lossy().into_owned());
+    }
     let p = std::env::current_exe().ok()?.to_string_lossy().into_owned();
     Some(p.strip_suffix(" (deleted)").map(str::to_string).unwrap_or(p))
 }

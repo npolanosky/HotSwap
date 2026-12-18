@@ -1,6 +1,56 @@
-// The only module that knows how the front end talks to the core. Today that's Tauri's
-// invoke; a VR or browser client can swap in an HTTP transport with the same calls.
-import { invoke, Channel } from '@tauri-apps/api/core';
+// The only module that knows how the front end talks to the core: Tauri's invoke in the desktop
+// app, or HTTP and WebSockets to the web server (web/) in a browser. Same calls either way.
+import { invoke as tauriInvoke, Channel } from '@tauri-apps/api/core';
+
+/** True in a browser talking to `hotswap-web`, false in the desktop app. */
+export const web = typeof window !== 'undefined' && !window.__TAURI_INTERNALS__;
+
+async function httpInvoke(cmd, args = {}, opts = {}) {
+  const raw = args instanceof Uint8Array || args instanceof ArrayBuffer;
+  const res = await fetch(`/api/invoke/${cmd}`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: raw ? { 'content-type': 'application/octet-stream', ...(opts.headers ?? {}) } : { 'content-type': 'application/json' },
+    body: raw ? args : JSON.stringify(args),
+  });
+  if (res.status === 401) { location.href = '/login'; throw 'Signed out'; }
+  const text = await res.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch { /* not JSON: an error page from a proxy */ }
+  if (!res.ok) throw body?.error ?? (text || `HTTP ${res.status}`);
+  return body;
+}
+
+const invoke = web ? httpInvoke : tauriInvoke;
+
+// Web terminals: one WebSocket per view (id → socket). Output streams down it; keys go up it, so
+// they stay in order.
+const termSockets = new Map();
+
+function webTermOpen(pane, cols, rows, onEvent) {
+  return new Promise((resolve, reject) => {
+    const q = encodeURIComponent(JSON.stringify({ pane, cols, rows }));
+    const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/channel/term_open?args=${q}`);
+    ws.binaryType = 'arraybuffer';
+    let id = null;
+    ws.onmessage = (e) => {
+      if (id === null) {
+        const m = JSON.parse(e.data);
+        if ('error' in m) { ws.close(); reject(m.error); return; }
+        id = m.ok;
+        termSockets.set(id, ws);
+        resolve(id);
+        return;
+      }
+      onEvent(e.data instanceof ArrayBuffer ? new Uint8Array(e.data) : JSON.parse(e.data));
+    };
+    ws.onclose = () => {
+      if (id === null) { reject('Could not open the terminal'); return; }
+      // Closed by the server (it restarted, or the view ended): tell the view, unless we closed it.
+      if (termSockets.delete(id)) onEvent({ end: true });
+    };
+  });
+}
 
 export const api = {
   board: () => invoke('get_board'),
@@ -11,7 +61,8 @@ export const api = {
   /** `action`: promote · demote · rename (with `name`). Agents working there are told the new path. */
   moveProject: (id, action, name = null) => invoke('move_project', { id, action, name }),
   setColor: (ids, color) => invoke('set_color', { ids, color }),
-  openFolder: (id) => invoke('open_folder', { id }),
+  // In a browser the folder would open on the server's desktop, not yours.
+  openFolder: (id) => (web ? Promise.reject('Open folder works in the desktop app; in a browser, use the Terminal tab') : invoke('open_folder', { id })),
   setExternal: (id, external) => invoke('set_external', { id, external }),
   saveLayout: (positions) => invoke('save_layout', { positions }),
   getConsole: () => invoke('get_console'),
@@ -27,6 +78,7 @@ export const api = {
   editPhase: (action, change) => invoke('edit_phase', { action, change }),
   /** A terminal on an agent's tmux window (D38). `onEvent` gets output as a Uint8Array, or `{ end: true }`. */
   termOpen: (pane, cols, rows, onEvent) => {
+    if (web) return webTermOpen(pane, cols, rows, onEvent);
     const ch = new Channel();
     ch.onmessage = (m) => onEvent(m instanceof ArrayBuffer ? new Uint8Array(m) : Array.isArray(m) ? new Uint8Array(m) : m);
     return invoke('term_open', { pane, cols, rows, onData: ch });
@@ -37,9 +89,17 @@ export const api = {
   adoptPane: (pane, id) => invoke('adopt_pane', { pane, id }),
   /** Raw image bytes (a Blob's ArrayBuffer) → a temp file path the agent can read. */
   savePastedImage: (bytes, ext) => invoke('save_pasted_image', new Uint8Array(bytes), { headers: { 'x-ext': ext } }),
-  termWrite: (id, data) => invoke('term_write', { id, data }),
+  termWrite: (id, data) => {
+    const ws = termSockets.get(id);
+    if (ws?.readyState === WebSocket.OPEN) { ws.send(data); return Promise.resolve(); }
+    return invoke('term_write', { id, data });
+  },
   termResize: (id, cols, rows) => invoke('term_resize', { id, cols, rows }),
-  termClose: (id) => invoke('term_close', { id }),
+  termClose: (id) => {
+    const ws = termSockets.get(id);
+    if (ws) { termSockets.delete(id); ws.close(); return Promise.resolve(); }
+    return invoke('term_close', { id });
+  },
   reorderItem: (change) => invoke('reorder_item', { change }),
   getSettings: () => invoke('get_settings'),
   setSettings: (settings) => invoke('set_settings', { settings }),
@@ -68,4 +128,15 @@ export const api = {
   answerQuestion: (id, text) => invoke('answer_question', { id, text }),
   focusPane: (pane) => invoke('focus_pane', { pane }),
   addHistory: (entry) => invoke('add_history', { entry }),
+  /** Web server only: its release, updates and auto-update (null in the desktop app). */
+  server: () => (web ? fetch('/api/_server', { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : null)) : Promise.resolve(null)),
+  serverInstall: (id) => serverPost('install', { id }),
+  serverAuto: (on) => serverPost('auto', { on }),
 };
+
+async function serverPost(what, body) {
+  const res = await fetch(`/api/_server/${what}`, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await res.json().catch(() => null);
+  if (!res.ok) throw j?.error ?? `HTTP ${res.status}`;
+  return j;
+}

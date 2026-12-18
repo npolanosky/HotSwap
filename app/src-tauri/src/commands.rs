@@ -1,0 +1,1294 @@
+// Every command the front end calls. Kept apart from main.rs so the web server (`web/`) can
+// compile the same file against its own small `tauri` stand-in: both front ends then run the
+// same code. Included into main.rs with `include!`, so it's still one module for Tauri.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use hotswap_core::records::{self, Records};
+use hotswap_core::{build_board, default_data_dir, store::now_utc, Card, HistoryEntry, Question, QueueRef, Store};
+use serde::{Deserialize, Serialize};
+use tauri::State;
+
+struct App {
+    store: Mutex<Store>,
+    root: PathBuf,
+    /// Open terminal views on agents' tmux panes (D38), by id.
+    terms: Mutex<std::collections::HashMap<u32, hotswap_core::term::Term>>,
+}
+
+type Res<T> = Result<T, String>;
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+#[derive(Serialize)]
+struct BoardReply {
+    root: PathBuf,
+    data_dir: PathBuf,
+    cards: Vec<Card>,
+}
+
+#[tauri::command]
+async fn get_board(app: State<'_, App>) -> Res<BoardReply> {
+    let mut store = app.store.lock().map_err(err)?;
+    let cards = build_board(&mut store, &app.root).map_err(err)?;
+    Ok(BoardReply { root: app.root.clone(), data_dir: store.dir().to_path_buf(), cards })
+}
+
+#[derive(Serialize)]
+struct Detail {
+    records: Records,
+    history: Vec<HistoryEntry>,
+    /// When each Done item was ticked (`source#id` → Unix seconds), for the Done column's order.
+    done_at: std::collections::BTreeMap<String, i64>,
+}
+
+#[tauri::command]
+async fn project_detail(app: State<'_, App>, id: String) -> Res<Detail> {
+    let store = app.store.lock().map_err(err)?;
+    let (name, _) = store.by_id(&id).ok_or("unknown project")?;
+    let dir = app.root.join(name);
+    let history = store.history().into_iter().filter(|h| h.project_id == id).collect();
+    drop(store);
+    let records = records::read(&dir);
+    let done_at = records::done_times(&dir, &records.items);
+    Ok(Detail { records, history, done_at })
+}
+
+/// Change one project's meta and save.
+fn edit(app: &State<'_, App>, id: &str, f: impl FnOnce(&mut hotswap_core::ProjectMeta)) -> Res<()> {
+    let mut store = app.store.lock().map_err(err)?;
+    let (_, meta) = store.by_id_mut(id).ok_or("unknown project")?;
+    f(meta);
+    store.save().map_err(err)
+}
+
+#[tauri::command]
+fn set_next_step(app: State<'_, App>, id: String, text: Option<String>) -> Res<()> {
+    let text = text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+    edit(&app, &id, |m| m.next_step = text)
+}
+
+#[tauri::command]
+fn set_hidden(app: State<'_, App>, id: String, hidden: bool) -> Res<()> {
+    edit(&app, &id, |m| m.hidden = hidden)
+}
+
+#[derive(Deserialize)]
+struct CreateReq {
+    name: String,
+    /// The Sandbox case to create it in; none = the projects root.
+    case: Option<String>,
+    git: bool,
+    plan: bool,
+    first_step: Option<String>,
+}
+
+/// New project (F4): a new folder (never an existing one), optionally `git init` and a starter
+/// plan. Returns its board name; the next `get_board` gives it an id.
+#[tauri::command]
+fn create_project(app: State<'_, App>, req: CreateReq) -> Res<String> {
+    let p = hotswap_core::create::NewProject { name: &req.name, case: req.case.as_deref(), git: req.git, plan: req.plan, first_step: req.first_step.as_deref() };
+    hotswap_core::create::create(&app.root, &p).map(|(key, _)| key)
+}
+
+#[derive(Serialize)]
+struct Moved {
+    /// The project's new board name.
+    name: String,
+    /// Agents that were working in it and were sent the new path.
+    told: usize,
+    /// Agents that couldn't be told (the error), so the user can pass it on.
+    untold: Vec<String>,
+}
+
+/// A shell at the project for the Terminal tab when no agent runs there (F5): its tmux pane id.
+#[tauri::command]
+async fn shell_pane(app: State<'_, App>, id: String) -> Res<String> {
+    let name = app.store.lock().map_err(err)?.by_id(&id).ok_or("unknown project")?.0.clone();
+    let dir = app.root.join(&name);
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::start::shell_pane(&dir, &name)).await.map_err(err)?.map_err(err)
+}
+
+/// An agent running in Hot Swap's own tmux session (one you started in the Terminal tab's shell,
+/// or a run placed there): move it, still running, to your session (F5). Returns where it went.
+#[tauri::command]
+async fn adopt_pane(app: State<'_, App>, pane: String, id: String) -> Res<Option<String>> {
+    let name = app.store.lock().map_err(err)?.by_id(&id).ok_or("unknown project")?.0.clone();
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::start::adopt(&pane, &name)).await.map_err(err)?.map_err(err)
+}
+
+/// Move or rename a project's folder (F2), keeping its id: `promote` (Sandbox → root), `demote`
+/// (root → Sandbox) or `rename` (to `name`, on the same board). Agents working in it are told
+/// the new path afterwards, so they carry on there.
+#[tauri::command]
+async fn move_project(app: State<'_, App>, id: String, action: String, name: Option<String>) -> Res<Moved> {
+    let root = app.root.clone();
+    let data = data_dir(&app)?;
+    let key = app.store.lock().map_err(err)?.by_id(&id).ok_or("unknown project")?.0.clone();
+    // Who's in there now (after the move their working directory no longer resolves).
+    let k = key.clone();
+    let here: Vec<_> = tauri::async_runtime::spawn_blocking({
+        let root = root.clone();
+        move || hotswap_core::sessions::list(&root, 0)
+    })
+    .await
+    .map_err(err)?
+    .into_iter()
+    .filter(|s| s.status != "stale" && (s.project.as_deref() == Some(k.as_str()) || s.working_in.as_deref() == Some(k.as_str())))
+    .collect();
+    let new = {
+        let mut store = app.store.lock().map_err(err)?;
+        match action.as_str() {
+            "promote" => hotswap_core::create::promote(&mut store, &root, &key),
+            "demote" => hotswap_core::create::demote(&mut store, &root, &key),
+            "rename" => hotswap_core::create::rename(&mut store, &root, &key, name.as_deref().unwrap_or("")),
+            _ => Err(format!("unknown action {action}")),
+        }?
+    };
+    let (from, to) = (root.join(&key), root.join(&new));
+    let text = format!(
+        "This project's folder was moved from {} to {} (Hot Swap: {}). Your old working directory no longer exists: `cd {}` and use the new path from now on, including for files you have open and paths in your notes. Its Hot Swap id, plan and history are unchanged.",
+        from.display(), to.display(), action, to.display()
+    );
+    let (mut told, mut untold) = (0, Vec::new());
+    for s in here {
+        let (data, root, text) = (data.clone(), root.clone(), text.clone());
+        let label = s.name.clone().unwrap_or_else(|| s.session_id.clone());
+        let r = tauri::async_runtime::spawn_blocking(move || deliver(&root, &data, &s.session_id, s.agent, &text)).await.map_err(err)?;
+        match r {
+            Ok(_) => told += 1,
+            Err(e) => untold.push(format!("{label}: {e}")),
+        }
+    }
+    Ok(Moved { name: new, told, untold })
+}
+
+#[derive(Serialize, Default)]
+struct ColorReport {
+    /// Folders whose KDE `.directory` colour was written.
+    written: usize,
+    /// External projects: colour kept in Hot Swap only, their folders untouched.
+    hotswap_only: Vec<String>,
+    /// Folders that couldn't be written (colour kept in Hot Swap instead).
+    failed: Vec<String>,
+}
+
+/// Set (or with `None`, clear) the colour of one or more projects. It's written to the folder's
+/// KDE `.directory` (`Icon=folder-<colour>`), so Dolphin shows the same colour; Hot Swap then
+/// reads it from there. External projects only get a Hot Swap override.
+#[tauri::command]
+fn set_color(app: State<'_, App>, ids: Vec<String>, color: Option<String>) -> Res<ColorReport> {
+    let shell = match &color {
+        Some(c) => Some(hotswap_core::Shell::from_name(c).ok_or_else(|| format!("unknown colour {c}"))?),
+        None => None,
+    };
+    let mut store = app.store.lock().map_err(err)?;
+    let mut report = ColorReport::default();
+    for id in &ids {
+        let Some((name, meta)) = store.by_id_mut(id) else { continue };
+        let name = name.clone();
+        if meta.external {
+            meta.color = color.clone();
+            report.hotswap_only.push(name);
+            continue;
+        }
+        match hotswap_core::directory::set_icon(&app.root.join(&name), shell) {
+            Ok(_) => {
+                meta.color = None; // the folder is the source of truth now
+                report.written += 1;
+            }
+            Err(e) => {
+                meta.color = color.clone();
+                report.failed.push(format!("{name}: {e}"));
+            }
+        }
+    }
+    store.save().map_err(err)?;
+    Ok(report)
+}
+
+/// Open a project's folder in the desktop's file manager. Takes a project id, not a path.
+#[tauri::command]
+fn open_folder(app: State<'_, App>, id: String) -> Res<()> {
+    let store = app.store.lock().map_err(err)?;
+    let (name, _) = store.by_id(&id).ok_or("unknown project")?;
+    let dir = app.root.join(name);
+    if !dir.is_dir() {
+        return Err(format!("{} isn't there any more", dir.display()));
+    }
+    let opener = if cfg!(target_os = "macos") { "open" } else if cfg!(windows) { "explorer" } else { "xdg-open" };
+    std::process::Command::new(opener)
+        .arg(&dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("couldn't run {opener}: {e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn set_external(app: State<'_, App>, id: String, external: bool) -> Res<()> {
+    edit(&app, &id, |m| m.external = external)
+}
+
+#[derive(Deserialize)]
+struct Pos {
+    id: String,
+    x: f32,
+    z: f32,
+    /// `[x, y, z, qx, qy, qz, qw]` when the cart is stacked or tipped.
+    pose: Option<[f32; 7]>,
+}
+
+#[tauri::command]
+fn save_layout(app: State<'_, App>, positions: Vec<Pos>) -> Res<()> {
+    let mut store = app.store.lock().map_err(err)?;
+    for p in positions {
+        if let Some((_, meta)) = store.by_id_mut(&p.id) {
+            meta.pos = Some([p.x, p.z]);
+            meta.pose = p.pose;
+        }
+    }
+    store.save().map_err(err)
+}
+
+#[derive(Serialize, Deserialize)]
+struct Console {
+    queue: Vec<QueueRef>,
+    active: Option<QueueRef>,
+}
+
+#[tauri::command]
+fn get_console(app: State<'_, App>) -> Res<Console> {
+    let store = app.store.lock().map_err(err)?;
+    Ok(Console { queue: store.state.queue.clone(), active: store.state.active.clone() })
+}
+
+#[tauri::command]
+fn set_console(app: State<'_, App>, console: Console) -> Res<()> {
+    let mut store = app.store.lock().map_err(err)?;
+    store.state.queue = console.queue;
+    store.state.active = console.active;
+    store.save().map_err(err)
+}
+
+fn data_dir(app: &State<'_, App>) -> Res<PathBuf> {
+    Ok(app.store.lock().map_err(err)?.dir().to_path_buf())
+}
+
+/// Live agent sessions with a short feed each, plus messages sent to them from Hot Swap.
+#[tauri::command]
+async fn get_sessions(app: State<'_, App>) -> Res<Vec<hotswap_core::sessions::Session>> {
+    let root = app.root.clone();
+    let data = data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut list = hotswap_core::sessions::list(&root, 12);
+        for s in &mut list {
+            s.messages = hotswap_core::inbox::status(&data, &s.session_id, 5);
+        }
+        list
+    })
+    .await
+    .map_err(err)
+}
+
+#[derive(Serialize)]
+struct Sent {
+    /// `tmux` (typed into the idle session's pane), `inbox` (delivered by the hook) or
+    /// `queue` (Codex's own message queue; `queue-closed` when the session isn't open).
+    via: &'static str,
+    message: hotswap_core::inbox::Message,
+}
+
+/// Get a message to a session. Codex has its own queue. An idle Claude session in a tmux pane
+/// gets it typed in right away; otherwise it goes to the inbox, which the Claude Code hook
+/// delivers when the session next uses a tool or stops (or with your next prompt there).
+fn deliver(root: &std::path::Path, data: &std::path::Path, session_id: &str, agent: &str, text: &str) -> Res<Sent> {
+    use hotswap_core::{codex, inbox, sessions};
+    if !inbox::valid_session_id(session_id) {
+        return Err("not a session id".into());
+    }
+    let session = sessions::list(root, 0).into_iter().find(|s| s.session_id == session_id);
+    // A session missing from the list (closed, or not found this poll) is still Codex's if
+    // Codex has a log for it: the Claude inbox would never reach it.
+    let is_codex = match &session {
+        Some(s) => s.agent == "codex",
+        None => agent == "codex" || codex::has_thread(session_id),
+    };
+    if is_codex {
+        if session.as_ref().is_some_and(|s| s.kind == "exec") {
+            return Err("a `codex exec` run can't take messages; it ends on its own".into());
+        }
+        let message = inbox::compose(text).map_err(err)?;
+        codex::queue(session_id, &message.text).map_err(err)?;
+        // Codex holds the message until that session is open again.
+        let via = if session.is_some() { "queue" } else { "queue-closed" };
+        inbox::log_delivered(data, session_id, &message, via).map_err(err)?;
+        return Ok(Sent { via, message });
+    }
+    let idle_pane = session.filter(|s| s.status == "idle" && s.kind == "interactive").and_then(|s| s.pane);
+    if let Some(pane) = idle_pane {
+        let message = inbox::compose(text).map_err(err)?;
+        sessions::type_into(&pane.id, &message.text).map_err(err)?;
+        inbox::log_delivered(data, session_id, &message, "tmux").map_err(err)?;
+        return Ok(Sent { via: "tmux", message });
+    }
+    let message = inbox::send(data, session_id, text).map_err(err)?;
+    Ok(Sent { via: "inbox", message })
+}
+
+#[tauri::command]
+async fn send_message(app: State<'_, App>, session_id: String, text: String, agent: Option<String>) -> Res<Sent> {
+    let root = app.root.clone();
+    let data = data_dir(&app)?;
+    let agent = agent.unwrap_or_else(|| "claude".into());
+    tauri::async_runtime::spawn_blocking(move || deliver(&root, &data, &session_id, &agent, &text))
+        .await
+        .map_err(err)?
+}
+
+#[derive(Deserialize)]
+struct StartReq {
+    agent: hotswap_core::start::Agent,
+    mode: hotswap_core::start::Mode,
+    #[serde(default)]
+    model: Option<String>,
+    /// After an offer: `send` gives the task to the agent already running in `pane`; `new`
+    /// starts another one anyway. None = check for a running agent first.
+    #[serde(default)]
+    existing: Option<String>,
+    #[serde(default)]
+    pane: Option<String>,
+}
+
+/// An agent already running in the project, offered instead of starting a second one.
+#[derive(Serialize)]
+struct Offer {
+    session_id: String,
+    agent: &'static str,
+    name: String,
+    pane: String,
+    target: String,
+}
+
+#[derive(Serialize)]
+struct Started {
+    run: Option<hotswap_core::start::Run>,
+    offer: Option<Offer>,
+}
+
+/// Start: run one agent on the active item. If one is already running in the project's tmux
+/// panes, offer it the task first. Logged in Hot Swap's history.
+#[tauri::command]
+async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
+    use hotswap_core::start;
+    let (active, name, external, default_model) = {
+        let store = app.store.lock().map_err(err)?;
+        let active = store.state.active.clone().ok_or("nothing in the active slot")?;
+        if active.run.is_some() {
+            return Err("already started: clear it or send it back to the queue first".into());
+        }
+        let (name, meta) = store.by_id(&active.project_id).ok_or("unknown project")?;
+        let agent = req.agent.key();
+        (active, name.clone(), meta.external, store.state.settings.agent_models.get(agent).cloned())
+    };
+    let model = req.model.or(default_model).and_then(|m| (!m.trim().is_empty()).then(|| m.trim().to_string()));
+    let dir = app.root.join(&name);
+    let cli = cli_path();
+    let skill = {
+        let st = hotswap_core::skill::status(&home(), &cli);
+        st.current && if req.agent.harness() == "codex" { st.codex } else { st.claude }
+    };
+    let prompt = match &active.squad {
+        Some(b) => start::squad_prompt(&name, b, external, &cli, active.feedback.as_deref(), skill),
+        None => start::prompt(&name, &active.label, active.item_id.as_deref(), external, &cli, active.feedback.as_deref(), skill),
+    };
+    let (root, data) = (app.root.clone(), data_dir(&app)?);
+    let (wanted, n) = (req.existing.clone(), name.clone());
+    let pane_wanted = req.pane.clone();
+    let found = tauri::async_runtime::spawn_blocking(move || {
+        if wanted.as_deref() == Some("new") {
+            return Ok::<_, String>(None);
+        }
+        hotswap_core::sessions::list(&root, 0)
+            .into_iter()
+            .filter(|s| s.pane.is_some() && ["busy", "idle", "blocked"].contains(&s.status.as_str()))
+            .find(|s| match &pane_wanted {
+                Some(p) => s.pane.as_ref().is_some_and(|x| &x.id == p),
+                None => s.working_in.as_deref() == Some(n.as_str()) || s.project.as_deref() == Some(n.as_str()),
+            })
+            .map(Some)
+            .ok_or_else(|| "that agent isn't running any more".to_string())
+            .or_else(|e| if pane_wanted.is_some() { Err(e) } else { Ok(None) })
+    })
+    .await
+    .map_err(err)??;
+    let (run, how) = match (found, req.existing.as_deref()) {
+        (Some(s), Some("send")) => {
+            let pane = s.pane.clone().expect("filtered on pane");
+            let agent = if s.agent == "codex" { start::Agent::Codex } else { start::Agent::Claude };
+            let (sid, text, ag, root2) = (s.session_id.clone(), prompt.clone(), s.agent, app.root.clone());
+            tauri::async_runtime::spawn_blocking(move || deliver(&root2, &data, &sid, ag, &text)).await.map_err(err)??;
+            let run = start::Run { agent, mode: req.mode, target: pane.target.clone(), pane: Some(pane.id), started_at: now_utc(), base: hotswap_core::check::head(&app.root.join(&name)), sent_back_at: None, dirty_at_start: hotswap_core::check::uncommitted_paths(&app.root.join(&name)) };
+            (run, "Gave the task to the running")
+        }
+        (Some(s), _) => {
+            let pane = s.pane.clone().expect("filtered on pane");
+            return Ok(Started { run: None, offer: Some(Offer { session_id: s.session_id, agent: s.agent, name: s.name.unwrap_or(s.id), pane: pane.id, target: pane.target }) });
+        }
+        (None, _) => {
+            // A new session's first message gets the prefix the other deliveries add.
+            let (n, p) = (name.clone(), format!("[Hot Swap] {prompt}"));
+            let run = tauri::async_runtime::spawn_blocking(move || start::start(&dir, &n, req.agent, req.mode, &p, model.as_deref())).await.map_err(err)?.map_err(err)?;
+            (run, "Started")
+        }
+    };
+    // The card moves to Running (D44): an agent is on it now. Its handoff moves it to Review.
+    if !external {
+        mark_running(&app.root.join(&name), active.item_id.as_deref());
+    }
+    let mut store = app.store.lock().map_err(err)?;
+    if let Some(a) = store.state.active.as_mut().filter(|a| a.project_id == active.project_id && a.item_id == active.item_id) {
+        a.run = Some(run.clone());
+        a.feedback = None;
+    }
+    store.save().map_err(err)?;
+    let agent = run.agent.key();
+    store
+        .append_history(&HistoryEntry {
+            at: now_utc(),
+            actor: "me".into(),
+            project_id: active.project_id,
+            item_id: active.item_id,
+            tried: format!("{how} {agent} on: {}", active.label),
+            outcome: String::new(),
+            next: String::new(),
+            link: Some(format!("tmux {}", run.target)),
+        })
+        .map_err(err)?;
+    Ok(Started { run: Some(run), offer: None })
+}
+
+#[derive(Deserialize)]
+struct SideRun {
+    project_id: String,
+    agent: hotswap_core::start::Agent,
+    mode: hotswap_core::start::Mode,
+    objective: String,
+}
+
+/// Start an agent on a task outside the active slot (D31: setting up a plan): it runs in the
+/// project's tmux window like any Start and shows up with the project's sessions, but has no
+/// Review; its handoff lands in the project's history.
+#[tauri::command]
+async fn start_side(app: State<'_, App>, req: SideRun) -> Res<String> {
+    use hotswap_core::start;
+    let (name, external, model) = {
+        let store = app.store.lock().map_err(err)?;
+        let (name, meta) = store.by_id(&req.project_id).ok_or("unknown project")?;
+        let agent = req.agent.key();
+        (name.clone(), meta.external, store.state.settings.agent_models.get(agent).cloned())
+    };
+    let dir = app.root.join(&name);
+    let cli = cli_path();
+    let skill = {
+        let st = hotswap_core::skill::status(&home(), &cli);
+        st.current && if req.agent.harness() == "codex" { st.codex } else { st.claude }
+    };
+    let _ = hotswap_core::skill::ensure_template();
+    let objective = req.objective.replace("{template}", &hotswap_core::skill::template_path());
+    let prompt = format!("[Hot Swap] {}", start::prompt(&name, &objective, None, external, &cli, None, skill));
+    let (n, agent, mode) = (name.clone(), req.agent, req.mode);
+    let run = tauri::async_runtime::spawn_blocking(move || start::start(&dir, &n, agent, mode, &prompt, model.as_deref())).await.map_err(err)?.map_err(err)?;
+    let who = req.agent.key();
+    app.store
+        .lock()
+        .map_err(err)?
+        .append_history(&HistoryEntry {
+            at: now_utc(),
+            actor: "me".into(),
+            project_id: req.project_id,
+            item_id: None,
+            tried: format!("Started {who} on: {}", req.objective),
+            outcome: String::new(),
+            next: String::new(),
+            link: Some(format!("tmux {}", run.target)),
+        })
+        .map_err(err)?;
+    Ok(format!("Started {who} in tmux {}", run.target))
+}
+
+/// The `hotswap` command agents use: this binary (it runs `log`/`ask` and exits).
+fn cli_path() -> String {
+    hotswap_core::cli::exe_path().unwrap_or_else(|| "hotswap".into())
+}
+
+fn home() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+/// Which of tmux, git, Claude Code and Codex are installed (H1).
+#[tauri::command]
+async fn check_deps() -> hotswap_core::deps::Deps {
+    hotswap_core::deps::check(&home())
+}
+
+/// The models each agent can be started with, for the pickers.
+#[tauri::command]
+fn agent_models() -> hotswap_core::models::Models {
+    hotswap_core::models::list(&home())
+}
+
+/// Whether the `hotswap` agent skill is installed for Claude Code and Codex, and current.
+#[tauri::command]
+fn skill_status() -> hotswap_core::skill::SkillStatus {
+    hotswap_core::skill::status(&home(), &cli_path())
+}
+
+/// Install (or update) the `hotswap` agent skill. Only from the Settings button.
+#[tauri::command]
+fn install_skill() -> Res<hotswap_core::skill::SkillStatus> {
+    hotswap_core::skill::install(&home(), &cli_path()).map_err(err)
+}
+
+/// The active run and its project folder, or an error when there's nothing to review.
+fn active_run(app: &State<'_, App>) -> Res<(hotswap_core::QueueRef, hotswap_core::start::Run, String, bool)> {
+    let store = app.store.lock().map_err(err)?;
+    let active = store.state.active.clone().ok_or("nothing in the active slot")?;
+    let run = active.run.clone().ok_or("the active item hasn't been started")?;
+    let (name, meta) = store.by_id(&active.project_id).ok_or("unknown project")?;
+    Ok((active, run, name.clone(), meta.external))
+}
+
+/// What the active run left: its handoffs this round, commits since start, uncommitted files.
+#[tauri::command]
+async fn get_review(app: State<'_, App>) -> Res<hotswap_core::review::Review> {
+    let (active, run, name, _) = active_run(&app)?;
+    let history = app.store.lock().map_err(err)?.history();
+    let dir = app.root.join(name);
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::review::review(&dir, &history, &active.project_id, &run))
+        .await
+        .map_err(err)
+}
+
+/// A card in Review that isn't the active run (the queue moved on, D45): its review as it was
+/// at the newest handoff for it, if one was kept (F7).
+#[tauri::command]
+fn item_review(app: State<'_, App>, project_id: String, item: String) -> Res<Option<hotswap_core::review::Snapshot>> {
+    let snaps = app.store.lock().map_err(err)?.reviews();
+    Ok(hotswap_core::review::latest(&snaps, &project_id, &item).cloned())
+}
+
+#[derive(Serialize)]
+struct SquadView {
+    tickets: Vec<hotswap_core::squad::Ticket>,
+    events: Vec<hotswap_core::squad::Event>,
+}
+
+fn squad_of(app: &State<'_, App>, id: &str) -> Res<hotswap_core::squad::Squad> {
+    let store = app.store.lock().map_err(err)?;
+    let (name, _) = store.by_id(id).ok_or("unknown project")?;
+    Ok(hotswap_core::squad::Squad::new(store.dir(), id, &app.root.join(name)))
+}
+
+/// The project's Squad: tickets and the last 80 log lines.
+#[tauri::command]
+async fn get_squad(app: State<'_, App>, id: String) -> Res<SquadView> {
+    let sq = squad_of(&app, &id)?;
+    tauri::async_runtime::spawn_blocking(move || SquadView { tickets: sq.tickets(), events: sq.events(80) }).await.map_err(err)
+}
+
+/// A message from the user to the squad's lead: into the log (the lead reads it with
+/// `hotswap squad inbox`), and straight to the lead's session when one is given.
+#[tauri::command]
+async fn squad_say(app: State<'_, App>, id: String, text: String, session_id: Option<String>) -> Res<Option<String>> {
+    let text = text.trim().to_string();
+    if text.is_empty() {
+        return Err("nothing to send".into());
+    }
+    squad_of(&app, &id)?.post("you", "", "say", &text).map_err(err)?;
+    let Some(sid) = session_id else { return Ok(None) };
+    let (root, data) = (app.root.clone(), data_dir(&app)?);
+    let agent = hotswap_core::sessions::list(&root, 0).into_iter().find(|s| s.session_id == sid).map(|s| s.agent).unwrap_or_else(|| "claude".into());
+    // Every delivery adds the `[Hot Swap]` prefix.
+    let msg = format!("Squad message from the user: {text}");
+    let sent = tauri::async_runtime::spawn_blocking(move || deliver(&root, &data, &sid, &agent, &msg)).await.map_err(err)??;
+    Ok(Some(sent.via.to_string()))
+}
+
+#[derive(Deserialize)]
+struct SquadDecision {
+    id: String,
+    job: String,
+    /// accept | back | clean
+    action: String,
+    #[serde(default)]
+    note: String,
+    /// Accept: also mark the ticket's plan item Done (own projects only).
+    #[serde(default)]
+    mark_done: bool,
+}
+
+/// The user's per-ticket review (D9d). Accept commits the worktree and merges it into the
+/// checkout (only when that's clean; never for external projects). Send back reruns the worker
+/// with the note. Clean drops a ticket's worktree and branch.
+#[tauri::command]
+async fn squad_decide(app: State<'_, App>, d: SquadDecision) -> Res<String> {
+    let (name, external) = {
+        let store = app.store.lock().map_err(err)?;
+        let (name, meta) = store.by_id(&d.id).ok_or("unknown project")?;
+        (name.clone(), meta.external)
+    };
+    let sq = squad_of(&app, &d.id)?;
+    let cli = cli_path();
+    let dir = app.root.join(&name);
+    let job = d.job.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Res<String> {
+        match d.action.as_str() {
+            "accept" => {
+                if external {
+                    return Err(format!("{name} is external (not yours): Hot Swap won't merge into it. The branch is kept."));
+                }
+                let item = sq.load(&job).map_err(err)?.item_id;
+                let sha = sq.accept(&job, "me").map_err(err)?;
+                let mut msg = format!("Merged {job} ({sha})");
+                if let (true, Some(item)) = (d.mark_done, item) {
+                    let id = item.rsplit('#').next().unwrap_or(&item).to_string();
+                    if let Some(it) = records::read(&dir).items.into_iter().find(|i| i.id == id) {
+                        match records::set_status(&dir, &it.source, &it.id, it.line, records::Status::Done, None) {
+                            Ok(_) => msg.push_str(&format!("; {id} marked done{}", commit_note(&dir, &it.source, &id, records::Status::Done, &format!("plan: {id} done")))),
+                            Err(e) => msg.push_str(&format!("; couldn't mark {id} done: {e}")),
+                        }
+                    }
+                }
+                Ok(msg)
+            }
+            "back" => {
+                sq.send_back(&job, &d.note, "me").map_err(err)?;
+                let log = sq.dir.join("runner.log");
+                hotswap_core::squad::spawn_run(&cli, &name, &job, None, &log).map_err(err)?;
+                Ok(format!("Sent {job} back; its worker is running again"))
+            }
+            "clean" => {
+                sq.clean(&job).map_err(err)?;
+                Ok(format!("Removed {job}'s worktree and branch"))
+            }
+            other => Err(format!("unknown action {other}")),
+        }
+    })
+    .await
+    .map_err(err)?
+}
+
+/// What a Squad batch would start from: branch, HEAD and uncommitted files (D4), for the
+/// Run together preview.
+#[tauri::command]
+async fn get_base(app: State<'_, App>, id: String) -> Res<Option<hotswap_core::check::Base>> {
+    let dir = {
+        let store = app.store.lock().map_err(err)?;
+        app.root.join(&store.by_id(&id).ok_or("unknown project")?.0)
+    };
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::check::base(&dir)).await.map_err(err)
+}
+
+#[derive(Deserialize)]
+struct Decision {
+    accept: bool,
+    note: String,
+    /// Accept: also mark the plan item Done (own projects only).
+    #[serde(default)]
+    mark_done: bool,
+    /// Send back: the run's live session, to deliver the note to. None = it has ended, so the
+    /// note waits for the next Start.
+    session_id: Option<String>,
+}
+
+/// The user's review decision on the active run. Accept logs it, optionally ticks the plan item,
+/// and empties the slot (the next item waits for you). Send back delivers the note and keeps
+/// the run. Neither commits, merges or touches git.
+#[tauri::command]
+async fn decide_run(app: State<'_, App>, d: Decision) -> Res<String> {
+    let (active, run, name, external) = active_run(&app)?;
+    let note = d.note.trim().to_string();
+    if !d.accept && note.is_empty() {
+        return Err("say what to change before sending it back".into());
+    }
+    let mut said = String::new();
+    let mut marked = None;
+    if d.accept && d.mark_done && !external {
+        if let Some((source, id)) = active.item_id.as_deref().and_then(|k| k.split_once('#')) {
+            let dir = app.root.join(&name);
+            let item = records::read(&dir).items.into_iter().find(|i| i.source == source && i.id == id);
+            match item {
+                // A card still in To do wasn't this run's (a reused id, say): never tick it.
+                Some(i) if i.status == records::Status::Ready => said = format!(" {id} is still in To do in {source}; plan left as is."),
+                Some(i) if i.status != records::Status::Done => {
+                    records::set_status(&dir, source, id, i.line, records::Status::Done, None).map_err(err)?;
+                    said = format!(" {id} marked done in {source}{}.", commit_note(&dir, source, id, records::Status::Done, &format!("plan: {id} done")));
+                    marked = Some(format!("{source}#{id}"));
+                }
+                Some(_) => {}
+                None => said = format!(" {id} wasn't found in {source}; plan left as is."),
+            }
+        }
+    }
+    if !d.accept {
+        if let Some(sid) = &d.session_id {
+            let (root, data) = (app.root.clone(), data_dir(&app)?);
+            let agent = run.agent.harness();
+            // Name the card: a session may have worked on several.
+            let card = active.item_id.as_deref().and_then(|k| k.split('#').nth(1)).map(|id| format!(" ({id})")).unwrap_or_default();
+            let text = format!("Review: sent back{card}. {note}");
+            let sid = sid.clone();
+            let sent = tauri::async_runtime::spawn_blocking(move || deliver(&root, &data, &sid, agent, &text)).await.map_err(err)??;
+            said = format!(" Sent to the session ({}).", sent.via);
+        } else {
+            said = " Its session has ended: Start again and the new run gets the note.".into();
+        }
+    }
+    let mut store = app.store.lock().map_err(err)?;
+    if let Some(a) = store.state.active.as_mut().filter(|a| a.project_id == active.project_id && a.item_id == active.item_id) {
+        if d.accept {
+            store.state.undo = Some((a.clone(), marked));
+            store.state.active = None;
+        } else if d.session_id.is_some() {
+            if let Some(r) = a.run.as_mut() {
+                r.sent_back_at = Some(now_utc());
+            }
+        } else {
+            a.run = None;
+            a.feedback = Some(note.clone());
+        }
+    }
+    store.save().map_err(err)?;
+    let range = match (&run.base, hotswap_core::check::head(&app.root.join(&name))) {
+        (Some(b), Some(h)) if *b != h => Some(format!("{}..{}", &b[..b.len().min(9)], &h[..h.len().min(9)])),
+        _ => None,
+    };
+    store
+        .append_history(&HistoryEntry {
+            at: now_utc(),
+            actor: "me".into(),
+            project_id: active.project_id,
+            item_id: active.item_id,
+            tried: format!("{}: {}", if d.accept { "Accepted" } else { "Sent back" }, active.label),
+            outcome: note,
+            next: String::new(),
+            link: range,
+        })
+        .map_err(err)?;
+    Ok(format!("{}.{said}", if d.accept { "Accepted" } else { "Sent back" }))
+}
+
+/// Undo the last Accept: the item goes back in the active slot with its run (whatever is
+/// there now goes to the front of the queue), and its plan line back to review if the accept
+/// marked it done.
+#[tauri::command]
+async fn undo_accept(app: State<'_, App>) -> Res<String> {
+    let mut store = app.store.lock().map_err(err)?;
+    let (item, marked) = store.state.undo.take().ok_or("nothing to undo")?;
+    let mut said = String::new();
+    if let Some((source, id)) = marked.as_deref().and_then(|k| k.split_once('#')) {
+        if let Some(name) = store.by_id(&item.project_id).map(|(n, _)| n.clone()) {
+            let dir = app.root.join(&name);
+            if let Some(i) = records::read(&dir).items.into_iter().find(|i| i.source == source && i.id == id && i.status == records::Status::Done) {
+                records::set_status(&dir, source, id, i.line, records::Status::Review, None).map_err(err)?;
+                said = format!(" {id} back to review in {source}{}.", commit_note(&dir, source, id, records::Status::Review, &format!("plan: {id} back to review")));
+            }
+        }
+    }
+    if let Some(cur) = store.state.active.take() {
+        store.state.queue.insert(0, hotswap_core::QueueRef { run: None, ..cur });
+    }
+    store.state.queue.retain(|r| !(r.project_id == item.project_id && r.item_id == item.item_id));
+    let label = item.label.clone();
+    store.state.active = Some(item);
+    store.save().map_err(err)?;
+    Ok(format!("Undid the accept: {}.{said}", short_label(&label)))
+}
+
+/// Commit an Accept's plan line by itself (the user chose this, D19), and say how it went.
+/// Mark a plan item (`source#id`) `(doing)` when an agent starts on it, unless it's already
+/// running, in review or done. Best effort: a moved or missing line is left alone.
+fn mark_running(dir: &std::path::Path, item_key: Option<&str>) {
+    use records::Status;
+    let Some((source, id)) = item_key.and_then(|k| k.split_once('#')) else { return };
+    let item = records::read(dir).items.into_iter().find(|i| i.source == source && i.id == id);
+    if let Some(i) = item.filter(|i| matches!(i.status, Status::Ready | Status::Blocked)) {
+        let _ = records::set_status(dir, source, id, i.line, Status::InProgress, None);
+    }
+}
+
+fn commit_note(dir: &std::path::Path, source: &str, id: &str, status: records::Status, message: &str) -> String {
+    match records::commit_status(dir, source, id, status, message) {
+        Ok(Some(hash)) => format!(", committed ({hash})"),
+        Ok(None) => String::new(),
+        Err(e) => format!(" (not committed: {e})"),
+    }
+}
+
+fn short_label(s: &str) -> String {
+    if s.chars().count() > 50 { format!("{}…", s.chars().take(50).collect::<String>()) } else { s.to_string() }
+}
+
+/// Questions agents have left that you haven't answered or dismissed.
+#[tauri::command]
+fn get_questions(app: State<'_, App>) -> Res<Vec<Question>> {
+    let store = app.store.lock().map_err(err)?;
+    Ok(store.questions().into_iter().filter(|q| q.answer.is_none()).collect())
+}
+
+/// Answer (or, with empty text, dismiss) a question. An answer is also sent to the asking
+/// session; returns how, if it was.
+#[tauri::command]
+async fn answer_question(app: State<'_, App>, id: String, text: String) -> Res<Option<&'static str>> {
+    let question = {
+        let store = app.store.lock().map_err(err)?;
+        store.questions().into_iter().find(|q| q.id == id && q.answer.is_none()).ok_or("already answered")?
+    };
+    let root = app.root.clone();
+    let data = data_dir(&app)?;
+    let answer = text.trim().to_string();
+    let via = match question.session_id.clone() {
+        Some(session) if !answer.is_empty() => {
+            // The agent asked it, so a short reference is enough to match the answer up.
+            let q: String = question.text.chars().take(60).collect();
+            let more = if question.text.chars().count() > 60 { "…" } else { "" };
+            let message = format!("Answer to \u{201c}{q}{more}\u{201d}: {answer}");
+            let agent = question.actor.clone();
+            let sent = tauri::async_runtime::spawn_blocking(move || deliver(&root, &data, &session, &agent, &message))
+                .await
+                .map_err(err)??;
+            Some(sent.via)
+        }
+        _ => None,
+    };
+    app.store.lock().map_err(err)?.answer(&id, &answer).map_err(err)?;
+    Ok(via)
+}
+
+/// Whether the inbox hook is in the user's Claude settings (messages to busy sessions need it).
+#[tauri::command]
+fn inbox_hook_installed() -> bool {
+    hotswap_core::integrations::status(&home()).hook
+}
+
+/// The usage-meter status line and message hook: set up in Claude's settings or not.
+#[tauri::command]
+fn integrations_status() -> hotswap_core::integrations::Integrations {
+    hotswap_core::integrations::status(&home())
+}
+
+/// Only from the Settings buttons (the user confirms there): write the script and edit
+/// `~/.claude/settings.json`.
+#[tauri::command]
+fn install_statusline(app: State<'_, App>) -> Res<hotswap_core::integrations::Integrations> {
+    let data = data_dir(&app)?;
+    hotswap_core::integrations::install_statusline(&home(), &data).map_err(err)
+}
+
+#[tauri::command]
+fn install_hook(app: State<'_, App>) -> Res<hotswap_core::integrations::Integrations> {
+    let data = data_dir(&app)?;
+    hotswap_core::integrations::install_hook(&home(), &data).map_err(err)
+}
+
+/// Plan usage for Claude (status line side file) and Codex (its session logs).
+#[tauri::command]
+fn get_usage(app: State<'_, App>) -> Res<hotswap_core::usage::AllUsage> {
+    let dir = app.store.lock().map_err(err)?.dir().to_path_buf();
+    Ok(hotswap_core::usage::read_all(&dir))
+}
+
+/// Switch tmux to a session's pane. Types nothing into it.
+#[tauri::command]
+fn focus_pane(pane: String) -> Res<()> {
+    hotswap_core::sessions::focus_pane(&pane).map_err(err)
+}
+
+#[tauri::command]
+fn get_settings(app: State<'_, App>) -> Res<hotswap_core::Settings> {
+    Ok(app.store.lock().map_err(err)?.state.settings.clone())
+}
+
+#[tauri::command]
+fn set_settings(app: State<'_, App>, settings: hotswap_core::Settings) -> Res<()> {
+    let mut store = app.store.lock().map_err(err)?;
+    store.state.settings = settings;
+    store.save().map_err(err)
+}
+
+#[derive(Deserialize)]
+struct StatusChange {
+    project_id: String,
+    source: String,
+    item_id: String,
+    line: usize,
+    status: records::Status,
+    note: Option<String>,
+}
+
+/// The one repo write: a checklist line's status, from a kanban drag.
+#[tauri::command]
+async fn set_item_status(app: State<'_, App>, change: StatusChange) -> Res<records::WorkItem> {
+    let store = app.store.lock().map_err(err)?;
+    let (name, meta) = store.by_id(&change.project_id).ok_or("unknown project")?;
+    if meta.external {
+        return Err(format!("{name} is marked external (not yours): Hot Swap won't write to it"));
+    }
+    let dir = app.root.join(name);
+    records::set_status(&dir, &change.source, &change.item_id, change.line, change.status, change.note.as_deref())
+        .map_err(err)
+}
+
+#[derive(Deserialize)]
+struct NewCard {
+    project_id: String,
+    source: String,
+    /// None: a checklist without `##` phases.
+    phase: Option<String>,
+    title: String,
+    status: records::Status,
+    /// How many items the kanban showed in that phase, so a stale view can't misplace the card.
+    expect_items: usize,
+}
+
+/// The other repo write (decision 0003): a new card at the end of a phase, from the kanban.
+#[tauri::command]
+async fn add_item(app: State<'_, App>, card: NewCard) -> Res<records::WorkItem> {
+    let store = app.store.lock().map_err(err)?;
+    let (name, meta) = store.by_id(&card.project_id).ok_or("unknown project")?;
+    if meta.external {
+        return Err(format!("{name} is marked external (not yours): Hot Swap won't write to it"));
+    }
+    let dir = app.root.join(name);
+    // Ids this project has used before (history, console, a sent-back note): a new card skips
+    // them, so it can't pick up a removed card's run, review or queue entry.
+    let mut used: Vec<String> = store.history().into_iter().filter(|h| h.project_id == card.project_id).filter_map(|h| h.item_id).collect();
+    let in_project = |r: &hotswap_core::QueueRef| r.project_id == card.project_id;
+    used.extend(store.state.active.iter().chain(store.state.queue.iter()).filter(|r| in_project(r)).filter_map(|r| r.item_id.clone()));
+    records::add_item_avoiding(&dir, &card.source, card.phase.as_deref(), &card.title, card.status, None, card.expect_items, &used).map_err(err)
+}
+
+#[derive(Deserialize)]
+struct PhaseMove {
+    project_id: String,
+    source: String,
+    item_id: String,
+    line: usize,
+    to_phase: String,
+}
+
+/// A card to the end of another phase of its file, from the kanban (decision 0003).
+#[tauri::command]
+async fn move_item(app: State<'_, App>, change: PhaseMove) -> Res<records::WorkItem> {
+    let store = app.store.lock().map_err(err)?;
+    let (name, meta) = store.by_id(&change.project_id).ok_or("unknown project")?;
+    if meta.external {
+        return Err(format!("{name} is marked external (not yours): Hot Swap won't write to it"));
+    }
+    let dir = app.root.join(name);
+    let moved = records::move_item(&dir, &change.source, &change.item_id, change.line, &change.to_phase).map_err(err)?;
+    let mut store = store;
+    follow_id(&mut store, &change.project_id, &change.source, &change.item_id, &moved.id)?;
+    Ok(moved)
+}
+
+#[derive(Deserialize)]
+struct ItemRemoval {
+    project_id: String,
+    source: String,
+    item_id: String,
+    line: usize,
+}
+
+#[tauri::command]
+async fn remove_item(app: State<'_, App>, change: ItemRemoval) -> Res<()> {
+    let store = app.store.lock().map_err(err)?;
+    let (name, meta) = store.by_id(&change.project_id).ok_or("unknown project")?;
+    if meta.external {
+        return Err(format!("{name} is marked external (not yours): Hot Swap won't write to it"));
+    }
+    records::remove_item(&app.root.join(name), &change.source, &change.item_id, change.line).map_err(err)
+}
+
+/// A card that took a new id (it changed phase): the console's refs to it follow.
+fn follow_id(store: &mut hotswap_core::Store, project_id: &str, source: &str, old: &str, new: &str) -> Res<()> {
+    if old == new {
+        return Ok(());
+    }
+    let (from, to) = (format!("{source}#{old}"), format!("{source}#{new}"));
+    let st = &mut store.state;
+    let mut hit = false;
+    for r in st.queue.iter_mut().chain(st.active.iter_mut()) {
+        if r.project_id == project_id && r.item_id.as_deref() == Some(from.as_str()) {
+            r.item_id = Some(to.clone());
+            if let Some(rest) = r.label.strip_prefix(old) {
+                r.label = format!("{new}{rest}");
+            }
+            hit = true;
+        }
+    }
+    if hit {
+        store.save().map_err(err)?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Reorder {
+    project_id: String,
+    source: String,
+    item_id: String,
+    line: usize,
+    target_id: String,
+    target_line: usize,
+    after: bool,
+    /// Set when the card was dropped in another column.
+    status: Option<records::Status>,
+}
+
+/// Drag to reorder (D23): the card goes just before or after another card of its file.
+#[tauri::command]
+async fn reorder_item(app: State<'_, App>, change: Reorder) -> Res<records::WorkItem> {
+    let mut store = app.store.lock().map_err(err)?;
+    let (name, meta) = store.by_id(&change.project_id).ok_or("unknown project")?;
+    if meta.external {
+        return Err(format!("{name} is marked external (not yours): Hot Swap won't write to it"));
+    }
+    let dir = app.root.join(name);
+    let moved = records::reorder_item(&dir, &change.source, &change.item_id, change.line, &change.target_id, change.target_line, change.after, change.status).map_err(err)?;
+    follow_id(&mut store, &change.project_id, &change.source, &change.item_id, &moved.id)?;
+    Ok(moved)
+}
+
+#[derive(Deserialize)]
+struct ActivePhase {
+    project_id: String,
+    source: String,
+    phase: String,
+}
+
+/// Right-click a phase tab › Set as active phase (D18): rewrites the `Active phase:` line.
+#[tauri::command]
+async fn set_active_phase(app: State<'_, App>, change: ActivePhase) -> Res<()> {
+    let store = app.store.lock().map_err(err)?;
+    let (name, meta) = store.by_id(&change.project_id).ok_or("unknown project")?;
+    if meta.external {
+        return Err(format!("{name} is marked external (not yours): Hot Swap won't write to it"));
+    }
+    records::set_active_phase(&app.root.join(name), &change.source, &change.phase).map_err(err)
+}
+
+/// Open a terminal on the tmux window an agent's pane is in (D38), at `cols`×`rows`. Output
+/// goes to `on_data` as raw bytes; `{"end":true}` when the view's client has exited.
+#[tauri::command]
+fn term_open(app: State<'_, App>, pane: String, cols: u16, rows: u16, on_data: tauri::ipc::Channel) -> Res<u32> {
+    use hotswap_core::term::Event;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use tauri::ipc::InvokeResponseBody;
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let term = hotswap_core::term::open(&pane, cols, rows, move |e| {
+        let _ = on_data.send(match e {
+            Event::Data(d) => InvokeResponseBody::Raw(d.to_vec()),
+            Event::End => InvokeResponseBody::Json(r#"{"end":true}"#.into()),
+        });
+    })
+    .map_err(err)?;
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    app.terms.lock().map_err(err)?.insert(id, term);
+    Ok(id)
+}
+
+#[tauri::command]
+fn term_write(app: State<'_, App>, id: u32, data: String) -> Res<()> {
+    let mut terms = app.terms.lock().map_err(err)?;
+    terms.get_mut(&id).ok_or("terminal closed")?.write(data.as_bytes()).map_err(err)
+}
+
+/// An image pasted into a terminal (H4): the bytes arrive raw (no base64), the extension in the
+/// `x-ext` header. Saved to a temp file; the path is what the agent gets, as if it were dropped.
+#[tauri::command]
+fn save_pasted_image(request: tauri::ipc::Request<'_>) -> Res<String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("no image data".into()) };
+    let ext = request.headers().get("x-ext").and_then(|v| v.to_str().ok()).unwrap_or("png");
+    hotswap_core::pasted::save(bytes, ext).map(|p| p.display().to_string()).map_err(err)
+}
+
+#[tauri::command]
+fn term_resize(app: State<'_, App>, id: u32, cols: u16, rows: u16) -> Res<()> {
+    let terms = app.terms.lock().map_err(err)?;
+    terms.get(&id).ok_or("terminal closed")?.resize(cols, rows).map_err(err)
+}
+
+/// Close the view: its tmux client exits and its viewer session goes with it.
+#[tauri::command]
+fn term_close(app: State<'_, App>, id: u32) -> Res<()> {
+    let term = app.terms.lock().map_err(err)?.remove(&id);
+    drop(term);
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct PhaseEdit {
+    project_id: String,
+    source: String,
+    /// add: the phase to put it after (None: end of file); rename/remove: the phase.
+    phase: Option<String>,
+    /// add/rename: the new name.
+    #[serde(default)]
+    name: String,
+}
+
+/// Right-click a phase tab › Add / Rename / Remove or Archive (D34). Card ids never change.
+/// Returns what happened: added, renamed, removed or archived.
+#[tauri::command]
+async fn edit_phase(app: State<'_, App>, action: String, change: PhaseEdit) -> Res<String> {
+    let store = app.store.lock().map_err(err)?;
+    let (name, meta) = store.by_id(&change.project_id).ok_or("unknown project")?;
+    if meta.external {
+        return Err(format!("{name} is marked external (not yours): Hot Swap won't write to it"));
+    }
+    let dir = app.root.join(name);
+    let phase = change.phase.as_deref();
+    match (action.as_str(), phase) {
+        ("add", _) => records::add_phase(&dir, &change.source, phase, &change.name).map(|_| "added".into()),
+        ("rename", Some(p)) => records::rename_phase(&dir, &change.source, p, &change.name).map(|_| "renamed".into()),
+        ("remove", Some(p)) => records::remove_phase(&dir, &change.source, p).map(|r| if r == records::Removed::Archived { "archived" } else { "removed" }.into()),
+        _ => return Err("unknown phase edit".into()),
+    }
+    .map_err(err)
+}
+
+#[derive(Deserialize)]
+struct TitleChange {
+    project_id: String,
+    source: String,
+    item_id: String,
+    line: usize,
+    title: String,
+}
+
+/// Double-click a card › edit its text (D17): the title after its id, nothing else on the line.
+#[tauri::command]
+async fn set_item_title(app: State<'_, App>, change: TitleChange) -> Res<records::WorkItem> {
+    let store = app.store.lock().map_err(err)?;
+    let (name, meta) = store.by_id(&change.project_id).ok_or("unknown project")?;
+    if meta.external {
+        return Err(format!("{name} is marked external (not yours): Hot Swap won't write to it"));
+    }
+    records::set_title(&app.root.join(name), &change.source, &change.item_id, change.line, &change.title).map_err(err)
+}
+
+#[derive(Deserialize)]
+struct ItemReview {
+    project_id: String,
+    source: String,
+    item_id: String,
+    line: usize,
+    accept: bool,
+    note: String,
+    /// Send back: the session to give the note to (the squad lead, or the agent working in
+    /// the project). None = the front end queues the item with the note instead.
+    session_id: Option<String>,
+}
+
+/// Review a plan item in Review that has no run of its own (a squad item the lead merged):
+/// Accept ticks it Done and commits that line (D19); Send back puts it In progress and gives
+/// the note to the session. Both are logged.
+#[tauri::command]
+async fn review_item(app: State<'_, App>, r: ItemReview) -> Res<String> {
+    let name = {
+        let store = app.store.lock().map_err(err)?;
+        let (name, meta) = store.by_id(&r.project_id).ok_or("unknown project")?;
+        if meta.external {
+            return Err(format!("{name} is marked external (not yours): Hot Swap won't write to it"));
+        }
+        name.clone()
+    };
+    let note = r.note.trim().to_string();
+    if !r.accept && note.is_empty() {
+        return Err("say what to change before sending it back".into());
+    }
+    let dir = app.root.join(&name);
+    let id = r.item_id.clone();
+    let mut said = if r.accept {
+        records::set_status(&dir, &r.source, &id, r.line, records::Status::Done, None).map_err(err)?;
+        format!("{id} done{}.", commit_note(&dir, &r.source, &id, records::Status::Done, &format!("plan: {id} done")))
+    } else {
+        records::set_status(&dir, &r.source, &id, r.line, records::Status::InProgress, None).map_err(err)?;
+        format!("{id} sent back.")
+    };
+    if let (false, Some(sid)) = (r.accept, &r.session_id) {
+        let (root, data) = (app.root.clone(), data_dir(&app)?);
+        let text = format!("Review: sent back ({id}). {note}");
+        let sid = sid.clone();
+        let sent = tauri::async_runtime::spawn_blocking(move || deliver(&root, &data, &sid, "claude", &text)).await.map_err(err)??;
+        said.push_str(&format!(" Sent to the session ({}).", sent.via));
+    }
+    // Deciding an item here also settles the active slot when that slot holds this very item
+    // (a single run, not a squad): Accept frees it (Undo accept brings it back), and a send-back
+    // frees it too, since the item re-enters the queue with the note and starts from there.
+    // Without this the finished run sat in the slot after the item was accepted.
+    {
+        let key = format!("{}#{id}", r.source);
+        let mut store = app.store.lock().map_err(err)?;
+        let holds = store.state.active.as_ref().is_some_and(|a| a.project_id == r.project_id && a.item_id.as_deref() == Some(&key) && a.squad.is_none());
+        if holds {
+            if let Some(a) = store.state.active.take() {
+                if r.accept {
+                    store.state.undo = Some((a, Some(key)));
+                }
+            }
+            store.save().map_err(err)?;
+        }
+    }
+    app.store.lock().map_err(err)?.append_history(&HistoryEntry {
+        at: now_utc(),
+        actor: "me".into(),
+        project_id: r.project_id,
+        item_id: Some(format!("{}#{id}", r.source)),
+        tried: format!("{}: {id}", if r.accept { "Accepted" } else { "Sent back" }),
+        outcome: note,
+        next: String::new(),
+        link: None,
+    }).map_err(err)?;
+    Ok(said)
+}
+
+#[derive(Deserialize)]
+struct NewEntry {
+    actor: String,
+    project_id: String,
+    item_id: Option<String>,
+    tried: String,
+    outcome: String,
+    next: String,
+    link: Option<String>,
+}
+
+#[tauri::command]
+fn add_history(app: State<'_, App>, entry: NewEntry) -> Res<HistoryEntry> {
+    if entry.tried.trim().is_empty() {
+        return Err("say what was tried or changed".into());
+    }
+    let store = app.store.lock().map_err(err)?;
+    store.by_id(&entry.project_id).ok_or("unknown project")?;
+    let e = HistoryEntry {
+        at: now_utc(),
+        actor: entry.actor,
+        project_id: entry.project_id,
+        item_id: entry.item_id.filter(|s| !s.is_empty()),
+        tried: entry.tried.trim().into(),
+        outcome: entry.outcome.trim().into(),
+        next: entry.next.trim().into(),
+        link: entry.link.filter(|s| !s.trim().is_empty()),
+    };
+    store.append_history(&e).map_err(err)?;
+    Ok(e)
+}
+
