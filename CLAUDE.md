@@ -1,0 +1,61 @@
+# Hot Swap (Nick's fork): notes for agents
+
+Fork of Seglectic/HotSwap: `origin` = npolanosky/HotSwap (push here), `upstream` =
+Seglectic/HotSwap. Work on branch `web-server` (or a branch off it); `main` tracks upstream.
+The plan, progress log and decisions are in `plan/` (Hot Swap's own format,
+docs/plan-template.md). This file and `plan/` are fork-only: keep them out of upstream PRs.
+Keep code changes upstream-friendly: small hooks in existing files, new logic in new modules,
+the surrounding style (terse comments that say why).
+
+## Safety (this machine: harbor, Ubuntu 24.04)
+
+- `kill -SIG -<pgid>` (procps-ng 4.0.4) runs as kill(-1): it kills EVERY process Nick owns,
+  his tmux session included. Always `kill -s SIG -- -<pgid>`. Never `pkill`, `killall` or
+  `pkill -f`. Stop only processes you started, by the PID you saved when starting them.
+- The live server is not yours to touch: no `systemctl --user … hotswap-web`, nothing under
+  `~/.local/share/hotswap-web/`, nothing on port 8655. Don't run `tools/web/publish.sh` or
+  `install.sh` unless Nick asks for a release.
+- Never point a test server at the real data (`~/.local/share/hotswap`) or real projects: use
+  `HOTSWAP_DATA` and `HOTSWAP_ROOT` on a fixture (below).
+
+## Layout
+
+- `core/`: the Rust library (scan, records, store, sessions, squad, …). Groups: `scan.rs`
+  (`key_for`, `can_be_group`, group set), `store.rs` (`ProjectMeta.group`), `board.rs` (Card).
+- `app/src-tauri/src/commands.rs`: every command; `main.rs` (desktop) `include!`s it, and so
+  does `web/src/main.rs` against a small `tauri` stand-in. A new command needs adding to
+  `generate_handler!` in main.rs; the web server picks it up by itself (web/macros).
+- `web/`: hotswap-web (axum): sign-in, `/api/invoke/<cmd>`, `/api/channel/<cmd>` (WebSocket),
+  `/api/_server*` (releases, install, restart, auto-update).
+- `app/src/`: front end. `api.js` = transport (Tauri or HTTP). `board.js` = Three.js scene.
+  `groups.js` = group floor areas + tidy layout. `rack.js` = rack model (its header comment is a
+  contract). `racks.js` = racks on the board. `web.js` = browser-only Settings › Server.
+- `tools/web/`: `install.sh` (first install), `publish.sh` (make a release).
+
+## Build and test
+
+    cd app && npm ci && npm run build          # front end → app/dist
+    cargo build -p hotswap-web                 # web server (debug)
+    cargo test -p hotswap-core                 # 78 tests, ~2 s; safe since the kill fix
+    cd app && npx tauri build --no-bundle      # desktop: needs libwebkit2gtk-4.1-dev, not installed here
+
+Dev server on a fixture (port of your own, not 8655):
+
+    F=/tmp/claude-1001/hs-dev
+    "/srv/SoftwareProjects/LLM Tools/.worktrees/_harness/make-fixture.sh" $F
+    HOTSWAP_ROOT=$F/root HOTSWAP_DATA=$F/data ./target/debug/hotswap-web --port 8659 --no-auth --dist app/dist > $F/log 2>&1 & echo $! > $F/pid
+    "/srv/SoftwareProjects/LLM Tools/.worktrees/_harness/mark-groups.sh" 8659
+    ...
+    kill "$(cat $F/pid)"
+
+Screenshots: `_harness/shot.mjs` (headless Chromium; `--use-angle=gl-egl` is the flag set that
+gives WebGL here). See `_harness/README.md`.
+
+## Releases (manual)
+
+`tools/web/publish.sh --note "what changed"` builds the checkout into
+`~/.local/share/hotswap-web/releases/<id>` and marks it latest. Auto-update is OFF: Nick
+installs it from Settings › About › Server. Only publish when asked. Commit before publishing,
+or the release id gets `-dirty`. Commit messages end with
+`Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; git identity for this repo is
+Nick's GitHub noreply address (already set in the repo config).
