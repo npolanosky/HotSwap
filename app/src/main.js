@@ -3686,6 +3686,7 @@ async function saveSettings() {
 }
 
 let settingsTab = 'general';
+let unstickRes = null; // Settings › General: the last Unstick report, or 'busy'
 let capturing = null; // action id waiting for a new key
 
 function renderSettings() {
@@ -3784,7 +3785,11 @@ function renderSettings() {
         return `<div class="row"><label><input type="checkbox" id="limitOn" ${L.enabled ? 'checked' : ''}> Pause agents near the limit and resume them after it resets</label>
           <label class="small">at <input type="number" id="limitAt" min="50" max="99.5" step="0.5" value="${L.threshold}" style="width:4.5em">% used</label></div>
           <div class="dim small">Claude sessions stop cleanly after their current tool call once the 5-hour or weekly window reaches this; Hot Swap types a resume prompt into each one after the reset, and the queue waits meanwhile. A prompt you type into a paused session lets it carry on. Needs the message hook and the usage meters above. Codex isn't paused (its queue still waits).</div>`;
-      })()}`,
+      })()}
+      <h3>Unstick</h3>
+      <div class="row"><button class="small" id="unstick" ${unstickRes === 'busy' ? 'disabled' : ''}>Unstick</button>
+        <span class="dim small">Checks the open sessions for idle, orphaned or stuck ones. Nudges an idle session that has unfinished work, re-points a run at its live pane, and leaves anything else as a todo for you. Kills nothing and answers no prompts.</span></div>
+      ${Array.isArray(unstickRes) ? (unstickRes.length ? `<ul class="unstick">${unstickRes.map((f) => `<li class="${f.state}"><b>${esc(f.label)}</b>${f.project ? ` <span class="dim">${esc(f.project)}</span>` : ''} · ${esc(f.state)}: ${esc(f.note)}${f.done ? ` <span class="dim">→ ${esc(f.done)}</span>` : ''}</li>`).join('')}</ul>` : '<div class="dim small">No open sessions.</div>') : ''}`,
     about: `
       <h3>Paths</h3>
       <dl class="info">
@@ -3839,6 +3844,11 @@ function renderSettings() {
   };
   $('#limitOn')?.addEventListener('change', saveLimit);
   $('#limitAt')?.addEventListener('change', saveLimit);
+  $('#unstick')?.addEventListener('click', async () => {
+    unstickRes = 'busy'; renderSettings();
+    try { unstickRes = await guard(api.unstick()); } catch { unstickRes = null; }
+    renderSettings();
+  });
   $('#depsRecheck')?.addEventListener('click', async () => { await recheckDeps(); renderSettings(); });
   $('#rootBrowse')?.addEventListener('click', async () => {
     const path = await pickFolder({ title: 'Projects folder', start: $('#rootInput').value.trim() || state.paths?.root || '', action: 'Use this folder' });

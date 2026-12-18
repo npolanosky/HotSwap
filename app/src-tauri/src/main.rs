@@ -145,6 +145,7 @@ fn main() {
             install_hook,
             get_usage,
             limit_guard,
+            unstick,
             set_limit_guard,
             limit_resume_now,
             capture_pane,

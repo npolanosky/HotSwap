@@ -205,6 +205,8 @@ body.dragging .col li.card { transition: transform .14s ease; }
 }
 /* Appearance: a side panel, so the board stays visible while the theme or angle changes */
 #settings.side { width: min(460px, 100vw); border-left: 1px solid var(--line); backdrop-filter: none; background: var(--bg); }
+#settings ul.unstick { margin: 4px 0; padding-left: 16px; font-size: 12px; }
+#settings ul.unstick li.stuck b, #settings ul.unstick li.orphaned b { color: var(--warn, #e0a030); }
 #settings.side .shead { flex-wrap: wrap; gap: 8px 18px; }
 @media (prefers-reduced-motion: reduce) { #settings { transition: none; } }
 #settings[hidden] { display: none; }

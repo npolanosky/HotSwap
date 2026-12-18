@@ -1799,3 +1799,46 @@ mod routing_tests {
         std::fs::remove_dir(dir).unwrap();
     }
 }
+
+/// D63: check the open sessions and cards for idle, orphaned or stuck ones, make the safe
+/// repairs (nudge an idle session, re-point a run at its live pane) and leave the rest to the
+/// owner as todos. Deterministic; starts no agent.
+#[tauri::command]
+async fn unstick(app: State<'_, App>) -> Res<Vec<hotswap_core::unstick::Finding>> {
+    use hotswap_core::unstick::{self, Plan, RunView};
+    let (root, data) = (app.root.clone(), data_dir(&app)?);
+    let sessions = {
+        let root = root.clone();
+        tauri::async_runtime::spawn_blocking(move || hotswap_core::sessions::list(&root, 0)).await.map_err(err)?
+    };
+    let now = hotswap_core::store::parse_utc(&now_utc()).unwrap_or_default();
+    let paused: Vec<String> = hotswap_core::limits::list_paused(&data).into_iter().map(|p| p.session_id).collect();
+    let mut findings = {
+        let store = app.store.lock().map_err(err)?;
+        let history = store.history();
+        let runs: Vec<RunView> = store.state.active.iter().chain(&store.state.also).filter_map(|a| {
+            let run = a.run.as_ref()?;
+            let (name, _) = store.by_id(&a.project_id)?;
+            let since = run.sent_back_at.as_ref().unwrap_or(&run.started_at);
+            let finished = history.iter().rev().any(|h| h.actor != "me" && h.project_id == a.project_id && h.item_id == a.item_id && &h.at >= since);
+            Some(RunView { project: name.clone(), label: a.label.clone(), pane: run.pane.clone(), started: hotswap_core::store::parse_utc(&run.started_at)?, finished })
+        }).collect();
+        unstick::assess(&sessions, &runs, &paused, now)
+    };
+    for f in &mut findings {
+        f.done = match &f.plan {
+            Plan::Resync(pane) => {
+                let mut store = app.store.lock().map_err(err)?;
+                let id = f.project.as_ref().and_then(|n| store.state.projects.get(n)).map(|m| m.id.clone());
+                let st = &mut store.state;
+                let hit = st.active.iter_mut().chain(st.also.iter_mut()).find(|a| Some(&a.project_id) == id.as_ref() && a.label == f.label);
+                match hit.and_then(|a| a.run.as_mut()) {
+                    Some(run) => { run.pane = Some(pane.clone()); store.save().map_err(err)?; Some(format!("run now points at {pane}")) }
+                    None => None,
+                }
+            }
+            _ => unstick::execute(&data, &root, f),
+        };
+    }
+    Ok(findings)
+}
