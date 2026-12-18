@@ -1,7 +1,9 @@
 //! D63: look over the open agent sessions and say which are fine, idle, orphaned or stuck.
 //! The checks are plain code, no agent run. Repairs are the safe ones only: nudge an idle
-//! session whose card is still unfinished, re-point a run record at its live pane. Never kills,
-//! never answers a prompt, never commits. Everything else becomes an owner todo.
+//! session whose card is still unfinished, re-point a run record at its live pane, and close the
+//! tmux pane of a session that has been stuck or idle for hours (the excess). Closing is by pane
+//! id only (`tmux kill-pane -t %N`), never a pane someone is looking at, never a session the
+//! limit guard holds. Never answers a prompt, never commits. Everything else becomes an owner todo.
 use crate::sessions::Session;
 use serde::Serialize;
 use std::path::Path;
@@ -12,6 +14,8 @@ const IDLE: i64 = 15 * 60;
 const STUCK: i64 = 45 * 60;
 /// A run younger than this may not have registered its session yet.
 const COLD: i64 = 120;
+/// Stuck or idle this long, a session is excess and its pane is closed.
+const EXCESS: i64 = 2 * 60 * 60;
 const NUDGE: &str = "Hot Swap noticed you've been idle. If your task isn't finished, continue it; if it is, post your handoff.";
 
 /// An active card's run, as the checks need it.
@@ -33,6 +37,8 @@ pub enum Plan {
     Nudge(String),
     /// Point the run `project`/`label` at this pane (its old one is gone).
     Resync(String),
+    /// Close this tmux pane (the session in it is stuck or idle for hours).
+    Close(String),
     /// Leave this for the owner as a todo in the project.
     Owner(String),
 }
@@ -78,6 +84,10 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[String], now: i6
         } else if matches!(s.status.as_str(), "parked" | "stale") {
             let why = format!("Session {} has no process left ({}). Resume or close it.", name(s), s.status);
             find(s, "orphaned", "no process left", Plan::Owner(why))
+        } else if let (Some(p), true) = (&pane, idle_for.is_some_and(|t| t > EXCESS) && !s.messages.iter().any(|m| m.delivered_at.is_none())
+            && (!open_run || s.status != "idle") && matches!(s.status.as_str(), "idle" | "busy" | "blocked") && s.kind == "interactive") {
+            let hrs = idle_for.unwrap_or(0) / 3600;
+            find(s, "stuck", &format!("{} for {hrs} h with no progress: closing its pane", s.status), Plan::Close(p.clone()))
         } else if s.status == "blocked" || s.needs.is_some() {
             let why = format!("Session {} is waiting for you ({}). Hot Swap never answers prompts.", name(s), s.needs.as_deref().unwrap_or("a prompt"));
             find(s, "stuck", "waiting on a prompt it can't answer", Plan::Owner(why))
@@ -135,8 +145,28 @@ pub fn execute(data: &Path, root: &Path, f: &Finding) -> Option<String> {
                 Err(e) => format!("couldn't add a todo: {e}"),
             })
         }
+        Plan::Close(pane) => Some(match close_pane(pane) {
+            Ok(()) => "pane closed".to_string(),
+            Err(e) => format!("not closed: {e}"),
+        }),
         _ => None,
     }
+}
+
+/// Close one tmux pane by its id, unless someone is looking at it. `kill-pane -t %N` ends the
+/// processes in that pane only; nothing is signalled by name or by process group.
+fn close_pane(pane: &str) -> Result<(), String> {
+    if !pane.starts_with('%') || !pane[1..].chars().all(|c| c.is_ascii_digit()) {
+        return Err(format!("{pane} is not a pane id"));
+    }
+    let out = std::process::Command::new("tmux").args(["list-panes", "-a", "-F", "#{pane_id} #{&&:#{session_attached},#{&&:#{window_active},#{pane_active}}}"]).output().map_err(|e| e.to_string())?;
+    let listing = String::from_utf8_lossy(&out.stdout);
+    let Some(line) = listing.lines().find(|l| l.split(' ').next() == Some(pane)) else { return Err("pane already gone".into()) };
+    if line.ends_with(" 1") {
+        return Err("someone is looking at it".into());
+    }
+    let k = std::process::Command::new("tmux").args(["kill-pane", "-t", pane]).output().map_err(|e| e.to_string())?;
+    if k.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&k.stderr).trim().to_string()) }
 }
 
 
@@ -147,7 +177,7 @@ mod tests {
 
     fn session(id: &str, status: &str, pane: Option<&str>, updated: &str) -> Session {
         Session {
-            agent: "claude", id: id.into(), session_id: format!("sid-{id}"), kind: "interactive".into(), name: None,
+            agent: "claude", ollama: false, id: id.into(), session_id: format!("sid-{id}"), kind: "interactive".into(), name: None,
             status: status.into(), cwd: "/x".into(), project: Some("p".into()), working_in: None, touched: vec![],
             started_at: Some(1_000_000), pid: None,
             pane: pane.map(|i| Pane { id: i.into(), target: "h:1.1".into(), label: "1.1".into() }),
@@ -181,5 +211,12 @@ mod tests {
         assert_eq!(f[6].state, "orphaned");
         assert!(matches!(f[6].plan, Plan::Owner(_)));
         assert_eq!(f.len(), 7);
+        // Hours of nothing: the pane is closed, unless a run on it is still open and the session is idle.
+        let day = "2026-01-01T08:00:00Z";
+        let f = assess(&[session("g", "busy", Some("%7"), day), session("h", "idle", Some("%8"), day), session("i", "idle", Some("%1"), day)], &[run("%1", false)], &[], now);
+        assert_eq!(f[0].plan, Plan::Close("%7".into()));
+        assert_eq!(f[1].plan, Plan::Close("%8".into()));
+        assert_ne!(f[2].plan, Plan::Close("%1".into())); // idle with an unfinished card: nudged, not closed
+        assert!(close_pane("%1; rm").is_err());
     }
 }

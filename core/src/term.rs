@@ -57,12 +57,63 @@ pub fn capture(pane_id: &str) -> io::Result<Snapshot> {
     let (identity, body) = raw.split_once('\n')
         .filter(|(id, _)| out.status.success() && id.rsplit(':').next() == Some(pane_id))
         .ok_or_else(|| io::Error::other(format!("Pane {pane_id} is no longer available")))?;
-    let text = body.trim_end().lines().map(str::trim_end).collect::<Vec<_>>().join("\n");
+    let text = tidy(body);
     Ok(Snapshot { identity: identity.into(), text })
+}
+
+fn is_rule(l: &str) -> bool {
+    let t = l.trim_start();
+    t.starts_with("──") && t.chars().filter(|&c| c == '─').count() * 2 >= t.chars().count()
+}
+
+/// An agent TUI (Claude Code) repaints its input box and status footer whenever the pane is
+/// resized, and each repaint leaves a stale copy in scrollback (dozens of them in a split,
+/// shared window). Keep the last box (the live one) and drop earlier ones: rule, prompt lines,
+/// rule, then the indented status lines under it. Also squeezes runs of blank lines.
+fn tidy(raw: &str) -> String {
+    let lines: Vec<&str> = raw.trim_end().lines().map(str::trim_end).collect();
+    let mut boxes = Vec::new(); // (start, end) line ranges, end exclusive
+    let mut i = 0;
+    while i < lines.len() {
+        if is_rule(lines[i]) {
+            let mut j = i + 1;
+            while j < lines.len() && !is_rule(lines[j]) && j - i <= 6 && !lines[j].is_empty() { j += 1; }
+            if j < lines.len() && is_rule(lines[j]) && j > i + 1 && lines[i + 1].trim_start().starts_with('❯') {
+                let mut e = j + 1;
+                while e < lines.len() && e - j <= 3 && lines[e].starts_with("  ") && !lines[e].trim().is_empty() { e += 1; }
+                boxes.push((i, e));
+                i = e;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    boxes.pop(); // the live one stays
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len());
+    let mut skip = boxes.into_iter().peekable();
+    let mut i = 0;
+    while i < lines.len() {
+        if let Some(&(s, e)) = skip.peek() {
+            if i == s { i = e; skip.next(); continue; }
+        }
+        if lines[i].is_empty() && out.last().is_some_and(|l| l.is_empty()) { i += 1; continue; }
+        out.push(lines[i]);
+        i += 1;
+    }
+    out.join("\n")
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tidy_drops_stale_input_boxes() {
+        let bx = "────────\n❯ \n────────\n  Sonnet · 5h 71%\n  ⏵⏵ auto mode";
+        let raw = format!("hello\n\n{bx}\n\n\nworld\n{bx}\n  later\n{bx}");
+        let t = super::tidy(&raw);
+        assert_eq!(t.matches("Sonnet").count(), 1);
+        assert!(t.starts_with("hello\n\nworld") && t.ends_with("auto mode"));
+    }
+
     #[test]
     fn capture_only_accepts_exact_pane_ids() {
         assert!(super::validate_pane("%12").is_ok());

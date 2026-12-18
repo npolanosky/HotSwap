@@ -651,6 +651,31 @@ function ticketCard(tk) {
   </li>`;
 }
 
+/** Live agents of the open project that no Running card stands for (D72): side tasks, a second
+ *  agent on one item, an agent whose item is no longer `(doing)`. Panes the console started are
+ *  matched exactly; each `(doing)` card with no console run or squad ticket, and each running
+ *  squad ticket, accounts for one more session (they carry no pane link). The rest get a card. */
+function strayAgents(squad) {
+  const card = state.selected;
+  if (!card || !state.sessionsLoaded) return [];
+  const panes = new Set([state.console.active, ...(state.console.also ?? [])].map((r) => r?.run?.pane).filter(Boolean));
+  const name = card.name;
+  const live = state.sessions.filter((s) => s.pane && ['busy', 'idle', 'blocked'].includes(s.status) && workingIn(s) === name && !panes.has(s.pane.id));
+  const items = state.detail?.records?.items ?? [];
+  const loose = items.filter((i) => i.status === 'InProgress' && consoleSpot(i) == null && !ticketFor(squad, i)).length;
+  const tickets = (squad?.tickets ?? []).filter((tk) => tk.stage === 'running').length;
+  return live.slice(Math.min(live.length, loose + tickets));
+}
+
+function strayCard(s) {
+  const said = lastSaid(s);
+  return `<li class="card squadcard st-InProgress" data-stray="${esc(s.session_id)}" data-stray-pane="${esc(s.pane.id)}" title="A live agent with no plan card (a side task, or its card has moved on). Click to open its pane.">
+    <div class="ch"><span class="hd">${esc(s.name || s.session_id.slice(0, 8))}</span></div>
+    ${said ? `<div class="rest">${esc(short(String(said.text ?? ''), 120))}</div>` : ''}
+    <div class="squadtag"><span class="tag ${s.status === 'blocked' ? 'warn' : 'ok'}">${esc(s.agent)} · ${esc(STATUS_WORDS[s.status] ?? s.status)}</span> <span class="dim">no plan card</span></div>
+  </li>`;
+}
+
 async function loadSquad() {
   const card = state.selected;
   if (!card) { state.squad = null; return; }
@@ -978,7 +1003,8 @@ function renderModalNow() {
     // Queued is in line order: the active slot first, then the queue.
     if (status === 'Queued') list.sort((a, b) => (consoleSpot(a) ?? 1e9) - (consoleSpot(b) ?? 1e9));
     const mine = visible.filter(t => status === (t.done ? 'Done' : 'Ready'));
-    const total = list.length;
+    const strays = status === 'InProgress' ? strayAgents(squad) : [];
+    const total = list.length + strays.length;
     // Done is in the order items were ticked (D29), newest first unless flipped; never by hand.
     if (status === 'Done') {
       const at = (i) => d?.done_at?.[itemKey(i)] ?? 0;
@@ -989,7 +1015,7 @@ function renderModalNow() {
     return `<div class="col drop" data-col="${status}">
       <h3>${label} <span class="n">${total + mine.length}</span>${status === 'Done' && total > 1 ? `<button class="small addcard" id="doneOrder" title="${state.doneAsc ? 'Oldest first: show newest first' : 'Newest first: show oldest first'} (by when each was ticked)">${state.doneAsc ? '↑' : '↓'}</button>` : ''}${canAdd ? `<button class="small addcard" data-add="${status}" title="New card in ${esc(label)}">＋</button>` : ''}</h3>
       ${state.adding === status && canAdd ? `<form class="adder"><input type="text" placeholder="Title. Then details, a sentence each…" title="New card in ${esc(short(target.phase ?? target.source, 40))}: the first sentence is its title, each further sentence a bullet" maxlength="300" autocomplete="off" aria-label="New card title"></form>` : ''}
-      <ul class="items">${list.map((i) => itemCard(i, { ticket: ticketFor(squad, i), kanban: true })).join('')}${(squad?.tickets ?? []).filter((tk) => !tk.item_id && (SQUAD_COLUMN[tk.stage] ?? (tk.worktree ? 'Done' : null)) === status).map(ticketCard).join('')}${ownerRows(mine, filter === 'all' || mine.some(t => !phases.some(x => x.name === t.phase)))}</ul>
+      <ul class="items">${list.map((i) => itemCard(i, { ticket: ticketFor(squad, i), kanban: true })).join('')}${strays.map(strayCard).join('')}${(squad?.tickets ?? []).filter((tk) => !tk.item_id && (SQUAD_COLUMN[tk.stage] ?? (tk.worktree ? 'Done' : null)) === status).map(ticketCard).join('')}${ownerRows(mine, filter === 'all' || mine.some(t => !phases.some(x => x.name === t.phase)))}</ul>
       ${status === 'Done' && total > list.length ? `<div class="dim small">latest ${list.length} shown</div>` : ''}
     </div>`;
   };
@@ -2370,6 +2396,8 @@ document.addEventListener('click', (e) => {
   }
   if (e.target.closest('[data-q-project]') && state.selected) { queueAdd(state.selected); return; }
   if (e.target.closest('[data-edit-next]')) { editNext(); return; }
+  const stray = e.target.closest('[data-stray]');
+  if (stray) { openSessionPane(stray.dataset.stray, stray.dataset.strayPane); return; }
   const unstick = e.target.closest('[data-unstick]');
   if (unstick) { const it = itemByKey(unstick.dataset.unstick); if (it) changeStatus(it, 'Ready'); return; }
   if (e.target.closest('[data-open]')) openModal();
@@ -2500,11 +2528,17 @@ function renderUsagePanel() {
   });
 }
 
+// D71: small service marks for the top-bar meters (drawn here, not brand artwork).
+const SVC_ICON = {
+  claude: '<svg viewBox="0 0 16 16" aria-hidden="true"><title>Claude</title><g stroke="#D97757" stroke-width="2.2" stroke-linecap="round"><path d="M8 1.5v13M1.5 8h13M3.4 3.4l9.2 9.2M12.6 3.4l-9.2 9.2"/></g></svg>',
+  codex: '<svg viewBox="0 0 16 16" aria-hidden="true"><title>Codex</title><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 6l2.5 2-2.5 2M8.5 10.5h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+};
+
 /** The top-bar meter shows the 5-hour window of Claude if it has a reading, else Codex's; with
  *  neither, the whole control is hidden rather than showing an empty bar. */
 function renderVitals(all) {
   state.usage = all;
-  const have = [['claude', 'Claude', 'CL'], ['codex', 'Codex', 'CX']].filter(([k]) => all?.[k]?.five_hour);
+  const have = [['claude', 'Claude', SVC_ICON.claude], ['codex', 'Codex', SVC_ICON.codex]].filter(([k]) => all?.[k]?.five_hour);
   const any = !!(all?.claude || all?.codex);
   const vitals = $('#vitals');
   vitals.hidden = !any;
@@ -2520,7 +2554,7 @@ function renderVitals(all) {
     m.hidden = !s;
     if (!s) return;
     const w = all?.[s[0]]?.five_hour ?? null;
-    m.querySelector('.lbl').textContent = duo ? s[2] : '5H';
+    m.querySelector('.lbl').innerHTML = duo ? s[2] : '5H';
     fillMeter(m, w);
     const pace = all?.[s[0]]?.pace?.five_hour;
     fillPace(m.querySelector('.pace'), pace);
@@ -2693,6 +2727,27 @@ async function dispatchQueue() {
   }
 }
 
+/** D61: one light per provider in the top bar: working (any session busy), error, waiting on you, else idle. */
+function renderAgentLights() {
+  const box = $('#agentLights');
+  if (!box) return;
+  const names = { claude: 'Claude', codex: 'Codex', ollama: 'Ollama' };
+  const out = [];
+  for (const k of Object.keys(names)) {
+    // Ollama runs inside Claude Code or Codex: count them under Ollama only.
+    const mine = state.sessions.filter((s) => (k === 'ollama' ? s.ollama : s.agent === k && !s.ollama) && s.status !== 'stale');
+    if (!mine.length && !(k === 'claude' || state.usage?.[k])) continue;
+    const n = (f) => mine.filter(f).length;
+    const err = n((s) => /err|fail/i.test(s.status)), busy = n((s) => s.status === 'busy'), wait = n((s) => s.status === 'blocked');
+    const st = err ? 'error' : busy ? 'busy' : wait ? 'wait' : 'idle';
+    const word = { error: 'error', busy: 'working', wait: 'waiting on you', idle: 'idle' }[st];
+    const bits = [busy && `${busy} working`, wait && `${wait} waiting on you`, err && `${err} errored`, n((s) => s.status === 'idle') && `${n((s) => s.status === 'idle')} idle`].filter(Boolean);
+    out.push(`<span class="alight ${st}" title="${names[k]}: ${bits.join(', ') || 'no sessions'}"><i></i>${names[k]}<b>${word}${busy > 1 ? ' ×' + busy : ''}</b></span>`);
+  }
+  const html = out.join('');
+  if (box.dataset.sig !== html) { box.dataset.sig = html; box.innerHTML = html; }
+}
+
 async function pollSessionsOnce() {
   // A failed read keeps the last list rather than making every agent vanish.
   const firstLoad = !state.sessionsLoaded;
@@ -2709,6 +2764,7 @@ async function pollSessionsOnce() {
     if (s.status === 'stale') continue; // a dead registry entry: no light
     if (!cur || (RANK[s.status] ?? 0) > (RANK[cur] ?? 0)) live.set(card.id, s.status);
   }
+  renderAgentLights();
   await loadQuestions();
   await loadSquad();
   for (const q of state.questions) if (state.cards.has(q.project_id)) live.set(q.project_id, 'blocked');
@@ -3816,7 +3872,7 @@ function renderSettings() {
       })()}
       <h3>Unstick</h3>
       <div class="row"><button class="small" id="unstick" ${unstickRes === 'busy' ? 'disabled' : ''}>Unstick</button>
-        <span class="dim small">Checks the open sessions for idle, orphaned or stuck ones. Nudges an idle session that has unfinished work, re-points a run at its live pane, and leaves anything else as a todo for you. Kills nothing and answers no prompts.</span></div>
+        <span class="dim small">Checks the open sessions for idle, orphaned or stuck ones. Nudges an idle session that has unfinished work, re-points a run at its live pane, and closes the tmux pane of any session that has been stuck or idle for 2 hours or more (not one you are looking at, not one the limit guard paused). Anything else is left as a todo for you. It answers no prompts.</span></div>
       ${Array.isArray(unstickRes) ? (unstickRes.length ? `<ul class="unstick">${unstickRes.map((f) => `<li class="${f.state}"><b>${esc(f.label)}</b>${f.project ? ` <span class="dim">${esc(f.project)}</span>` : ''} · ${esc(f.state)}: ${esc(f.note)}${f.done ? ` <span class="dim">→ ${esc(f.done)}</span>` : ''}</li>`).join('')}</ul>` : '<div class="dim small">No open sessions.</div>') : ''}`,
     about: `
       <h3>Paths</h3>
@@ -3873,6 +3929,7 @@ function renderSettings() {
   $('#limitOn')?.addEventListener('change', saveLimit);
   $('#limitAt')?.addEventListener('change', saveLimit);
   $('#unstick')?.addEventListener('click', async () => {
+    if (!confirm('Unstick: this closes the tmux panes of agent sessions that have been stuck or idle for 2 hours or more. Continue?')) return;
     unstickRes = 'busy'; renderSettings();
     try { unstickRes = await guard(api.unstick()); } catch { unstickRes = null; }
     renderSettings();

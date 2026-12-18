@@ -1,5 +1,24 @@
 # Progress
 
+## 2026-12-18 D71 Usage bars: service icons instead of CL/CX
+
+- The top-bar usage meter labels the two agents with small inline marks instead of CL/CX text: an orange spark for Claude and a `>_` box for Codex (`SVC_ICON` in app/src/main.js, the Codex mark also inline in app/index.html). Single-agent view still shows `5H`. The marks are simple drawings, not the brands' logo artwork; swap in official SVGs if wanted.
+- Front end builds. Not checked in a browser: no live usage readings on the fixture, so the icons' size and alignment in the bar are untested.
+- Handoff for review. No commit or deployment.
+
+## 2026-12-18 D72 Running column misses live agents
+
+- Cause: the Running column is built from plan items marked `(doing)` (plus console runs), so a live agent with no such card (a side task, a second agent on one item, one whose card moved on) never appeared, however many sessions ran.
+- The project board's Running column now adds a card for each live session no Running card accounts for (`strayAgents` in app/src/main.js). Console runs match by pane; each loose `(doing)` card and running squad ticket absorbs one session. Clicking a card opens its pane. The front end builds.
+- Not checked in a browser against live sessions, and the pairing of loose cards to sessions is a count, not an exact match.
+- Handoff for review. No commit or deployment.
+
+## 2026-12-18 D63 Send-back: Unstick closes excess sessions
+
+- Unstick now also closes the tmux pane of a session that has been busy, idle or blocked for 2 hours or more with no progress (idle sessions with an unfinished card are still nudged, not closed). It closes by pane id only (`tmux kill-pane -t %N`, id format checked), skips a pane someone is looking at and any session the limit guard paused or that has unsent messages. The Settings button asks to confirm first.
+- Unit test covers the new rule and the pane id check; core tests and both builds pass. Not run against the live sessions (that would close real panes), so the 2-hour threshold is untested on real data.
+- Handoff for review. No commit or deployment.
+
 ## 2026-12-18 D77 Touch cards: scroll, hold to drag, tap for menu
 
 - On touch, a card now drags only after a press-and-hold (about 0.4 s, with a small vibration and a lifted look) without moving. Moving earlier is a plain scroll and nothing else. One tap opens the card's context menu, two taps edit it. A browser takeover (pointercancel) used to leave the card half-grabbed, which was the stuck drag; it now drops the grab. Mouse behaviour is unchanged.

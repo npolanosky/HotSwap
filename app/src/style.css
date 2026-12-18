@@ -626,6 +626,17 @@ h3 #depsRecheck { margin-left: 8px; font-weight: 400; }
 .warnmark { color: var(--warn); cursor: help; }
 
 #vitals[hidden] { display: none; }
+#agentLights { display: flex; gap: 10px; font-size: 11px; font-weight: 700; letter-spacing: .04em; }
+.alight { display: inline-flex; align-items: center; gap: 5px; color: var(--dim); white-space: nowrap; }
+.alight i { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); opacity: .6; }
+.alight b { font-weight: 600; color: var(--dim); }
+.alight.busy i { background: var(--ok); opacity: 1; animation: lowpulse 1s ease-in-out infinite; }
+.alight.busy b { color: var(--ok); }
+.alight.wait i { background: var(--warn, #e0a030); opacity: 1; }
+.alight.wait b { color: var(--warn, #e0a030); }
+.alight.error i { background: var(--bad); opacity: 1; }
+.alight.error b { color: var(--bad); }
+body.mobile #agentLights b { display: none; }
 
 /* Web server: "updated, reload" banner (web.js) */
 .webbanner { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); z-index: 1000; display: flex; gap: 10px; align-items: center;
@@ -912,6 +923,8 @@ body.mobile #newProject label, body.mobile #newProject .row { min-height: 44px; 
 #vitals { display: inline-flex; gap: 10px; align-items: center; }
 #vitals .meter[hidden] { display: none; }
 #vitals.duo .meter { grid-template-columns: 18px 56px 30px 10px; gap: 4px; }
+#vitals .lbl { display: flex; justify-content: flex-end; align-items: center; color: var(--ink); }
+#vitals .lbl svg { width: 14px; height: 14px; display: block; }
 
 /* D67: one tmux split, independent of the dashboard and the host's terminal. */
 dialog.paneView {

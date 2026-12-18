@@ -48,6 +48,8 @@ pub struct FeedLine {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Session {
     pub agent: &'static str,
+    /// Driven by a local Ollama model (through Claude Code or Codex): `agent` stays the program.
+    pub ollama: bool,
     /// Short id from `claude agents`.
     pub id: String,
     pub session_id: String,
@@ -346,6 +348,12 @@ pub(crate) fn rank_projects(tool_projects: &[Vec<String>]) -> Vec<(String, usize
 
 // ---------- listing ----------
 
+/// Claude Code started by Hot Swap's Ollama route carries `ANTHROPIC_AUTH_TOKEN=ollama` (Linux: /proc).
+fn s_pid_ollama(pid: Option<u64>) -> bool {
+    pid.and_then(|p| fs::read(format!("/proc/{p}/environ")).ok())
+        .is_some_and(|e| e.split(|b| *b == 0).any(|kv| kv == b"ANTHROPIC_AUTH_TOKEN=ollama"))
+}
+
 /// Parse `claude agents --json`.
 pub fn parse_agents(json: &str, root: &Path) -> Vec<Session> {
     let Ok(Value::Array(list)) = serde_json::from_str::<Value>(json) else { return Vec::new() };
@@ -355,6 +363,7 @@ pub fn parse_agents(json: &str, root: &Path) -> Vec<Session> {
             let cwd = PathBuf::from(s("cwd")?);
             Some(Session {
                 agent: "claude",
+                ollama: s_pid_ollama(v.get("pid").and_then(Value::as_u64)),
                 id: s("id").unwrap_or_default(),
                 session_id: s("sessionId")?,
                 kind: s("kind").unwrap_or_else(|| "interactive".into()),

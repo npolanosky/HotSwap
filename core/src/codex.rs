@@ -259,6 +259,7 @@ pub fn parse_feed(text: &str, keep: usize, root: Option<&Path>) -> Tail {
 fn session(root: &Path, id: &str, cwd: PathBuf, kind: &str, status: &str) -> Session {
     Session {
         agent: "codex",
+        ollama: false,
         id: id.chars().skip(id.len().saturating_sub(8)).collect(),
         session_id: id.to_string(),
         kind: kind.into(),
@@ -338,6 +339,7 @@ pub fn list(root: &Path, feed_lines: usize) -> Vec<Session> {
         }
         let mut s = session(root, id, cwd.clone(), "interactive", status);
         s.pid = pid;
+        s.ollama = t["modelProvider"].as_str() == Some("ollama");
         s.name = t["name"].as_str().or_else(|| t["preview"].as_str()).map(one_line).filter(|n| !n.is_empty());
         if status == "blocked" {
             let approval = flags.iter().any(|f| f == "waitingOnApproval");

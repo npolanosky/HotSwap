@@ -117,6 +117,8 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D79 add a button so that I can review the agent irc chat
 - [ ] D80 if a task fails because a usage limit is hit, but another provider has usage available, automatically switch it over and resume work. Add a note to the prompt that it is working progress from another agent.
 - [ ] D81 Allow installation as a PWA
+- [ ] D82 name or rename the terminal sessions to match the item they are working on. Use a short summary and the task number
+- [ ] (doing) D83 Commit and deploy
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
