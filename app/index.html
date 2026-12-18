@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>HotSwap</title>
   <link rel="stylesheet" href="/src/style.css">
 </head>
@@ -31,6 +31,7 @@
     <div id="stage" tabindex="0" aria-label="Project board. Arrows select, Shift+arrows move, Enter opens, Q queues."></div>
     <section id="console" class="panel" aria-label="Console">
       <div class="resizer" data-resize="console" title="Drag to resize · double-click to reset"></div>
+      <div class="msheetx"><span>Queue &amp; agents</span><button id="mSheetClose" aria-label="Close">✕</button></div>
       <h2>Console</h2>
       <div id="active" class="drop"></div>
       <div id="also" hidden></div>

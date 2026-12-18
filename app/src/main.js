@@ -3,7 +3,7 @@
 import '@fontsource/audiowide/latin-400.css'; // the title's face, bundled with the app
 import { renderMarkdown, inline as inlineMd } from './markdown.js';
 import { api } from './api.js';
-import { wantMobile, renderMobileList } from './mobile.js';
+import { wantMobile, renderMobileList, decorateKanban, setMobileBadge, mobileModal, initBackStack } from './mobile.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
 import { mountTerms, focusedTerm, sweepTerms, onViewEnd, resetPane } from './term.js';
 import { Board, SHELL_COLORS, DEFAULT_VIEW, TILT } from './board.js';
@@ -310,6 +310,7 @@ function renderMobile() {
   renderMobileList($('#mlist'), {
     cards: state.cards, sandbox: state.sandbox, query: $('#search').value, selectedId: state.selected?.id, within: state.within,
     color: (c) => `#${(SHELL_COLORS[c.shell] ?? SHELL_COLORS.neutral).toString(16).padStart(6, '0')}`,
+    onMenu: (cards, x, y) => openContext(cards, x, y),
     onOpen: (card) => {
       if (!card) { openSandbox(null); renderMobile(); return; }
       if (card.case) { openSandbox(card.name); renderMobile(); return; }
@@ -323,11 +324,15 @@ function applyMobile() {
   document.body.classList.toggle('mobile', on);
   $('#mlist').hidden = !on;
   $('#mConsoleBtn').hidden = !on;
+  $('#search').placeholder = on ? 'Search projects' : 'Search  ( / )';
   if (!on) $('#console').classList.remove('sheet');
   renderMobile();
 }
 matchMedia('(max-width: 820px)').addEventListener('change', applyMobile);
+initBackStack();
+matchMedia('(orientation: landscape) and (max-height: 500px)').addEventListener('change', () => { if (mobileOn() && state.modal) renderModal(); });
 $('#mConsoleBtn').onclick = () => $('#console').classList.toggle('sheet');
+$('#mSheetClose').onclick = () => $('#console').classList.remove('sheet');
 
 // ---------- shared pieces ----------
 
@@ -423,7 +428,7 @@ function editItemPref(item) {
   dlg.className = 'prefdlg';
   const agents = [['', 'default'], ['claude', 'Claude'], ['codex', 'Codex'], ['ollama', 'Ollama']];
   dlg.innerHTML = `<form method="dialog">
-    <h3>${esc(item.id)} · ${esc(short(item.title, 60))}</h3>
+    <h3>${esc(item.id)} · ${esc(short(item.title.startsWith(`${item.id} `) ? item.title.slice(item.id.length).trim() : item.title, 60))}</h3>
     <label class="small">Description (Markdown), sent to the agent with the card
       <textarea id="prefDetail" rows="10" placeholder="Context, constraints, links, acceptance criteria…">${esc(pref.detail ?? '')}</textarea></label>
     <div class="row"><label class="small">Agent <select id="prefAgent">${agents.map(([v, l]) => `<option value="${v}" ${v === (pref.agent ?? '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -863,6 +868,7 @@ function openModal() {
   state.shellPanes = {}; // ask again: a shell you exited is gone, and its window may have moved
   state.modal = true;
   $('#modal').classList.add('open');
+  mobileModal(true);
   $('#modal').setAttribute('aria-hidden', 'false');
   $('#tip').hidden = true;
   renderModal();
@@ -871,6 +877,7 @@ function openModal() {
 function closeModal() {
   state.modal = false;
   $('#modal').classList.remove('open');
+  mobileModal(false);
   $('#modal').setAttribute('aria-hidden', 'true');
   $('#stage').focus();
   // Once it has slid away, empty it: its terminal views close (their tmux clients detach).
@@ -879,6 +886,7 @@ function closeModal() {
 
 function renderModal() {
   withKept($('#modal'), renderModalNow);
+  if (mobileOn()) decorateKanban($('#modal'));
 }
 
 function renderModalNow() {
@@ -1022,6 +1030,7 @@ function renderModalNow() {
       if (item) phases.filter((x) => x.source === item.source && x.name !== item.phase).forEach((x) => entries.push([`phase:${x.name}`, `Move to ${short(x.name, 40)}`]));
       if (item && ['Ready', 'Blocked'].includes(item.status)) entries.push(item.status === 'Blocked' ? ['unblock', 'Unblock'] : ['block', 'Mark blocked']);
       if (item) entries.push(['pref', prefOf(item) ? 'Description & agent…' : 'Add description & agent…']);
+      if (item && mobileOn()) entries.unshift(...mobileCardEntries(item, columnOf(item, ticketFor(squad, item))));
       if (item) entries.push(['delete', 'Delete card']);
       if (target && c.dataset.col === 'Ready') entries.push(['newcard', 'New card here']);
       if (!entries.length) return;
@@ -1033,6 +1042,7 @@ function renderModalNow() {
         if (cmd === 'newcard') openAdder(c.dataset.col);
         else if (cmd === 'delete') confirmDelete(item, x, y);
         else if (cmd === 'pref') editItemPref(item);
+        else if (cmd.startsWith('m:')) mobileCardCmd(cmd.slice(2), item);
         else if (cmd === 'block') changeStatus(item, 'Blocked');
         else if (cmd === 'unblock') changeStatus(item, 'Ready');
         else moveToPhase(item, cmd.slice(6));
@@ -1147,6 +1157,7 @@ function openItemReview(item) {
   if (!card) return;
   if (card.external) { toast(`${card.name} is external: Hot Swap won't write to it`); return; }
   const rv = state.reviewItem = { project_id: card.id, key: itemKey(item), item, note: '', snap: undefined };
+  if (mobileOn()) $('#console').classList.add('sheet');
   renderConsole();
   $('#irNote')?.focus();
   // Its run as it was at its handoff (F7); the slot redraws once it's in.
@@ -2503,6 +2514,7 @@ async function loadQuestions() {
     ? `<h3>Waiting on you <span class="n">${state.questions.length}</span></h3>${state.questions.map((q) => questionForm(q)).join('')}`
     : '';
   wireQuestions(el, drafts);
+  setMobileBadge(state.questions.length);
   // The kanban's Decisions column follows the questions.
   if (state.selected && state.modal && !state.editing && !state.adding) renderModal();
 }
@@ -2826,6 +2838,30 @@ document.addEventListener('click', (e) => {
 
 // ---------- right-click menu ----------
 
+/** Phone: the moves a drag does on a desktop, as menu entries (D45). */
+function mobileCardEntries(item, col) {
+  const e = [];
+  if (col === 'Ready' || col === 'Queued') e.push(['m:edit', 'Edit text']);
+  if (col === 'Review' && item.status === 'Review') e.push(['m:review', 'Review: accept or send back…']);
+  if (col === 'InProgress') e.push(['m:term', 'Open its terminal']);
+  if (col === 'Decisions') e.push(['m:answer', 'Answer its question…']);
+  if (col === 'Ready' || col === 'Queued') e.push(['m:start', 'Start it now (active slot)']);
+  if (col === 'Ready') e.push(['m:col:Queued', 'Queue it']);
+  if (col === 'Queued') e.push(['m:col:Ready', 'Back to To do']);
+  if (col === 'Ready' || col === 'Queued' || col === 'InProgress') e.push(['m:col:Done', 'Mark done']);
+  if (col === 'Done') e.push(['m:col:Review', 'Back to Review'], ['m:col:Ready', 'Reopen (To do)']);
+  return e;
+}
+function mobileCardCmd(cmd, item) {
+  const sheet = () => $('#console').classList.add('sheet');
+  if (cmd === 'edit') editCard(itemKey(item));
+  else if (cmd === 'review') { openItemReview(item); sheet(); }
+  else if (cmd === 'term') openRunningTerminal(item);
+  else if (cmd === 'answer') { state.expanded.add(itemKey(item)); renderModal(); }
+  else if (cmd === 'start') { dockRef(makeRef(state.selected, item)); sheet(); }
+  else if (cmd.startsWith('col:')) toColumn(item, cmd.slice(4));
+}
+
 const COLOR_NAMES = Object.keys(SHELL_COLORS).filter((c) => c !== 'neutral');
 
 function openContext(cards, x, y) {
@@ -2862,10 +2898,10 @@ function openContext(cards, x, y) {
     : `<div class="ctx-head">Board</div>
       ${item('newProject', state.sandbox ? 'New experiment…' : 'New project…')}
       ${state.sandbox ? '' : item('addFolder', 'Add a folder from elsewhere…')}
-      ${item('selectAll', 'Select all')}
+      ${mobileOn() ? '' : `${item('selectAll', 'Select all')}
       ${item('tidy', 'Tidy', 'T')}
       ${item('fit', 'Frame all', 'F')}
-      ${item('resetView', 'Reset view', 'Home')}
+      ${item('resetView', 'Reset view', 'Home')}`}
       ${item('showHidden', `${state.showHidden ? '✓ ' : ''}Show hidden`)}
       ${item('rescan', 'Rescan projects', 'R')}`;
   m.hidden = false;
@@ -3401,7 +3437,7 @@ let capturing = null; // action id waiting for a new key
 function renderSettings() {
   const el = $('#settings');
   const cur = state.settings.theme;
-  const tabs = [['appearance', 'Appearance'], ['keys', 'Keybinds'], ['general', 'General'], ['about', 'About']];
+  const tabs = [['appearance', 'Appearance'], ['keys', 'Keybinds'], ['general', 'General'], ['about', 'About']].filter(([k]) => !(k === 'keys' && mobileOn())); // no keyboard on a phone
   const eff = bindings(state.settings.keys);
   const defaults = Object.fromEntries(ACTIONS.map((a) => [a.id, a.key]));
   const groups = [...new Set(ACTIONS.map((a) => a.group))];

@@ -638,7 +638,7 @@ body.mobile #bar h1 { font-size: 12px; margin-right: 2px; }
 body.mobile #activeFilter { max-width: 7.5em; }
 body.mobile #vitals, body.mobile #newBtn, body.mobile #count, body.mobile #usagePanel { display: none; }
 body.mobile #search { flex: 1; width: auto; min-width: 0; }
-body.mobile #bar button { min-height: 36px; }
+body.mobile #bar button { min-height: 44px; }
 body.mobile #mlist .mrow, body.mobile #mlist .mghead { display: grid; grid-template-columns: 14px 1fr auto; gap: 2px 10px; align-items: center; width: 100%; text-align: left; padding: 11px 10px; min-height: 48px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin: 0 0 6px; color: var(--ink); font: inherit; }
 body.mobile #mlist .mrow.on { border-color: var(--accent); }
 body.mobile #mlist .mchip { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
@@ -692,3 +692,191 @@ body.mobile #settings { width: 100vw; max-width: 100vw; }
 /* D41: Commit all / Deploy, beside the modal's tabs (off unless the project turns them on) */
 .ltabs.mtabs button.act { margin-left: 10px; align-self: center; padding: 3px 12px; font-size: 13px; color: var(--ink); border-radius: 7px; border-bottom-color: var(--line); }
 .ltabs.mtabs button.act + button.act { margin-left: 0; }
+
+/* ---------- Phone layout, part 2 (D45): touch targets, the terminal's keys, menus, settings ---------- */
+body.mobile { --barh: 100px; --sat: env(safe-area-inset-top, 0px); --sab: env(safe-area-inset-bottom, 0px); }
+body.mobile.mmodal { --barh: 52px; }
+html:has(body.mobile), body.mobile { height: 100dvh; }
+body.mobile #bar { height: calc(var(--barh) + var(--sat)); padding: var(--sat) calc(8px + env(safe-area-inset-right, 0px)) 0 calc(8px + env(safe-area-inset-left, 0px)); flex-wrap: wrap; align-content: center; row-gap: 6px; }
+body.mobile #layout { height: calc(100% - var(--barh) - var(--sat)); }
+body.mobile #bar h1 { order: 1; flex: 1; font-size: 14px; }
+body.mobile #backBtn { order: 2; }
+body.mobile #updateBtn { order: 2; }
+body.mobile #mConsoleBtn { order: 3; position: relative; }
+body.mobile #settingsBtn { order: 4; }
+body.mobile #search { order: 5; flex: 1 1 50%; }
+body.mobile #activeFilter { order: 6; max-width: 40%; }
+body.mobile.mmodal #search, body.mobile.mmodal #activeFilter { display: none; }
+body.mobile #mConsoleBtn[data-n]:not([data-n=""])::after { content: attr(data-n); position: absolute; top: -4px; right: -4px; min-width: 18px; height: 18px; padding: 0 4px; border-radius: 9px; background: var(--bad); color: #fff; font-size: 11px; line-height: 18px; text-align: center; font-weight: 700; }
+/* 44px targets, 16px text in fields (iOS zooms the page on anything smaller). */
+body.mobile :is(button, select, input:not([type=checkbox]):not([type=radio]):not([type=range])) { min-height: 44px; }
+body.mobile button:not(.mmore):not(.xk) { min-width: 44px; }
+body.mobile :is(input, textarea, select) { font-size: 16px; }
+body.mobile :is(button.small, select.small) { font-size: 14px; padding: 0 10px; }
+body.mobile input[type=checkbox], body.mobile input[type=radio] { width: 24px; height: 24px; margin: 0 6px 0 0; vertical-align: middle; }
+body.mobile label { min-height: 36px; }
+body.mobile :is(.col, #modal, #console, #settings) { -webkit-tap-highlight-color: transparent; }
+body.mobile #mlist { padding-bottom: calc(80px + var(--sab)); }
+
+/* project list: a ⋯ beside every row and group (the right-click menu), and a board-menu row */
+body.mobile #mlist .mtools { margin: 0 0 8px; }
+body.mobile #mlist .mtools button { width: 100%; text-align: left; color: var(--accent); border-style: dashed; background: none; }
+body.mobile #mlist .mwrap { position: relative; }
+body.mobile #mlist .mwrap .mrow, body.mobile #mlist .mwrap .mghead { padding-right: 52px; }
+body.mobile #mlist .mmore { position: absolute; top: 0; right: 0; width: 48px; height: 48px; min-height: 48px; padding: 0; font-size: 22px; line-height: 1; background: none; border: 0; color: var(--dim); }
+body.mobile #mlist .mghead .mcount { margin-right: 4px; }
+body.mobile #mlist .mrow, body.mobile #mlist .mghead { -webkit-touch-callout: none; user-select: none; }
+body.mobile #mlist .mmeta { font-size: 13px; }
+
+/* modal: full screen, rides above the keyboard; the close X is a 52px column already */
+body.mobile #modal { bottom: var(--kb, 0px); padding-bottom: 0; }
+body.mobile .mhead { padding-top: 6px; row-gap: 4px; }
+body.mobile .mhead .title { min-width: 0; }
+body.mobile .ltabs.mtabs button { min-height: 44px; font-size: 15px; }
+body.mobile .phasetabs { padding: 4px 10px; gap: 6px; }
+body.mobile .ptab { min-height: 40px; font-size: 14px; padding: 0 12px; align-items: center; }
+body.mobile .mbody .banner, body.mobile .mbody .notice { margin: 8px 10px; }
+
+/* kanban columns: a tab strip over them (swipe or tap), a ⋯ on each card */
+body.mobile .mcolbar { flex: none; display: flex; gap: 6px; padding: 6px 10px; overflow-x: auto; border-bottom: 1px solid var(--line); scrollbar-width: none; }
+body.mobile .mcolbar::-webkit-scrollbar { display: none; }
+body.mobile .mcolbar button { flex: none; background: none; border-color: transparent; color: var(--dim); font-size: 15px; padding: 0 12px; }
+body.mobile .mcolbar button b { color: var(--accent); font-weight: 600; margin-left: 3px; }
+body.mobile .mcolbar button.on { color: var(--ink); border-color: var(--accent); background: var(--panel); }
+body.mobile .kanban { scroll-padding: 0 10px; padding-bottom: calc(10px + var(--sab)); }
+body.mobile .kanban > .col { flex: 0 0 calc(100vw - 28px); }
+body.mobile .col .addcard { opacity: 1; min-width: 44px; min-height: 44px; float: right; margin: -10px -4px -10px 0; }
+body.mobile .col ul.items li.card { font-size: 15px; padding: 10px 12px; position: relative; }
+body.mobile .col ul.items li.card .hd { padding-right: 36px; }
+body.mobile li.card .cid { margin-right: 36px; }
+body.mobile li.card .mmore { position: absolute; top: 0; right: 0; width: 44px; height: 44px; min-height: 44px; padding: 0; font-size: 22px; line-height: 1; background: none; border: 0; color: var(--dim); }
+body.mobile li.card .mmore:active { color: var(--accent); }
+body.mobile .card .rest, body.mobile .card .note { font-size: 14px; }
+body.mobile .card .src { font-size: 12px; }
+body.mobile form.adder input { min-height: 48px; }
+body.mobile form.question .row { display: flex; gap: 6px; }
+body.mobile form.question input { flex: 1; min-width: 0; }
+body.mobile .tdecide .row, body.mobile .row { flex-wrap: wrap; }
+body.mobile textarea.cardedit { font-size: 16px; min-height: 96px; }
+
+/* History tab */
+body.mobile .mhist { padding-bottom: var(--sab); }
+body.mobile .mhist section { padding: 4px 12px 16px; overflow: visible; }
+body.mobile .mhist textarea, body.mobile .mhist input[type=text] { width: 100%; }
+
+/* Terminal tab: the screen is the terminal; the note above it shrinks to one line */
+body.mobile #modalAgents { padding: 6px 8px calc(8px + var(--sab)); }
+body.mobile.mterm #modalAgents { padding-bottom: calc(var(--mtb, 0px) + 8px); }
+body.mobile #modalAgents > .dim.small { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.mobile .term { min-height: 160px; margin-top: 6px; touch-action: none; user-select: none; padding: 2px; }
+body.mobile .term .xterm-viewport { overflow: hidden !important; }
+body.mobile .term .xterm .xterm-helper-textarea { font-size: 16px; }
+body.mobile #modalAgents ul.agents { padding: 0; margin: 0; }
+body.mobile #modalAgents li.ag .head { flex-wrap: wrap; min-height: 44px; }
+body.mobile #modalAgents textarea[data-draft] { font-size: 16px; }
+#mtermbar { display: none; }
+body.mobile #mtermbar { display: block; position: fixed; left: 0; right: 0; bottom: var(--kb, 0px); z-index: 9; background: var(--panel); border-top: 1px solid var(--line); padding: 6px 8px calc(6px + var(--sab)); box-shadow: 0 -6px 18px #0006; }
+body.mobile.kbd #mtermbar { padding-bottom: 6px; }
+body.mobile #mtermbar[hidden] { display: none; }
+#mtermbar .mtline { display: flex; gap: 6px; margin-bottom: 6px; }
+#mtermbar .mtline input { flex: 1; min-width: 0; }
+#mtermbar .mtkeys { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+#mtermbar .mtkeys[hidden] { display: none; }
+#mtermbar .mtmore { grid-template-columns: repeat(7, 1fr); margin-top: 6px; }
+#mtermbar .xk { min-width: 0; min-height: 44px; padding: 0 4px; font-size: 15px; touch-action: manipulation; }
+#mtermbar .xk[data-act=live] { color: var(--accent); }
+#mtermbar .mtlive { width: 100%; margin-bottom: 6px; color: var(--bg); background: var(--accent); border-color: var(--accent); font-weight: 700; }
+#mtermbar .mtlive[hidden] { display: none; }
+
+/* menus: bottom sheets with big rows (also the colour dots) */
+body.mobile #ctxmenu { left: 8px !important; right: 8px; top: auto !important; bottom: calc(8px + var(--sab) + var(--kb, 0px)); max-height: 75dvh; overflow: auto; width: auto; min-width: 0; z-index: 30; padding: 8px; }
+body.mobile #ctxmenu .ctx-head { max-width: none; font-size: 14px; padding: 6px 10px 8px; }
+body.mobile #ctxmenu > button { min-height: 48px; padding: 0 12px; font-size: 16px; }
+body.mobile #ctxmenu kbd { display: none; }
+body.mobile .ctx-colors .sw { max-width: none; gap: 10px; }
+body.mobile .ctx-colors .sw button { width: 36px; height: 36px; min-width: 36px; min-height: 36px; }
+body.mobile #newProject { left: 8px !important; right: 8px; top: auto !important; bottom: calc(8px + var(--sab) + var(--kb, 0px)); width: auto; }
+body.mobile #toast { bottom: calc(20px + var(--sab) + var(--kb, 0px)); max-width: 92vw; }
+body.mobile #tip { display: none; }
+body.mobile dialog { max-width: 100vw; max-height: 100dvh; width: 100vw; margin: 0; border-radius: 0; inset: 0; padding: 12px 12px calc(12px + var(--sab)); overflow: auto; box-sizing: border-box; }
+body.mobile dialog .row { flex-wrap: wrap; }
+body.mobile .prefdlg { width: 100vw; }
+body.mobile .prefdlg .row > label { flex: 1 1 100%; }
+body.mobile dialog :is(select, input[type=text], textarea) { width: 100%; max-width: 100%; }
+
+/* console sheet: scrolls, has a handle row with a close button */
+body.mobile #console { max-height: calc(78dvh - var(--kb, 0px)); bottom: var(--kb, 0px); overflow-y: auto; padding-bottom: var(--sab); -webkit-overflow-scrolling: touch; }
+body.mobile #console .msheetx { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; justify-content: space-between; padding: 4px 8px 4px 14px; background: var(--panel); border-bottom: 1px solid var(--line); font-weight: 700; letter-spacing: .1em; text-transform: uppercase; font-size: 13px; color: var(--dim); }
+body.mobile #console .msheetx button { font-size: 20px; }
+#console .msheetx { display: none; }
+body.mobile #console .msheetx { display: flex; }
+
+/* Settings: the header wraps (close button first), tabs scroll, rows fit the width */
+body.mobile #settings, body.mobile #settings.side { width: 100vw; max-width: 100vw; padding-top: var(--sat); }
+body.mobile .shead { flex-wrap: wrap; gap: 4px 10px; padding: 6px 8px 0 14px; }
+body.mobile .shead h2 { order: 1; flex: 1; font-size: 16px; }
+body.mobile .shead #settingsClose { order: 2; width: 52px; height: 44px; font-size: 22px; }
+body.mobile .shead .tabs { order: 3; flex-basis: 100%; overflow-x: auto; scrollbar-width: none; margin: 0 -8px 0 -14px; padding: 0 8px 0 14px; }
+body.mobile .shead .tabs .tab { flex: none; min-height: 44px; font-size: 15px; }
+body.mobile .sbody { padding: 8px 14px calc(24px + var(--sab)); }
+body.mobile .sbody :is(input, select, textarea, button):not([type=checkbox]):not([type=radio]) { max-width: 100%; }
+body.mobile .sbody .row, body.mobile .sbody .integ { flex-wrap: wrap; }
+body.mobile .agentmodes { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
+body.mobile .agentmodes > span:nth-of-type(odd) { margin-top: 8px; font-weight: 700; }
+body.mobile .agentmodes > select { width: 100%; }
+body.mobile .deps { display: flex; flex-direction: column; gap: 6px; }
+body.mobile .col h3 { display: flex; align-items: center; min-height: 40px; margin: 0 0 4px; }
+body.mobile .col h3 .addcard { float: none; margin: 0 -4px 0 auto; }
+body.mobile #ctxmenu > button { align-items: center; }
+body.mobile #console > h2 { display: none; }
+body.mobile ol.queue li { flex-wrap: wrap; padding: 8px; }
+body.mobile ol.queue li .t { flex: 1 1 100%; }
+body.mobile ol.queue li button { flex: 1; }
+body.mobile #console .startrow { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+body.mobile #console .startrow select { width: 100%; min-width: 0; }
+body.mobile #console .startrow #startRun { grid-column: 1 / -1; }
+body.mobile #console .row button { flex: 1 1 auto; }
+
+/* iteration 2 */
+body.mobile .col h3 { display: none; }
+body.mobile .col[data-col=Done] h3 { display: flex; justify-content: flex-end; min-height: 44px; font-size: 0; }
+body.mobile .col[data-col=Done] h3 .n { display: none; }
+body.mobile .col[data-col=Done] h3 .addcard { font-size: 15px; }
+body.mobile .mcolbar button { min-height: 40px; }
+body.mobile .mcolbar .madd { color: var(--accent); border: 1px dashed var(--accent); }
+body.mobile .mcolbar.inline { display: contents; }
+body.mobile .col ul.items li.card .hd { display: block; -webkit-line-clamp: unset; overflow: visible; }
+body.mobile .col ul.items li.card .rest { -webkit-line-clamp: 3; }
+body.mobile ul.items li.card:has(textarea.cardedit) .mmore { display: none; }
+body.mobile ul.items li.card textarea.cardedit { width: 100%; }
+body.mobile .mfb { display: flex; gap: 8px; margin: 8px 0 2px; }
+body.mobile .mfb button { flex: 1; }
+body.mobile label:has(> input[type=checkbox]) { display: flex; align-items: center; min-height: 44px; }
+body.mobile #console form.question .row { flex-wrap: wrap; }
+body.mobile #console form.question .row > input { flex: 1 1 60%; min-width: 0; }
+body.mobile #console form.question .row > button { flex: none; }
+body.mobile #newProject label, body.mobile #newProject .row { min-height: 44px; }
+@media (orientation: landscape) and (max-height: 500px) {
+  body.mobile, body.mobile.mmodal { --barh: 52px; }
+  body.mobile #bar { flex-wrap: nowrap; }
+  body.mobile #search { flex: 1 1 30%; order: 2; }
+  body.mobile #activeFilter { order: 2; }
+  body.mobile #bar h1 { flex: none; margin-right: 8px; }
+  body.mobile #bar #mConsoleBtn { margin-left: auto; }
+  body.mobile .mhead .title { white-space: nowrap; text-overflow: ellipsis; }
+  body.mobile .mhead { padding: 0 60px 0 8px; flex-wrap: nowrap; row-gap: 0; }
+  body.mobile .mhead .title { flex: 0 1 auto; max-width: 28%; overflow: hidden; }
+  body.mobile .ltabs.mtabs { order: 0; flex: 1; flex-basis: auto; margin: 6px 0 -1px; }
+  body.mobile .ltabs.mtabs button { min-height: 40px; padding: 0 12px; }
+  body.mobile .phasetabs { padding: 2px 10px; }
+  body.mobile .ptab, body.mobile .mcolbar button { min-height: 36px; }
+  body.mobile .kanban > .col { flex-basis: 62vw; }
+  body.mobile .term { min-height: 80px; }
+  body.mobile #mtermbar { display: flex; flex-wrap: wrap; gap: 6px; padding: 4px 8px; }
+  body.mobile #mtermbar .mtline { flex: 1 1 30%; margin: 0; }
+  body.mobile #mtermbar .mtkeys:not(.mtmore) { flex: 1 1 60%; grid-template-columns: repeat(10, 1fr); }
+  body.mobile #mtermbar .mtlive, body.mobile #mtermbar .mtmore { flex: 1 1 100%; margin: 0; }
+  body.mobile #mtermbar .xk, body.mobile #mtermbar .mtline * { min-height: 40px; }
+  body.mobile #modalAgents { padding-top: 2px; }
+  body.mobile #console { max-height: 88dvh; }
+}
