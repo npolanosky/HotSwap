@@ -1943,7 +1943,7 @@ function drawAlso() {
   const box = $('#also');
   box.hidden = !list.length;
   box.innerHTML = list.length ? `<div class="slotlabel">ALSO RUNNING</div><ul class="plain">${list.map((r, i) => {
-    const rs = runState(r), st = rs?.session?.status ?? 'gone';
+    const rs = runState(r), st = state.console.stalled?.includes(i + 1) && rs?.session?.status === 'idle' ? 'stalled' : rs?.session?.status ?? 'gone';
     return `<li class="alsorun st-${esc(st)}" data-ai="${i}" tabindex="0" title="Bring it into the active slot"><i class="dot"></i>
       <span class="dim p">${esc(nameOf(r.project_id))}</span> · <span class="t">${esc(r.label)}</span>
       <span class="dim small">${esc(rs?.session ? (STATUS_WORDS[st] ?? st) : 'not running')}</span></li>`;
@@ -1983,7 +1983,7 @@ function drawConsole() {
     a.innerHTML = `<div class="slotlabel">ACTIVE</div>
       <div><span class="dim">${esc(nameOf(active.project_id))}</span> · ${esc(active.label)}</div>
       ${run ? `<div class="run st-${esc(runSession?.status ?? 'gone')}"><i class="dot"></i>
-          ${esc(run.agent)}${run.model ? ' / ' + esc(run.model) : ''} · ${esc(runSession ? (STATUS_WORDS[runSession.status] ?? runSession.status) : 'not running')}${runSession?.pane ? '' : ` · ${esc(run.target)}`}${run.mode === 'auto' ? ' · auto' : run.mode === 'full' ? ' · full access' : ''}
+          ${esc(run.agent)}${run.model ? ' / ' + esc(run.model) : ''} · ${esc(state.console.stalled?.includes(0) && runSession?.status === 'idle' ? 'stalled · no handoff' : runSession ? (STATUS_WORDS[runSession.status] ?? runSession.status) : 'not running')}${runSession?.pane ? '' : ` · ${esc(run.target)}`}${run.mode === 'auto' ? ' · auto' : run.mode === 'full' ? ' · full access' : ''}
           ${run.pane && runSession ? paneButton(runSession) : ''}
           ${run.pane && !active.squad ? '<button class="small" id="reassignRun">Reassign…</button>' : ''}</div>
           ${rs.ready ? reviewBlock(active, rs) : ''}`
@@ -3950,8 +3950,8 @@ function renderSettings() {
       <h3>Unstick</h3>
       <div class="row"><button class="small" id="unstick" ${unstickRes === 'busy' ? 'disabled' : ''}>Unstick</button>
         <span class="dim small">Checks the open sessions for idle, orphaned or stuck ones. Nudges an idle session that has unfinished work, re-points a run at its live pane, and closes the tmux pane of a Hot Swap session that finished its card and sat idle for 10 minutes, and of any session stuck or idle for 2 hours or more (never one with an unfinished card, one you are looking at, not one the limit guard paused). Anything else is left as a todo for you. It answers no prompts.</span></div>
-      <div class="row"><label><input type="checkbox" id="declutterOn" ${state.declutter ? 'checked' : ''}> Tidy up automatically every 10 minutes</label></div>
-      <div class="dim small">Closes only the panes of Hot Swap's own sessions that finished their card and sat idle (10 min; an hour if the card waits in Review). Never one with an unfinished card, one you are looking at, or your own sessions. Off by default.</div>
+      <div class="row"><label><input type="checkbox" id="declutterOn" ${state.declutter ? 'checked' : ''}> Automatically nudge idle runs and tidy finished sessions</label></div>
+      <div class="dim small">After 5 idle minutes, sends up to two reminders 5 minutes apart. After another idle interval the run is marked stalled and the queue can continue. Closes only the panes of Hot Swap's own sessions that finished their card and sat idle (10 min; an hour if the card waits in Review). Never one with an unfinished card, one you are looking at, or your own sessions. Off by default.</div>
       ${Array.isArray(unstickRes) ? (unstickRes.length ? `<ul class="unstick">${unstickRes.map((f) => `<li class="${f.state}"><b>${esc(f.label)}</b>${f.project ? ` <span class="dim">${esc(f.project)}</span>` : ''} · ${esc(f.state)}: ${esc(f.note)}${f.done ? ` <span class="dim">→ ${esc(f.done)}</span>` : ''}</li>`).join('')}</ul>` : '<div class="dim small">No open sessions.</div>') : ''}`,
     about: `
       <h3>Paths</h3>

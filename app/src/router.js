@@ -130,7 +130,7 @@ export function capacity(snapshot, sessions, limits, now) {
         (!snapshot.handed_off.includes(index) && now - Date.parse(since) < 60000)) {
       occupied.add(a.project_id);
       reserve(a.run.agent, a.run.model);
-    } else if (!snapshot.handed_off.includes(index)) {
+    } else if (!snapshot.handed_off.includes(index) && !(s?.status === "idle" && !s.needs && snapshot.stalled?.includes(index))) {
       occupied.add(a.project_id);
     }
   }

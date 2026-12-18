@@ -291,18 +291,25 @@ fn add_log(s: &mut Session, log: &Path, keep: usize, root: &Path) -> bool {
     t.busy
 }
 
-/// Which process has each thread open: by the id on its command line, else by folder (newest
+/// Which process has each thread open: by id, then launch prompt, else by folder (newest
 /// thread first). Returns one entry per thread, in the order given.
-fn assign(threads: &[(String, PathBuf)], clients: &[(u32, Vec<String>, PathBuf)]) -> Vec<Option<u32>> {
+fn assign(threads: &[(String, PathBuf)], previews: &[&str], clients: &[(u32, Vec<String>, PathBuf)]) -> Vec<Option<u32>> {
     let mut out = vec![None; threads.len()];
     let mut used = vec![false; clients.len()];
-    for by_id in [true, false] {
+    for pass in 0..3 {
         for (i, (id, cwd)) in threads.iter().enumerate() {
             if out[i].is_some() {
                 continue;
             }
             let found = clients.iter().enumerate().find(|(n, (_, args, dir))| {
-                !used[*n] && if by_id { args.contains(id) } else { dir == cwd }
+                !used[*n] && match pass {
+                    0 => args.contains(id),
+                    1 => dir == cwd && previews.get(i).is_some_and(|p| {
+                        let first = p.lines().next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+                        first.starts_with("[Hot Swap] ") && first.len() > 16 && args.join(" ").contains(&first)
+                    }),
+                    _ => dir == cwd,
+                }
             });
             if let Some((n, c)) = found {
                 out[i] = Some(c.0);
@@ -326,7 +333,8 @@ pub fn list(root: &Path, feed_lines: usize) -> Vec<Session> {
         .collect();
     let open: Vec<_> = procs.iter().filter(|c| c.logs.is_empty()).map(|c| (c.pid, c.args.clone(), c.cwd.clone())).collect();
     let mut out = Vec::new();
-    for ((t, (id, cwd)), pid) in threads.iter().zip(&keys).zip(assign(&keys, &open)) {
+    let previews: Vec<_> = threads.iter().map(|t| t["preview"].as_str().unwrap_or("")).collect();
+    for ((t, (id, cwd)), pid) in threads.iter().zip(&keys).zip(assign(&keys, &previews, &open)) {
         let flags = t["status"]["activeFlags"].as_array().cloned().unwrap_or_default();
         let status = match t["status"]["type"].as_str() {
             Some("active") if !flags.is_empty() => "blocked",
@@ -422,8 +430,10 @@ mod tests {
         let t = |id: &str, dir: &str| (id.to_string(), PathBuf::from(dir));
         let c = |pid: u32, arg: &str, dir: &str| (pid, vec![arg.to_string()], PathBuf::from(dir));
         let threads = [t("new", "/p/a"), t("old", "/p/a"), t("closed", "/p/b")];
-        assert_eq!(assign(&threads, &[c(1, "x", "/p/a")]), vec![Some(1), None, None]);
-        assert_eq!(assign(&threads, &[c(1, "old", "/elsewhere"), c(2, "x", "/p/a")]), vec![Some(2), Some(1), None]);
+        let card = "[Hot Swap] D90 separate sessions";
+        assert_eq!(assign(&threads, &["", card], &[c(1, card, "/p/a")]), vec![None, Some(1), None]);
+        assert_eq!(assign(&threads, &[], &[c(1, "x", "/p/a")]), vec![Some(1), None, None]);
+        assert_eq!(assign(&threads, &[], &[c(1, "old", "/elsewhere"), c(2, "x", "/p/a")]), vec![Some(2), Some(1), None]);
     }
 
     #[test]

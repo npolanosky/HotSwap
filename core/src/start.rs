@@ -112,6 +112,10 @@ pub fn prompt(project: &str, objective: &str, item: Option<&str>, external: bool
             p.push_str(&format!("\nSent back earlier: {f}"));
         }
         p.push_str(&format!("\nRun \"{cli}\" chat read now and follow the hotswap skill’s project chat protocol."));
+        p.push_str(&format!("\nContinue through implementation and verification. Keep working after progress updates. Before stopping, run \"{cli}\" log --tried … --outcome … --next … for completion or a blocker, or \"{cli}\" ask \"…\" for a required decision. Release claims before waiting. Check the command succeeded."));
+        if let Some(key) = item {
+            p.push_str(&format!(" Include --item \"{key}\" on log and ask so the correct parallel run gets the report."));
+        }
         p.push_str(&owner);
         return p;
     }
@@ -581,6 +585,7 @@ mod tests {
         let ext = prompt("beta", "fix the build", None, true, "hotswap", Some("tests fail"), false);
         let short = prompt("HotSwap", "D1 Start", None, false, "/x/hotswap", None, true);
         assert!(short.starts_with("D1 Start (own project)") && short.contains("chat read"));
+        assert!(short.contains("log --tried") && short.contains("ask "));
         assert!(own.contains("chat claim") && ext.contains("chat read"));
         assert!(prompt("HotSwap", "D17 Edit cards", Some("plan/PLAN.md#D17"), false, "h", Some("too small"), true).starts_with("D17 Edit cards (plan/PLAN.md#D17, own project)\nSent back earlier: too small"));
         assert!(prompt("beta", "x", None, true, "h", None, true).starts_with("x (external project)"));

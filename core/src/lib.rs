@@ -20,6 +20,7 @@ pub mod models;
 pub mod pasted;
 pub mod reassign;
 pub mod records;
+pub mod recovery;
 pub mod review;
 pub mod scan;
 pub mod skill;

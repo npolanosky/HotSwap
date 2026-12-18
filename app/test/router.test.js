@@ -93,6 +93,18 @@ test('cold starts, paused panes, a prior handoff and a new handoff on the same p
   const check = (ms = 70000) => capacity(c, sessions, limits, now + ms);
   assert.ok((await check(5000)).busy.has('ollama'));
   assert.ok((await check()).occupied.has('p'));
+  c.stalled = [1];
+  assert.equal(check().occupied.size, 0);
+  assert.ok(check(5000).occupied.has('p'));
+  for (const status of ['busy', 'blocked']) {
+    sessions[0].status = status;
+    assert.ok(check().occupied.has('p'));
+  }
+  sessions[0].status = 'idle';
+  limits.paused.push({ session_id: 'id' });
+  assert.ok(check().occupied.has('p'));
+  limits.paused.pop();
+  c.stalled = [];
   c.handed_off.push(1);
   assert.equal((await check()).occupied.size, 0);
   limits.paused.push({ session_id: 'id' });

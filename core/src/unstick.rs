@@ -22,7 +22,6 @@ const FINISHED: i64 = 10 * 60;
 /// ...but one whose card still waits for your review keeps its session this long (a send-back
 /// types into it; with the session gone, Start again carries the note instead).
 const REVIEW_HOLD: i64 = 60 * 60;
-const NUDGE: &str = "Hot Swap noticed you've been idle. If your task isn't finished, continue it; if it is, post your handoff.";
 
 /// An active card's run, as the checks need it.
 #[derive(Debug, Clone)]
@@ -175,7 +174,7 @@ pub fn set_auto(data: &Path, enabled: bool) -> std::io::Result<()> {
     std::fs::write(data.join("declutter.json"), serde_json::json!({ "enabled": enabled }).to_string())
 }
 
-/// One pass: close only the conservative finished-session panes (`auto`), never anything else.
+/// Recover idle runs and close only eligible finished sessions.
 /// Returns how many it closed.
 pub fn declutter(data: &Path, root: &Path) -> usize {
     if !auto_enabled(data) {
@@ -184,7 +183,10 @@ pub fn declutter(data: &Path, root: &Path) -> usize {
     let Ok(store) = crate::store::Store::open(data) else { return 0 };
     let now = crate::store::parse_utc(&crate::store::now_utc()).unwrap_or_default();
     let paused: Vec<String> = crate::limits::list_paused(data).into_iter().map(|p| p.session_id).collect();
-    let sessions = crate::sessions::list(root, 0);
+    let sessions = crate::sessions::list(root, 100);
+    if let Err(e) = crate::recovery::check(&store, &sessions, now, None) {
+        eprintln!("Idle recovery: {e}");
+    }
     let mut closed = 0;
     for f in assess(&sessions, &runs_of(&store), &paused, now).iter().filter(|f| f.auto && matches!(f.plan, Plan::Close(_))) {
         if execute(data, root, f).is_some_and(|r| r == "pane closed") {
@@ -194,13 +196,13 @@ pub fn declutter(data: &Path, root: &Path) -> usize {
     closed
 }
 
-/// A thread that runs [`declutter`] every 10 minutes while the app is up (the first pass after 5).
+/// A thread that runs [`declutter`] every minute while the app is up.
 pub fn spawn_declutter(data: std::path::PathBuf, root: std::path::PathBuf) {
     std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_secs(300));
+        std::thread::sleep(std::time::Duration::from_secs(60));
         loop {
             declutter(&data, &root);
-            std::thread::sleep(std::time::Duration::from_secs(600));
+            std::thread::sleep(std::time::Duration::from_secs(60));
         }
     });
 }
@@ -209,10 +211,15 @@ pub fn spawn_declutter(data: std::path::PathBuf, root: std::path::PathBuf) {
 /// Returns what happened.
 pub fn execute(data: &Path, root: &Path, f: &Finding) -> Option<String> {
     match &f.plan {
-        Plan::Nudge(pane) => Some(match crate::sessions::type_into(pane, NUDGE) {
-            Ok(()) => "nudged".to_string(),
-            Err(e) => format!("nudge failed: {e}"),
-        }),
+        Plan::Nudge(pane) => {
+            let store = crate::store::Store::open(data).ok()?;
+            let sessions = crate::sessions::list(root, 100);
+            let now = crate::store::parse_utc(&crate::store::now_utc())?;
+            Some(match crate::recovery::check(&store, &sessions, now, Some(pane)) {
+                Ok(notes) => notes.into_iter().next().unwrap_or_else(|| "Skipped: no verified idle target or still cooling down".into()),
+                Err(e) => format!("nudge failed: {e}"),
+            })
+        }
         Plan::Owner(text) => {
             let project = f.project.as_deref()?;
             let records = crate::records::read(&root.join(project));

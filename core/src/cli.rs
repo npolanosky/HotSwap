@@ -151,7 +151,7 @@ fn main() {
         "ask" => {
             let item = get("item").or_else(|| running(&store, &id).and_then(|a| a.item_id.clone()));
             store.ask(&id, &actor, session.as_deref(), item.as_deref(), &words.join(" ")).map(|_| {
-                crate::chat::event(store.dir(), &id, &nick, &format!("{} waiting for the user", item.as_deref().unwrap_or("Project task")), false);
+                crate::chat::event(store.dir(), &id, &nick, &format!("{} waiting for the user. Claims released.", item.as_deref().unwrap_or("Project task")), true);
                 format!("Asked on {name}. The answer will be sent to you.")
             })
         }

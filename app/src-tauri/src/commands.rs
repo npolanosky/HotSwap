@@ -370,6 +370,8 @@ struct Console {
     // Indexes into [active, ...also] whose current round has logged a handoff.
     #[serde(default)]
     handed_off: Vec<usize>,
+    #[serde(default)]
+    stalled: Vec<usize>,
     queue: Vec<QueueRef>,
     active: Option<QueueRef>,
     /// Runs beside the active slot (D30).
@@ -382,7 +384,7 @@ fn get_console(app: State<'_, App>) -> Res<Console> {
     let store = app.store.lock().map_err(err)?;
     let mut handed_off = Vec::new();
     let st = &store.state;
-    if !st.queue.is_empty() && (st.active.is_some() || !st.also.is_empty()) {
+    if st.active.is_some() || !st.also.is_empty() {
         let history = store.history();
         for (index, a) in std::iter::once(st.active.as_ref()).chain(st.also.iter().map(Some)).enumerate() {
             let Some(a) = a else { continue };
@@ -393,7 +395,8 @@ fn get_console(app: State<'_, App>) -> Res<Console> {
             }
         }
     }
-    Ok(Console { handed_off, dispatches: st.dispatches, queue: store.state.queue.clone(), active: store.state.active.clone(), also: store.state.also.clone() })
+    let stalled = hotswap_core::recovery::stalled(&store, &handed_off);
+    Ok(Console { handed_off, stalled, dispatches: st.dispatches, queue: store.state.queue.clone(), active: store.state.active.clone(), also: store.state.also.clone() })
 }
 
 /// Every card's description / agent / model, keyed `<project id>|<source>#<item id>`.
