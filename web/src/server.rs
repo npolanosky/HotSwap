@@ -7,6 +7,7 @@
 //!                                  text = JSON). Text sent up is typed into the terminal.
 //!   GET  /api/_server              this server: release, updates, auto-update
 //!   POST /api/_server/install      {"id"}: switch to that release and restart
+//!   POST /api/_server/restart     exit so the service manager starts the same release again
 //!   POST /api/_server/auto         {"on"}: install new releases by themselves
 use std::net::SocketAddr;
 use std::path::{Path as FsPath, PathBuf};
@@ -116,6 +117,7 @@ pub async fn run(app: &'static crate::App, opts: Options) {
         .route("/api/_server", get(server_info))
         .route("/api/_server/install", post(server_install))
         .route("/api/_server/auto", post(server_auto))
+        .route("/api/_server/restart", post(server_restart))
         .fallback_service(assets)
         .layer(middleware::from_fn_with_state(s.clone(), guard))
         .route("/login", get(login_page).post(login))
@@ -366,6 +368,17 @@ struct InstallReq {
 
 async fn server_install(State(s): S, Json(r): Json<InstallReq>) -> Response {
     reply(install(&s, &r.id).map(|_| json!({ "restarting": true })))
+}
+
+/// Exit shortly after replying. Only an installed server runs under systemd (Restart=always),
+/// so `supervised` tells the UI whether it will come back by itself.
+async fn server_restart(State(s): S) -> Response {
+    eprintln!("hotswap-web: restart requested");
+    tokio::spawn(async {
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        std::process::exit(0);
+    });
+    Json(json!({ "restarting": true, "supervised": s.opts.home.is_some() })).into_response()
 }
 
 #[derive(Deserialize)]

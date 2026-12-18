@@ -133,6 +133,7 @@ export const api = {
   /** Web server only: its release, updates and auto-update (null in the desktop app). */
   server: () => (web ? fetch('/api/_server', { credentials: 'same-origin' }).then((r) => (r.ok ? r.json() : null)) : Promise.resolve(null)),
   serverInstall: (id) => serverPost('install', { id }),
+  serverRestart: () => serverPost('restart', {}),
   serverAuto: (on) => serverPost('auto', { on }),
 };
 

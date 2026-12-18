@@ -33,11 +33,15 @@ export function startWebWatch() {
   setInterval(refresh, 15000);
 }
 
+/** Restart button; two clicks, like the other destructive Settings buttons. */
+const restartHtml = (supervised) => `<div class="row"><button class="small" id="srvRestart">Restart server</button>
+  ${supervised ? '' : '<span class="dim small">Not running as a service: it won\'t come back by itself.</span>'}</div>`;
+
 /** The Server section of Settings › About, or '' in the desktop app. */
 export function serverSettingsHtml() {
   if (!web) return '';
   if (!info) return '<h3>Server</h3><div class="dim small">Checking…</div>';
-  if (!info.installed) return `<h3>Server</h3><div class="small">Running from source (<code>${esc(info.release)}</code>), not an installed release: no updates here.</div>`;
+  if (!info.installed) return `<h3>Server</h3><div class="small">Running from source (<code>${esc(info.release)}</code>), not an installed release: no updates here.</div>${restartHtml(false)}`;
   const rel = (r) => `<code>${esc(r.id)}</code> <span class="dim">${esc(when(r.built))}${r.note ? ` · ${esc(r.note)}` : ''}</span>`;
   const latest = info.latest;
   return `<h3>Server</h3>
@@ -48,7 +52,7 @@ export function serverSettingsHtml() {
     <details class="small"><summary>Releases on this server (${info.releases.length})</summary>
       ${info.releases.map((r) => `<div class="row">${rel(r)} ${r.id === info.release ? '<span class="okmark">running</span>' : `<button class="small" data-srv-switch="${esc(r.id)}">Switch to</button>`}</div>`).join('')}
     </details>
-    <div class="dim small">Installed in ${esc(info.home)}. Publish a release from a checkout with <code>tools/web/publish.sh</code>.</div>`;
+    <div class="dim small">Installed in ${esc(info.home)}. Publish a release from a checkout with <code>tools/web/publish.sh</code>.</div>${restartHtml(true)}`;
 }
 
 /** Wire the section's buttons after Settings renders; `rerender` draws Settings again. */
@@ -62,6 +66,21 @@ export function wireServerSettings(root, rerender, toast) {
       setTimeout(waitAndReload, 1500);
     } catch (e) { toast(String(e)); }
   };
+  const rb = root.querySelector('#srvRestart');
+  rb?.addEventListener('click', async () => {
+    if (!rb.dataset.armed) {
+      rb.dataset.armed = '1';
+      rb.textContent = 'Restart? Agents keep running';
+      setTimeout(() => { if (rb.isConnected && rb.dataset.armed) { rb.dataset.armed = ''; rb.textContent = 'Restart server'; } }, 4000);
+      return;
+    }
+    rb.disabled = true;
+    try {
+      const r = await api.serverRestart();
+      toast(r.supervised ? 'Restarting…' : 'Server stopped: nothing will start it again');
+      if (r.supervised) waitAndReload(true);
+    } catch (e) { toast(String(e)); rb.disabled = false; }
+  });
   root.querySelector('#srvInstall')?.addEventListener('click', (e) => { e.target.disabled = true; restart(e.target.dataset.id); });
   root.querySelectorAll('[data-srv-switch]').forEach((b) => b.addEventListener('click', () => { b.disabled = true; restart(b.dataset.srvSwitch); }));
   root.querySelector('#srvAuto')?.addEventListener('change', async (e) => {
@@ -70,7 +89,13 @@ export function wireServerSettings(root, rerender, toast) {
   });
 }
 
-async function waitAndReload() {
+// `wasUp`: the old process may still answer for a moment, so wait for the first failed poll
+// (or ~3 s) before treating a success as the new process.
+async function waitAndReload(wasUp = false) {
+  for (let i = 0; wasUp && i < 6; i++) {
+    if (!(await api.server().catch(() => null))) break;
+    await new Promise((r) => setTimeout(r, 500));
+  }
   for (let i = 0; i < 40; i++) {
     if (await api.server().catch(() => null)) { location.reload(); return; }
     await new Promise((r) => setTimeout(r, 500));
