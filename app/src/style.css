@@ -948,3 +948,14 @@ dialog.paneView {
 .owner-task input { flex: none; accent-color: var(--accent); }
 .owner-task small { display: block; margin-top: 3px; }
 .owner-task input:checked + span { text-decoration: line-through; }
+
+/* D78: the pane view inline in the Terminal tab, one per session. */
+.paneView.inline { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin: 6px 0; }
+.paneView.inline pre { max-height: 40vh; min-height: 6em; padding: 8px 12px; }
+.paneView.inline header { padding: 6px 10px; gap: 8px; }
+.paneView.inline button { min-height: 30px; }
+@media (max-width: 650px) { .paneView.inline header { padding: 6px 8px; } .paneView.inline button { min-height: 36px; } }
+/* Several sessions stack: a live terminal gets a fixed height instead of filling the tab. */
+#modalAgents > ul.agents:has(.term) { display: block; overflow-y: auto; }
+#modalAgents li.ag:has(.term) { display: block; }
+#modalAgents li.ag .term { flex: none; height: 60vh; }
