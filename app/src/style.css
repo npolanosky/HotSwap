@@ -953,3 +953,15 @@ dialog.paneView {
 /* D77: a card held long enough to be picked up; no native callout or selection while touching. */
 body.mobile li.card { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
 li.card.lifted { transform: scale(1.03); box-shadow: 0 6px 18px #0009; transition: transform .12s; }
+
+
+/* D78: the pane view inline in the Terminal tab, one per session. */
+.paneView.inline { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin: 6px 0; }
+.paneView.inline pre { max-height: 40vh; min-height: 6em; padding: 8px 12px; }
+.paneView.inline header { padding: 6px 10px; gap: 8px; }
+.paneView.inline button { min-height: 30px; }
+@media (max-width: 650px) { .paneView.inline header { padding: 6px 8px; } .paneView.inline button { min-height: 36px; } }
+/* Several sessions stack: a live terminal gets a fixed height instead of filling the tab. */
+#modalAgents > ul.agents:has(.term) { display: block; overflow-y: auto; }
+#modalAgents li.ag:has(.term) { display: block; }
+#modalAgents li.ag .term { flex: none; height: 60vh; }

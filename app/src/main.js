@@ -4,7 +4,7 @@ import '@fontsource/audiowide/latin-400.css'; // the title's face, bundled with 
 import { renderMarkdown, inline as inlineMd } from './markdown.js';
 import { route, capacity, preview, selection, assigned } from './router.js';
 import { api } from './api.js';
-import { showPane } from './pane.js';
+import { showPane, mountPane } from './pane.js';
 import { wantMobile, renderMobileList, decorateKanban, setMobileBadge, mobileModal, initBackStack } from './mobile.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
 import { mountTerms, focusedTerm, sweepTerms, onViewEnd, resetPane } from './term.js';
@@ -47,6 +47,8 @@ const state = {
   models: { claude: [], codex: [], ollama: [] }, // what each agent can be started with (Settings and Start pickers)
   sessions: [],         // live agent sessions (Claude Code and Codex)
   questions: [],        // unanswered `hotswap ask` questions
+  paneClosed: new Set(), // Terminal tab: sessions whose pane view is folded
+  liveTerm: new Set(),   // Terminal tab: sessions shown as the interactive terminal
   openSession: null,    // session id whose feed is expanded in the left panel
   focusKey: null,       // kanban card to keep focused across re-renders
   leftTab: 'agents',    // left panel tab: agents | overview | squad
@@ -2978,18 +2980,24 @@ function renderAgentsInto(el, card) {
   const expanded = mine.find(s => s.session_id === state.openSession) ?? (state.openSession === '' ? null : mine[0]);
   const build = (live) => `<ul class="agents">${mine.map((s) => {
       const status = live ? s.status : '';
-      const open = s === expanded;
-      const term = open && s.pane && el.id === 'modalAgents';
+      // Terminal tab (D78): every session with a pane shows its pane view, open until folded;
+      // `live` swaps it for the interactive terminal.
+      const inPane = !!s.pane && el.id === 'modalAgents';
+      const open = inPane ? !state.paneClosed.has(s.session_id) : s === expanded;
+      const asTerm = inPane && state.liveTerm.has(s.session_id);
+      const term = open && asTerm;
       const waiting = s.messages.filter((m) => !m.delivered_at);
       const lastSent = [...s.messages].reverse().find((m) => m.delivered_at);
       return `<li class="ag st-${esc(status)} ${open ? 'open' : ''}" data-sid="${esc(s.session_id)}">
         <div class="head" data-session="${esc(s.session_id)}" title="${esc(s.cwd)}">
           <i class="dot"></i>${agentTag(s)}<span class="nm">${esc(s.name ?? s.id)}</span>
           <span class="st">${esc(STATUS_WORDS[status] ?? status)}${s.updated && !term ? ` · ${since(s.updated)}` : ''}</span>
+          ${inPane ? `<button class="small" data-live="${esc(s.session_id)}" title="${asTerm ? 'Back to the read-only pane view' : 'Type into this session'}">${asTerm ? 'view' : 'terminal'}</button>` : ''}
           ${paneButton(s)}
         </div>
         ${workingIn(s) !== card.name ? `<div class="said">working in ${esc(workingIn(s))}</div>` : ''}
-        ${!open ? (lastSaid(s) ? `<div class="said">${esc(lastSaid(s).text)}</div>` : '') : term ? `
+        ${!open ? (lastSaid(s) ? `<div class="said">${esc(lastSaid(s).text)}</div>` : '') : inPane && !asTerm ? `
+          <div data-inpane="${esc(s.session_id)}"></div>` : term ? `
           <div data-term="${esc(el.id)}:${esc(s.pane.id)}" data-tpane="${esc(s.pane.id)}"></div>` : `
           <ul class="thread" data-sid="${esc(s.session_id)}">${thread(s)}</ul>
           ${s.needs ? `<div class="needs">${esc(lastSaid(s).text)}</div>` : ''}
@@ -3021,7 +3029,13 @@ function renderAgentsInto(el, card) {
   }
   el._html = html;
   el._skeleton = skeleton;
+  el._panes?.forEach((dispose) => dispose());
   el.innerHTML = html;
+  el._panes = [...el.querySelectorAll('[data-inpane]')].map((host) => {
+    const id = host.dataset.inpane, find = () => state.sessions.find((x) => x.session_id === id);
+    const pane = find()?.pane?.id;
+    return mountPane(host, find(), () => { const x = find(); return x?.pane?.id === pane ? x : null; });
+  });
   // A session in a tmux pane is its live terminal (D38): the views survive this redraw.
   mountTerms(el, termFocus);
   sweepTerms();
@@ -3075,7 +3089,21 @@ document.addEventListener('wheel', (e) => {
 document.addEventListener('click', (e) => {
   const pane = e.target.closest('[data-pane]');
   if (pane) { e.stopPropagation(); openSessionPane(pane.dataset.sid, pane.dataset.pane); return; }
+  const live = e.target.closest('[data-live]');
+  if (live) {
+    e.stopPropagation();
+    const id = live.dataset.live;
+    state.liveTerm.has(id) ? state.liveTerm.delete(id) : state.liveTerm.add(id);
+    renderModalAgents();
+    return;
+  }
   const head = e.target.closest('[data-session]');
+  if (head && head.closest('#modalAgents') && head.querySelector('[data-live]')) {
+    const id = head.dataset.session;
+    state.paneClosed.has(id) ? state.paneClosed.delete(id) : state.paneClosed.add(id);
+    renderModalAgents();
+    return;
+  }
   if (head) {
     // '' = explicitly closed (null = default: a lone session starts open)
     const isOpen = head.closest('li').classList.contains('open');
