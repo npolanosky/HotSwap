@@ -14,7 +14,7 @@ export const ACTIONS = [
   { group: 'Board', id: 'redo', label: 'Redo (also Ctrl+Shift+Z)', key: 'Ctrl+y' },
   { group: 'Board', id: 'tidy', label: 'Tidy (line up, flat on the table)', key: 't' },
   { group: 'Board', id: 'groups', label: 'Show / hide groups (carts intermingle)', key: 'g' },
-  { group: 'Board', id: 'shelves', label: 'Show / hide shelves (groups stay as flat boxes)', key: 'Shift+g' },
+  { group: 'Board', id: 'shelves', label: 'Switch groups: shelves / flat boxes', key: 'Shift+g' },
   { group: 'Board', id: 'search', label: 'Search', key: '/' },
   { group: 'Board', id: 'rescan', label: 'Rescan projects', key: 'r' },
   { group: 'Board', id: 'fit', label: 'Frame all cartridges', key: 'f' },
@@ -59,7 +59,7 @@ export const MOUSE = [
 const MODIFIERS = new Set(['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock']);
 
 /** A key event as a binding string: `t`, `/`, `Shift+ArrowLeft`, `Ctrl+k`. `null` for bare modifiers.
- *  Printable keys carry Shift in the character itself (`?` not `Shift+/`), except with Ctrl or Meta. */
+ *  Printable keys carry Shift in the character itself (`?` not `Shift+/`), except letters and with Ctrl or Meta. */
 export function combo(e) {
   if (MODIFIERS.has(e.key)) return null;
   // Linux WebKitGTK can report Shift+Tab as ISO_Left_Tab or Unidentified: go by the physical key.
@@ -70,7 +70,7 @@ export function combo(e) {
   if (e.ctrlKey) parts.push('Ctrl');
   if (e.altKey) parts.push('Alt');
   if (e.metaKey) parts.push('Meta');
-  if (e.shiftKey && (named || e.ctrlKey || e.metaKey)) parts.push('Shift');
+  if (e.shiftKey && (named || e.ctrlKey || e.metaKey || /^[a-z]$/.test(key))) parts.push('Shift'); // Shift+g is its own binding, not g
   parts.push(key);
   return parts.join('+');
 }

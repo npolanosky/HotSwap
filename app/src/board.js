@@ -296,7 +296,7 @@ export class Board {
 
     const scene = this.scene = new THREE.Scene();
     scene.background = new THREE.Color(0x121418);
-    this.camera = new THREE.PerspectiveCamera(35, 1, 0.1, 600);
+    this.camera = new THREE.PerspectiveCamera(35, 1, 2, 600);
     this.camTarget = new THREE.Vector3();
     this.camDir = new THREE.Vector3();
     this.setView(DEFAULT_VIEW, false);
@@ -575,7 +575,7 @@ export class Board {
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = Math.min(8, this.maxAniso);
-    const labelMat = new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.5 }); // rounded corners without the transparent pass
+    const labelMat = new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.5, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }); // rounded corners without the transparent pass; offset: no z-fighting with the body
     const label = new THREE.Mesh(this.labelGeo, labelMat);
     label.rotation.x = -Math.PI / 2;
     label.position.set(0, H + 0.035 * this.scale, D / 2 - LABEL_D / 2 - LABEL_B);
@@ -1331,6 +1331,23 @@ export class Board {
       this.h.onHover?.(null);
       return;
     }
+    if (e.button === 0 && !cart && zone && !zone.tab && !zone.rack && zone.card && !add) {
+      // Grabbing a flat group's area moves it with every cart in it (a click selects the group).
+      const name = zone.card.name;
+      const members = this.visibleCarts().filter((c) => c.card.parent === name || c.card.parent?.startsWith(`${name}/`));
+      const p = this.floorPoint();
+      if (members.length && p) {
+        const pivot = members.reduce((a, b) => (a.target.distanceToSquared(p) <= b.target.distanceToSquared(p) ? a : b));
+        const group = this.orderGroup([...members]);
+        this.press = { cart: pivot, group, zoneCard: zone.card, x: e.clientX, y: e.clientY, dragging: false, add: false,
+          lift: new Map(group.map((c, i) => [c, i])),
+          start: new Map(group.map((c) => [c, { pos: c.group.position.clone(), quat: c.group.quaternion.clone() }])),
+          rel: new Map(group.map((c) => [c, new THREE.Vector3(c.target.x - pivot.target.x, 0, c.target.z - pivot.target.z)])),
+          offset: new THREE.Vector3(pivot.target.x - p.x, 0, pivot.target.z - p.z) };
+        this.h.onHover?.(null);
+        return;
+      }
+    }
     if (e.button === 0 && ((add && !dragGroup) || !cart)) {
       // Left-drag on the table draws a selection box; with Ctrl it adds to the selection.
       // Ctrl+click on a cart toggles it.
@@ -1386,11 +1403,12 @@ export class Board {
         this.commit();
         pr.dragging = true;
         for (const c of pr.group) this.hold(c, 'held');
-        if (!this.multi.has(pr.cart.card.id)) this.select(pr.cart.card.id);
+        if (pr.zoneCard) this.h.onGroupPick?.(pr.zoneCard, false);
+        else if (!this.multi.has(pr.cart.card.id)) this.select(pr.cart.card.id);
       }
       if (pr.dragging) {
         pr.point = this.floorPoint() ?? pr.point;
-        pr.mode = arrangeMode(e);
+        pr.mode = pr.zoneCard ? null : arrangeMode(e); // a moved area keeps its layout
         this.arrange(pr);
         this.racks.hover(pr.cart);
         this.h.onDragOver?.(pr.cart.card, document.elementFromPoint(e.clientX, e.clientY));
@@ -1452,6 +1470,8 @@ export class Board {
           }
           this.click();
         }
+      } else if (pr.zoneCard) {
+        this.h.onGroupPick?.(pr.zoneCard, false);
       } else if (pr.add) {
         this.toggleSelected(pr.cart.card.id);
       } else {
