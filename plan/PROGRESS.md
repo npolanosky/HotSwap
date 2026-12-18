@@ -1,5 +1,24 @@
 # Progress
 
+## 2026-12-18 D58 Duplicate delivery follow-up
+
+- The board logged two sends for D58 two seconds apart before the first handoff. The cause of those historical sends is unconfirmed. Found a gap where a stale board could restore a pre-launch queue after a manual Start or Send. Both now advance the same persisted counter as automatic launches. Manual requests verify the selected card and counter before applying the user’s choices.
+- Handoff for review. All 92 Rust and eight Node tests passed, including a stale send targeting a different card and a replay after reopening the store. Frontend and web builds passed. No live dispatch, commit or deployment.
+
+## 2026-12-18 D58 Queue starts and provider assignments
+
+- The old queue inherited the previous provider and permissions, ignored card models and sent work to arbitrary live panes. It only advanced on handoff, timeout or reset. Both modes now poll for eligible work, with automatic model selection still optional. The standard queue applies card and project choices before provider defaults. Runs retain their launch model, and manual picker overrides are scoped to the active card.
+- Different assigned models can start side by side in one checkout. Project limits and provider holds still apply. A capped project can reuse an idle pane with matching launch metadata after handoff. Reviews filter handoffs by item. The installed CLI attributed the earlier D62 handoff to a different shared-pane card, corrected at the time. The updated CLI uses an explicit item for history, snapshots and Review.
+- Verified 91 Rust tests, eight routing tests and the production frontend build. In a two-tab browser fixture with automatic selection off, the first Opus card started, another Opus card waited, and Sonnet and Codex started on the same project. Verified the fake launch commands, stale-save rejection and isolated CLI handoff.
+- Handoff for review. Polling requires an open board. Test providers were stand-ins. Live idle-session reuse at a project cap, desktop and actual cloud quotas remain unverified. No commit or release.
+
+## 2026-12-18 D62 Optional automatic queue routing
+
+- Added a shared, default-off setting under General → Agents. Local rules estimate five complexity tiers on To do and reassess the queue on session polls. The router considers advertised models, busy projects and providers, five-hour and weekly usage, pace, estimated reserves and explicit card/project choices. It uses a fresh session and preserves running work for review.
+- Adversarial review found stale console saves could requeue a launched task, and edited titles or IDs could leave stale routing inputs. Added serialized launches, snapshot and preference checks, a dispatch counter and preference migration. Failed launches leave the queue intact. The first local browser check could not bind inside the sandbox. Retried with approval against isolated fixtures.
+- Checked 91 Rust tests across core and web, six Node routing tests, the production frontend build and two concurrent Chromium tabs with dummy provider commands. Two plan cards launched once each. Duplicate requests and a stale console save were rejected.
+- Handoff for review. An open board drives polling. The classifier and quota reserves are heuristic, unknown meters remain eligible and Herd must advertise available models. No live provider, machine health, real limit exhaustion or desktop build test. No migration of running work. No commit or release.
+
 ## 2026-12-18: D57 usage bar shows 100% when it couldn't read
 
 - Cause: Claude's meter comes from `usage.json`, which the status line only rewrites when Claude Code reports `rate_limits`. When it stops reporting (erroring, idle) and the window's reset time passes, `Usage::settled` turns the window into 0% used with `resets_at` 0, and `fillMeter` drew that as a full "100%" bar. Not a read failure as such: an unknown reading drawn as a good one.

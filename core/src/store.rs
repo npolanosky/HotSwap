@@ -111,6 +111,7 @@ pub struct QueueRef {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub auto_route: bool,
     /// Theme id, e.g. `tokyo-night`. Front ends own the palettes.
     pub theme: String,
     /// Quiet click when a cartridge docks.
@@ -135,7 +136,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: "hotswap".into(), sound: true, done_sound: true, camera: None, default_view: None, keys: BTreeMap::new(), agent_modes: BTreeMap::new(), agent_models: BTreeMap::new(), projects_root: None, ollama_host: None }
+        Settings { auto_route: false, theme: "hotswap".into(), sound: true, done_sound: true, camera: None, default_view: None, keys: BTreeMap::new(), agent_modes: BTreeMap::new(), agent_models: BTreeMap::new(), projects_root: None, ollama_host: None }
     }
 }
 
@@ -143,6 +144,8 @@ impl Default for Settings {
 #[serde(default)]
 pub struct State {
     pub version: u32,
+    /// Saved with the launched run so an older board cannot requeue it after a restart.
+    pub dispatches: u64,
     /// Folder name → meta, for this machine.
     pub projects: BTreeMap<String, ProjectMeta>,
     pub queue: Vec<QueueRef>,
@@ -178,7 +181,7 @@ impl ItemPref {
 
 impl Default for State {
     fn default() -> Self {
-        State { version: SCHEMA, projects: BTreeMap::new(), queue: Vec::new(), active: None, also: Vec::new(), settings: Settings::default(), undo: None, item_prefs: BTreeMap::new() }
+        State { version: SCHEMA, dispatches: 0, projects: BTreeMap::new(), queue: Vec::new(), active: None, also: Vec::new(), settings: Settings::default(), undo: None, item_prefs: BTreeMap::new() }
     }
 }
 

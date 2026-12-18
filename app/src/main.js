@@ -2,6 +2,7 @@
 // on the right, and a kanban modal for one project. All data goes through api.js.
 import '@fontsource/audiowide/latin-400.css'; // the title's face, bundled with the app
 import { renderMarkdown, inline as inlineMd } from './markdown.js';
+import { route, capacity, preview, selection, assigned } from './router.js';
 import { api } from './api.js';
 import { wantMobile, renderMobileList, decorateKanban, setMobileBadge, mobileModal, initBackStack } from './mobile.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
@@ -81,7 +82,7 @@ const savePositions = (positions) => {
 };
 const itemKey = (i) => `${i.source}#${i.id}`;
 const isHashId = (id) => /^h[0-9a-f]{8}(~\d+)?$/.test(id);
-const itemLabel = (i) => short(isHashId(i.id) ? i.title : (i.title.startsWith(i.id) ? i.title : `${i.id} ${i.title}`));
+const itemLabel = (i) => isHashId(i.id) || i.title.startsWith(i.id) ? i.title : `${i.id} ${i.title}`;
 const items = () => state.detail?.records.items ?? [];
 const itemByKey = (key) => items().find((i) => itemKey(i) === key);
 const leftCard = () => (state.multi?.length ?? 0) > 1 ? null : state.selected;
@@ -574,6 +575,7 @@ function itemCard(item, { edit = false, ticket = null, kanban = false } = {}) {
   return `<li tabindex="0" data-key="${key}" class="card st-${item.status}${open ? ' open' : ''}${id ? ' has-id' : ''}${inReview ? ' inreview' : ''}" aria-expanded="${open}" ${inReview ? `title="${ticket?.stage === 'review' ? 'Click to review this ticket' : 'Double-click to review it in the console'}"` : ''}>
     <div class="ch"><span class="hd">${inlineMd(head)}</span>${edit ? '<button class="small" data-edit-next title="Set your own next step (N)">✎</button>' : ''}${id ? `<span class="cid">${esc(id)}</span>` : ''}</div>
     ${rest && !cut ? `<div class="rest">${inlineMd(rest)}</div>` : ''}
+    ${state.settings.auto_route && kanban && columnOf(item, ticket) === 'Ready' ? '<div class="small dim">Estimate · ' + esc(preview({ label: item.title }, prefOf(item), state.selected?.settings, state.models)) + '</div>' : ''}
     ${prefOf(item)?.agent ? `<div class="small dim prefbadge">▸ ${esc(prefOf(item).agent)}${prefOf(item).model ? ` · ${esc(prefOf(item).model)}` : ''}</div>` : ''}
     <div class="full">${rest ? detailHtml(rest) : ''}${prefOf(item)?.detail ? `<div class="md prefdetail">${renderMarkdown(prefOf(item).detail)}</div>` : ''}<div class="src">${esc(item.source)}:${item.line}${item.phase ? ` · ${esc(short(item.phase, 60))}` : ''}</div>${ticket && kanban && state.selected ? decideBox(ticket, state.selected) : ''}</div>
     ${kanban && orphaned(item, ticket) ? `<div class="note"><span class="tag bad">no agent</span> marked running, but no agent is working on it <button class="small" data-unstick="${key}" title="Put it back in To do">Back to To do</button></div>` : ''}
@@ -834,7 +836,7 @@ function renderLeft() {
       <button data-ltab="squad" id="squadTab" class="${state.leftTab === 'squad' ? 'on' : ''}" ${squadOf(card) ? '' : 'hidden'}>Squad</button>
     </nav>
     <div id="leftOverview" ${state.leftTab === 'overview' ? '' : 'hidden'}>
-      ${startBox(card)}
+      ${startBox(card, nextItem)}
       <h3>Now</h3>
       ${phaseBlock(r)}
       <h3>Next step</h3>
@@ -856,7 +858,7 @@ function renderLeft() {
     const ta = sb.querySelector('textarea');
     ta.oninput = () => { state.leftDraft = { id: card.id, text: ta.value }; };
     ta.onkeydown = (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sb.requestSubmit(); } };
-    sb.querySelectorAll('select').forEach((s) => { s.onchange = (e) => { pickChanged($('#leftAgent'), $('#leftMode'), e); if (e.target.id === 'leftAgent') state.startModel = modelFor(e.target.value); renderConsole(); }; });
+    sb.querySelectorAll('select').forEach((s) => { s.onchange = (e) => { pickChanged($('#leftAgent'), $('#leftMode'), e); renderConsole(); }; });
     sb.onsubmit = (e) => { e.preventDefault(); startFromLeft(card, ta.value, nextItem, sb.querySelector('button')); };
   }
   $('#leftClose').onclick = () => board.select(null);
@@ -878,8 +880,8 @@ function renderLeft() {
 }
 
 /** The Start box at the top of the Overview tab, prefilled with the next step. */
-function startBox(card) {
-  const pick = startPick();
+function startBox(card, item) {
+  const pick = selection(item && prefOf(item), card.settings, state.settings, startPick().agent);
   const text = state.leftDraft?.id === card.id ? state.leftDraft.text : (card.next_step ?? '');
   const busy = false; // runs go on side by side (D30)
   return `<form id="leftStart" class="startbox">
@@ -1270,7 +1272,7 @@ function wireItemReview(rv) {
         state.console.queue = state.console.queue.filter((r) => !sameRef(r, ref));
         state.console.queue.unshift(ref);
         await saveConsole();
-        if (!state.console.active?.run) await advanceQueue(lastRun);
+        setTimeout(pollSessions, 0);
       }
       state.reviewItem = null;
       renderConsole();
@@ -1457,7 +1459,7 @@ async function moveToPhase(item, phase) {
   // The view stays where it is: in a one-phase view the card leaves it.
   if (state.phaseFilter === 'all') state.focusKey = itemKey(moved);
   toast(`${item.id}${moved.id !== item.id ? ` → ${moved.id}` : ''}: ${short(phase, 40)}  (${item.source})`);
-  if (moved.id !== item.id) { state.console = await api.getConsole(); renderConsole(); }
+  if (moved.id !== item.id) { state.console = await api.getConsole(); await loadItemPrefs(); renderConsole(); }
   await loadDetail();
   loadBoard();
 }
@@ -1534,7 +1536,7 @@ async function reorderCard(item, target, after, col) {
   const status = col !== item.status ? col : null;
   const moved = await guard(api.reorderItem({ project_id: card.id, source: item.source, item_id: item.id, line: item.line, target_id: target.id, target_line: target.line, after, status }));
   state.focusKey = itemKey(moved);
-  if (moved.id !== item.id) { toast(`${item.id} → ${moved.id}: ${short(moved.phase ?? '', 40)}`); state.console = await api.getConsole(); renderConsole(); }
+  if (moved.id !== item.id) { toast(`${item.id} → ${moved.id}: ${short(moved.phase ?? '', 40)}`); state.console = await api.getConsole(); await loadItemPrefs(); renderConsole(); }
   await loadDetail();
   loadBoard();
 }
@@ -1542,8 +1544,8 @@ async function reorderCard(item, target, after, col) {
 /** A running card, double-clicked (D46): the kanban's Terminal tab, on the agent running it
  *  (the active run's session, else any agent in the project). */
 function openRunningTerminal(item) {
-  const a = state.console.active;
-  const pane = consoleSpot(item) === 'running' ? a?.run?.pane : null;
+  const a = [state.console.active, ...state.console.also].find(r => sameRef(r, { project_id: state.selected?.id, item_id: itemKey(item) }));
+  const pane = a?.run?.pane;
   const session = (pane && state.sessions.find((x) => x.pane?.id === pane)) ?? liveHere(state.selected?.id);
   if (session) state.openSession = session.session_id;
   state.modalTab = 'agents';
@@ -1577,6 +1579,11 @@ function wireCardEdit(m) {
     if (!save || !item || !text || text === before) { renderModal(); return; }
     try {
       const got = await guard(api.setItemTitle({ project_id: state.selected.id, source: item.source, item_id: item.id, line: item.line, title: text }));
+      if (state.console.queue.some(q => q.project_id === state.selected.id && q.item_id === key)) {
+        state.console = await api.getConsole();
+        renderConsole();
+      }
+      if (got.id !== item.id) await loadItemPrefs();
       state.focusKey = itemKey(got);
     } catch { /* guard showed it */ }
     await loadDetail();
@@ -1603,7 +1610,13 @@ const sameRef = (a, b) => a && b && a.project_id === b.project_id && (a.item_id 
 
 async function saveConsole() {
   if (state.touring) { renderConsole(); return; } // the tour's sample queue is never written
-  await guard(api.setConsole(state.console));
+  state.savingConsole = (state.savingConsole ?? 0) + 1;
+  try { await guard(api.setConsole(state.console)); }
+  catch (e) {
+    state.console = await api.getConsole();
+    renderConsole();
+    throw e;
+  } finally { state.savingConsole--; }
   renderConsole();
 }
 
@@ -1724,11 +1737,13 @@ function reviewBlock(active, rs) {
 /** Start the active item (console or side panel). An agent already in the project comes back
  *  as an offer, shown in the active slot. */
 async function startActive(agent, mode, existing = null, model = null) {
+  const expected = structuredClone(state.console);
+  const pane = state.offer?.pane ?? null;
   await saveConsole();
-  const { run, offer } = await guard(api.startRun(agent, mode, existing, state.offer?.pane ?? null, model));
+  const { run, offer } = await guard(api.startRun(agent, mode, existing, pane, model, expected));
   state.offer = offer;
   if (run) {
-    state.startModel = undefined;
+    state.startOverride = null;
     resetReview();
     state.console = await api.getConsole();
     toast(existing === 'send' ? `Sent to ${run.target}` : run.pane ? `Started in tmux ${run.target}` : 'Started in the background');
@@ -1737,9 +1752,6 @@ async function startActive(agent, mode, existing = null, model = null) {
   renderConsole();
   return { run, offer };
 }
-
-/** The run that finished last (agent, permissions, pane, project), for the next queued item. */
-let lastRun = null;
 
 /** How long a run has been quiet (not working: idle, waiting on you, or gone), in seconds; 0 while
  *  it works. Measured here from the polls, so a page opened later starts counting from then. */
@@ -1750,32 +1762,6 @@ function quietFor(rs) {
   if (rs.session?.status === 'busy') { delete q[k]; return 0; }
   q[k] ??= Date.now();
   return (Date.now() - q[k]) / 1000;
-}
-
-/** Run the queue (D45): dock the next queued item and start it. Same project as `prev` with its
- *  agent still there: the task goes to that agent. Otherwise a new run, with `prev`'s agent and
- *  permissions (or the last picked ones). */
-async function advanceQueue(prev) {
-  const next = state.console.queue[0];
-  if (!next || state.console.active?.run) return false;
-  const held = prev?.agent ?? startPick().agent;
-  if (limitHeld(held)) { state.queueHeld = { prev, agent: held }; return false; } // D50: waits for the reset
-  state.queueHeld = null;
-  state.console.queue.shift();
-  park(); // docked, never started: still next
-  state.console.active = next;
-  state.offer = null;
-  resetReview();
-  await saveConsole();
-  const agent = prev?.agent ?? startPick().agent;
-  const mode = prev?.mode ?? startPick().mode;
-  // One agent per project: the one that just finished if it's still there, else any agent
-  // already running in that project. Only a project with none gets a new run.
-  const alive = (pane) => pane && state.sessions.some((x) => x.pane?.id === pane && ['idle', 'busy', 'blocked'].includes(x.status));
-  const pane = prev?.project_id === next.project_id && alive(prev.pane) ? prev.pane : liveHere(next.project_id)?.pane?.id ?? null;
-  if (pane) state.offer = { pane };
-  await startActive(agent, mode, pane ? 'send' : 'new');
-  return true;
 }
 
 /** The permissions an agent starts with unless changed for the run (Settings › General › Agents). */
@@ -1814,7 +1800,10 @@ async function startFromLeft(card, text, item, btn) {
   resetReview();
   btn.disabled = true;
   try {
-    const { run, offer } = await startActive(startPick().agent, startPick().mode);
+    const agent = $('#leftAgent').value;
+    const pick = selection(prefOfRef(ref), card.settings, state.settings, agent);
+    const model = agent === pick.agent ? pick.model : modelFor(agent);
+    const { run, offer } = await startActive(agent, $('#leftMode').value, model || pick.pinned ? 'new' : null, model);
     if (run) { state.leftDraft = null; renderLeft(); return; }
     if (offer) toast(`${offer.agent} is already running in ${card.name}: choose in the console`);
   } catch { /* guard showed it */ }
@@ -1891,13 +1880,13 @@ function drawConsole() {
     const here = run ? null : liveHere(active.project_id);
     state.runSig = runSig(rs);
     // The card's own agent / model first, then the project's, then your last pick.
-    const ip = run ? null : (prefOfRef(active)?.agent ? prefOfRef(active) : state.cards.get(active.project_id)?.settings);
-    const pick = ip?.agent && state.pickedFor !== active.item_id ? { ...startPick(), agent: ip.agent } : startPick();
-    const pickModel = state.startModel ?? (ip?.agent === pick.agent && ip.model ? ip.model : modelFor(pick.agent));
+    const saved = selection(prefOfRef(active), state.cards.get(active.project_id)?.settings, state.settings, startPick().agent);
+    const pick = state.startOverride?.ref === active ? state.startOverride : saved;
+    const pickModel = pick.model;
     a.innerHTML = `<div class="slotlabel">ACTIVE</div>
       <div><span class="dim">${esc(nameOf(active.project_id))}</span> · ${esc(active.label)}</div>
       ${run ? `<div class="run st-${esc(runSession?.status ?? 'gone')}"><i class="dot"></i>
-          ${esc(run.agent)} · ${esc(runSession ? (STATUS_WORDS[runSession.status] ?? runSession.status) : 'not running')}${runSession?.pane ? '' : ` · ${esc(run.target)}`}${run.mode === 'auto' ? ' · auto' : run.mode === 'full' ? ' · full access' : ''}
+          ${esc(run.agent)}${run.model ? ' / ' + esc(run.model) : ''} · ${esc(runSession ? (STATUS_WORDS[runSession.status] ?? runSession.status) : 'not running')}${runSession?.pane ? '' : ` · ${esc(run.target)}`}${run.mode === 'auto' ? ' · auto' : run.mode === 'full' ? ' · full access' : ''}
           ${run.pane && runSession ? paneButton(runSession, active.project_id) : ''}</div>
           ${rs.ready ? reviewBlock(active, rs) : ''}`
         : `${active.feedback ? `<div class="small sentback">Sent back: ${esc(active.feedback)}</div>` : ''}
@@ -1915,7 +1904,19 @@ function drawConsole() {
       ${run ? '' : '<div class="row"><button id="activeBack">Back to queue</button><button id="activeClear">Clear</button></div>'}
       ${ext ? '<div class="small ext">External project: the agent will follow its own conventions.</div>' : ''}`;
     const strip = (r) => ({ ...r, run: undefined });
-    $('#activeBack')?.addEventListener('click', () => { state.console.queue.unshift(strip(active)); state.console.active = null; resetReview(); promoteRun(); saveConsole(); });
+    $('#activeBack')?.addEventListener('click', async () => {
+      if (active.item_id && state.startOverride?.ref === active) {
+        const pref = { ...prefOfRef(active), agent: pick.agent, model: pick.model || null };
+        await guard(api.setItemPref(active.project_id, active.item_id, pref));
+        await loadItemPrefs();
+        if (state.console.active !== active) return;
+      }
+      state.console.queue.unshift(strip(active));
+      state.console.active = null;
+      resetReview();
+      promoteRun();
+      saveConsole();
+    });
     $('#activeClear')?.addEventListener('click', () => { state.console.active = null; promoteRun(); saveConsole(); });
     // A typed note reads as "not yet": Send back becomes the main button, and Accept needs a
     // second click so a note isn't accepted by mistake.
@@ -1961,19 +1962,20 @@ function drawConsole() {
     });
     ['startAgent', 'startMode'].forEach((id) => $('#' + id)?.addEventListener('change', (e) => {
       pickChanged($('#startAgent'), $('#startMode'), e);
-      state.pickedFor = active.item_id; // an agent picked here beats the card's own
       if (e.target.id === 'startAgent') {
-        state.startModel = modelFor(e.target.value);
-        $('#startModel').innerHTML = modelOptions(e.target.value, state.startModel);
+        $('#startModel').innerHTML = modelOptions(e.target.value, e.target.value === saved.agent ? saved.model : modelFor(e.target.value));
       }
+      state.startOverride = { ref: active, ...startPick(), model: $('#startModel').value };
     }));
-    $('#startModel')?.addEventListener('change', (e) => { state.startModel = e.target.value; });
+    $('#startModel')?.addEventListener('change', (e) => {
+      state.startOverride = { ref: active, agent: $('#startAgent').value, mode: $('#startMode').value, model: e.target.value };
+    });
     const start = async (btn, existing = null) => {
       btn.disabled = true;
       try { await startActive($('#startAgent').value, $('#startMode').value, existing, $('#startModel').value); } catch { btn.disabled = false; }
     };
     // With an agent already here, Start means a new one; "Send to it" hands the card to that one.
-    $('#startRun')?.addEventListener('click', (e) => start(e.target, here ? 'new' : null));
+    $('#startRun')?.addEventListener('click', (e) => start(e.target, here || saved.pinned || $('#startModel').value ? 'new' : null));
     $('#sendHere')?.addEventListener('click', async (e) => {
       e.target.disabled = true;
       state.offer = { pane: here.pane.id };
@@ -2003,7 +2005,7 @@ function drawConsole() {
   if (lb) lb.disabled = false;
   $('#queue').innerHTML = queue.length
     ? queue.map((r, i) => `<li data-qi="${i}" class="${sel.some((x) => sameRef(x, r)) ? 'sel' : ''}" title="Click to select; select two or more to run them together">
-        <span class="t"><span class="proj">${esc(nameOf(r.project_id))}</span> ${esc(r.label)}</span>
+        <span class="t"><span class="proj">${esc(nameOf(r.project_id))}</span> ${esc(r.label)}<small class="route dim" style="display:block"></small></span>
         <button class="small" data-act="up" data-i="${i}" ${i === 0 ? 'disabled' : ''} title="Move up">↑</button>
         <button class="small" data-act="down" data-i="${i}" ${i === queue.length - 1 ? 'disabled' : ''} title="Move down">↓</button>
         <button class="small" data-act="dock" data-i="${i}" title="Dock in the active slot">▸</button>
@@ -2460,10 +2462,6 @@ async function pollUsage() {
 // prompt into each once the limit resets. Here: the queue waits meanwhile, and the state shows.
 
 const AGENT_NAMES = { claude: 'Claude', codex: 'Codex' };
-/** Is `agent`'s usage past the guard's threshold? Then queued items wait for the reset. */
-const limitHeld = (agent) => !!state.limits?.holds?.some((h) => h.agent === (agent === 'ollama' ? '' : agent ?? 'claude'));
-/** Was this session paused for the limit (waiting to be resumed)? */
-const limitPaused = (session) => !!session && !!state.limits?.paused?.some((p) => p.session_id === session.session_id);
 const clock = (sec) => new Date(sec * 1000).toLocaleString([], { weekday: sec - Date.now() / 1000 > 86400 ? 'short' : undefined, hour: 'numeric', minute: '2-digit' });
 
 function limitSummary() {
@@ -2521,10 +2519,90 @@ function adoptAgents() {
   }
 }
 
+let inventory, inventoryAt = 0;
+const retryAfter = new Map();
+async function dispatchQueue() {
+  const settings = await api.getSettings();
+  if (state.settings.auto_route !== settings.auto_route) {
+    state.settings.auto_route = settings.auto_route;
+    renderConsole();
+  }
+  if (state.touring || state.advancing || state.savingConsole) return;
+  const snapshot = await api.getConsole();
+  const changed = () => JSON.stringify(snapshot) !== JSON.stringify(state.console);
+  if (changed()) {
+    if (state.reviewNote || state.reviewItem || state.savingConsole) return;
+    if (JSON.stringify(snapshot.active) !== JSON.stringify(state.console.active)) {
+      resetReview();
+      state.offer = null;
+    }
+    state.console = structuredClone(snapshot);
+    renderConsole();
+  }
+  const { active, queue } = snapshot;
+  const paused = () => settings.auto_route !== state.settings.auto_route || state.touring || state.advancing || state.savingConsole ||
+    state.reviewNote || state.reviewItem || queueSel().length > 1 || state.editing || drag || document.querySelector('dialog[open]');
+  if (!queue.length || paused() || active && (!active.run || active.squad)) return;
+  if (!inventory || inventory.host !== settings.ollama_host || Date.now() - inventoryAt > 30000) {
+    const [models, deps] = await Promise.all([api.agentModels(), api.checkDeps()]);
+    const available = new Set(deps.deps.filter(d => d.path).map(d => d.id));
+    available.delete('ollama');
+    if (!available.has('tmux')) available.delete('codex');
+    if (available.has('tmux') && (available.has('codex') || available.has('claude'))) available.add('ollama');
+    inventory = { models, available, host: settings.ollama_host };
+    inventoryAt = Date.now();
+  }
+  const [prefs, limits, usage] = await Promise.all([api.getItemPrefs(), api.limitGuard(), settings.auto_route ? api.usage() : null]);
+  state.itemPrefs = prefs;
+  const { busy, occupied, names, runningModels } = capacity(snapshot, state.sessions, limits, Date.now());
+  const questions = new Set(state.questions.map(q => q.project_id));
+  const fallback = active?.run?.agent ?? startPick().agent;
+  const quiet = active && !settings.auto_route && quietFor(runState(active)) > STUCK_AFTER &&
+    !limits.paused.some(p => p.session_id === runState(active).session?.session_id);
+  for (const [key, until] of retryAfter) if (until <= Date.now()) retryAfter.delete(key);
+  const ctx = { ...inventory, busy, runningModels, usage, limits, failed: retryAfter, now: Date.now() / 1000 };
+  let next;
+  for (const [index, ref] of queue.entries()) {
+    const card = state.cards.get(ref.project_id);
+    const pref = prefOfRef(ref);
+    const pick = settings.auto_route ? route(ref, pref, card?.settings, ctx)
+      : assigned(pref, card?.settings, settings, fallback, ctx);
+    // An explicitly assigned task can run beside another model in this project.
+    // Leave unassigned work serial within the project, including during startup.
+    const projectBusy = names.has(card?.name) || occupied.has(ref.project_id);
+    const waiting = !card || ref.squad || questions.has(ref.project_id) || retryAfter.has(prefKey(ref.project_id, ref.item_id)) ||
+      (!pick.pinned && projectBusy && !(quiet && active.project_id === ref.project_id && !names.has(card.name)));
+    const hint = $('#queue [data-qi="' + index + '"] .route');
+    if (hint) hint.textContent = (pick.tier ? pick.tier + ' · ' : '') + (pick.pinned ? 'pinned · ' : '') +
+      (waiting ? 'waiting for project' : pick.agent ? pick.agent + ' / ' + (pick.model || 'default') : 'waiting for capacity');
+    if (!next && !waiting && pick.agent) next = { index, pick, pref, card };
+  }
+  if (!next || paused() || changed()) return;
+  const { index, pick: { agent, model }, pref, card } = next;
+  state.advancing = true;
+  try {
+    await api.routeRun(agent, settings.agent_modes[agent] ?? 'default', model,
+      { auto_route: settings.auto_route, console: snapshot, index, pref: pref ?? null, project: card.settings, host: inventory.host });
+    toast('Started · ' + agent + ' / ' + (model || 'default') + ' · ' + short(queue[index].label, 50));
+    state.offer = null;
+    resetReview();
+  } catch (e) {
+    retryAfter.set(prefKey(card.id, queue[index].item_id), Date.now() + 15000);
+    if (!/limit |changed|in progress/i.test(String(e))) retryAfter.set(agent + '/' + model, Date.now() + 60000);
+    if (!/Start in progress|Queue changed/.test(String(e))) toast('Auto start deferred · ' + e);
+  } finally {
+    state.advancing = false;
+    state.console = await api.getConsole();
+    renderConsole();
+    if (state.modal) loadDetail(true);
+  }
+}
+
 async function pollSessionsOnce() {
   // A failed read keeps the last list rather than making every agent vanish.
   const firstLoad = !state.sessionsLoaded;
-  try { state.sessions = await api.sessions(); state.sessionsLoaded = true; } catch { /* keep state.sessions */ }
+  let fresh = false;
+  try { state.sessions = await api.sessions(); state.sessionsLoaded = fresh = true; } catch { /* keep state.sessions */ }
   if (firstLoad && state.sessionsLoaded && state.modal) renderModal(); // the no-agent tags need the sessions
   adoptAgents();
   try { state.hookInstalled = await api.inboxHookInstalled(); } catch { state.hookInstalled = false; }
@@ -2539,44 +2617,14 @@ async function pollSessionsOnce() {
   await loadQuestions();
   await loadSquad();
   for (const q of state.questions) if (state.cards.has(q.project_id)) live.set(q.project_id, 'blocked');
-  // The queue waited for a usage-limit reset with nothing running (D50): start it now.
-  const qh = state.queueHeld;
-  if (qh && !limitHeld(qh.agent) && !state.console.active?.run && state.console.queue.length && !state.advancing) {
-    state.advancing = true;
-    toast('Usage limit reset · starting the next queued item');
-    try { await advanceQueue(qh.prev); } finally { state.advancing = false; }
+  if (fresh && !state.touring) {
+    try { await dispatchQueue(); } catch (e) { console.warn('Queue check deferred', e); }
   }
   if (state.console.active?.run) {
+    const active = state.console.active;
     await loadReview();
-    const rs = runState(state.console.active);
-    // Run the queue (D45): a plan item whose run handed off (its card is in Review now) makes
-    // way for the next queued item, which starts at once. Without a handoff, without a plan
-    // item, or in an external project, it waits for you as before.
-    const a = state.console.active;
-    const handedOff = rs.ready && (state.review?.handoffs.length ?? 0) > 0;
-    if (handedOff && a.item_id && !a.squad && !state.cards.get(a.project_id)?.external && state.console.queue.length && !state.advancing && !limitHeld(a.run.agent)) {
-      state.advancing = true;
-      lastRun = { agent: a.run.agent, mode: a.run.mode, pane: a.run.pane, project_id: a.project_id };
-      state.console.active = null;
-      toast(`${short(a.label, 50)} → Review · starting the next queued item`);
-      try { await advanceQueue(lastRun); } finally { state.advancing = false; }
-      await loadDetail(true);
-      loadBoard();
-      return;
-    }
-    // Stuck (D35): a run that stopped without a handoff (or one that can't make way by itself: no
-    // plan item, external, a finished run nobody reviewed) or has sat idle / waiting on you for
-    // four minutes would hold the whole queue (not while you're typing a review note). It's set aside under "Also running", still
-    // there to review or send back, and the next queued item starts.
-    // Not while it's paused for the usage limit (D50): it resumes after the reset.
-    if (!a.squad && state.console.queue.length && !state.advancing && !state.reviewNote && !limitHeld(a.run.agent) && !limitPaused(rs.session) && quietFor(rs) > STUCK_AFTER) {
-      state.advancing = true;
-      lastRun = { agent: a.run.agent, mode: a.run.mode, pane: null, project_id: a.project_id };
-      park();
-      toast(`${short(a.label, 50)} ${rs.ready ? 'is waiting on your review' : 'went quiet'}: set aside (Also running) · starting the next queued item`);
-      try { await advanceQueue(lastRun); } finally { state.advancing = false; }
-      return;
-    }
+    if (active !== state.console.active) return;
+    const rs = runState(active);
     if (rs.ready) live.set(state.console.active.project_id, 'blocked'); // waits on your review
     // Chime when this run (this round of it) turns ready on its own, not on load.
     const round = `${rs.run.started_at}|${rs.run.sent_back_at ?? ''}`;
@@ -3613,6 +3661,8 @@ function renderSettings() {
         <button class="small" id="rootReset" ${state.settings.projects_root ? '' : 'disabled'}>Default</button></div>
       <div class="dim small">Where Hot Swap looks for projects. Now: ${esc(state.paths.root)}. Takes effect after a restart.</div>
       <h3>Agents</h3>
+      <label class="small"><input type="checkbox" id="autoRoute" ${state.settings.auto_route ? 'checked' : ''}> Auto-route queued tasks</label>
+      <div class="dim small">Queued tasks start when capacity opens. Enable automatic selection to choose models by complexity and quota, including cloud providers. Cards assigned to different models can run together. Each agent uses its permissions below.</div>
       <div class="agentmodes">${[['claude', 'Claude'], ['codex', 'Codex'], ['ollama', 'Ollama']].map(([a, label]) => `<span class="small">${label} starts with</span>
         <select data-agentmode="${a}" class="small" aria-label="${label} permissions">${[['default', 'your defaults'], ['auto', 'auto'], ['full', 'full access']].map(([v, l]) => `<option value="${v}" ${modeFor(a) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
         <span class="small">model</span>
@@ -3750,6 +3800,16 @@ function renderSettings() {
     } catch (err) { out.className = 'small warn'; out.textContent = String(err); }
     btn.disabled = false;
   });
+  $('#autoRoute')?.addEventListener('change', async (e) => {
+    const box = e.target;
+    box.disabled = true;
+    try {
+      await guard(api.setSettings(state.settings, box.checked));
+      state.settings.auto_route = box.checked;
+      renderConsole();
+    } catch { box.checked = state.settings.auto_route; }
+    finally { box.disabled = false; }
+  });
   $('#soundBox')?.addEventListener('change', (e) => { state.settings.sound = e.target.checked; saveSettings(); });
   document.querySelectorAll('#settings [data-agentmode]').forEach((sel) => {
     sel.onchange = () => {
@@ -3761,9 +3821,7 @@ function renderSettings() {
   });
   document.querySelectorAll('#settings [data-agentmodel]').forEach((input) => {
     input.onchange = () => {
-      const old = modelFor(input.dataset.agentmodel);
       state.settings.agent_models = { ...(state.settings.agent_models ?? {}), [input.dataset.agentmodel]: input.value.trim() };
-      if (startPick().agent === input.dataset.agentmodel && state.startModel === old) state.startModel = input.value.trim();
       saveSettings();
       renderConsole();
     };
@@ -4022,7 +4080,7 @@ useTheme(state.settings.theme);
   board.setView(state.settings.camera ? { az: state.settings.camera[0], el: state.settings.camera[1] } : defaultView(), false);
   state.console = await guard(api.getConsole());
   api.agentModels().then((m) => { state.models = m; }).catch(() => {});
-  loadItemPrefs();
+  await loadItemPrefs();
   await loadBoard();
   board.fit(false);
   $('#stage').focus();

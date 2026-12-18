@@ -70,6 +70,9 @@ pub enum Mode {
 /// What Start did, kept with the active item.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Run {
+    /// Model passed at launch. Unknown for old runs and handoffs to an existing session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
     pub agent: Agent,
     pub mode: Mode,
     /// `hotswap:3`, or `background` without tmux.
@@ -421,7 +424,7 @@ pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, m
         if !out.status.success() {
             return Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string()));
         }
-        return Ok(Run { agent, mode, target: "background".into(), pane: None, started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() });
+        return Ok(Run { agent, model: model.map(str::to_owned), mode, target: "background".into(), pane: None, started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() });
     }
     let fail = |out: std::process::Output| io::Error::other(format!("tmux: {}", String::from_utf8_lossy(&out.stderr).trim()));
     let printed = "#{session_name}:#{window_index} #{pane_id}";
@@ -435,7 +438,7 @@ pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, m
             if !out.status.success() {
                 return Err(fail(out));
             }
-            return Ok(Run { agent, mode, target, pane: Some(pane), started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() });
+            return Ok(Run { agent, model: model.map(str::to_owned), mode, target, pane: Some(pane), started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() });
         }
         Place::Split { window: w } => {
             // More than one argument after the options: tmux runs it directly, no shell quoting.
@@ -478,7 +481,7 @@ pub fn start(dir: &Path, window: &str, agent: Agent, mode: Mode, prompt: &str, m
     let printed = String::from_utf8_lossy(&out.stdout);
     let mut it = printed.split_whitespace();
     let target = it.next().unwrap_or(TMUX_SESSION).to_string();
-    Ok(Run { agent, mode, target, pane: it.next().map(str::to_string), started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() })
+    Ok(Run { agent, model: model.map(str::to_owned), mode, target, pane: it.next().map(str::to_string), started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() })
 }
 
 #[cfg(test)]

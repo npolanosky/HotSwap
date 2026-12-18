@@ -112,7 +112,7 @@ export const api = {
   },
   reorderItem: (change) => invoke('reorder_item', { change }),
   getSettings: () => invoke('get_settings'),
-  setSettings: (settings) => invoke('set_settings', { settings }),
+  setSettings: (settings, routing = null) => invoke('set_settings', { settings, routing }),
   sessions: () => invoke('get_sessions'),
   usage: () => invoke('get_usage'),
   limitGuard: () => invoke('limit_guard'),
@@ -123,7 +123,8 @@ export const api = {
   installStatusline: () => invoke('install_statusline'),
   installHook: () => invoke('install_hook'),
   inboxHookInstalled: () => invoke('inbox_hook_installed'),
-  startRun: (agent, mode, existing = null, pane = null, model = null) => invoke('start_run', { req: { agent, mode, existing, pane, model } }),
+  routeRun: (agent, mode, model, route) => invoke('start_run', { req: { agent, mode, model, existing: 'new', route } }),
+  startRun: (agent, mode, existing, pane, model, expected) => invoke('start_run', { req: { agent, mode, existing, pane, model, expected } }),
   review: () => invoke('get_review'),
   /** A Review card's run as it was at its handoff (F7), or null. */
   itemReview: (projectId, item) => invoke('item_review', { projectId, item }),

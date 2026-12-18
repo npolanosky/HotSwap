@@ -9,6 +9,7 @@ It is local-first: no account, no server, nothing leaves your machine. Your proj
 - **Board:** one cartridge per folder in your projects folder, with git status (clean, dirty, last commit) and the next step read from your plan files. A Sandbox case holds small experiments.
 - **Kanban per project:** reads `plan/PLAN.md`, `TASKS.md`, `TODO.md` or a similar checklist and shows the items as cards (To do, Queued, Running, Review, Done). Moving a card edits that one checklist line.
 - **Console:** an ordered queue and one active slot. Start runs an agent on the item in a tmux window, visible in the app's Terminal tab. A finished run lands in **Review**, where you accept it or send it back with a note.
+- **Queued tasks start automatically while a board is open**, using each agent’s configured permissions. Turn on **Settings → General → Agents → Auto-route queued tasks** for complexity and quota based model selection. This can send work to cloud providers. Pin an agent and model in the card’s **Description & agent** dialog to require them.
 - **Agents:** Claude Code, Codex, and Ollama (a local model, driven through Codex or Claude Code).
 - **Run together:** split several items between agents in separate git worktrees.
 
@@ -73,6 +74,24 @@ npx tauri build    # installers (.dmg, .deb, AppImage) in target/release/bundle
 Tests: `cargo test -p hotswap-core`. Read-only probes: `cargo run -p hotswap-core --example scan|records|sessions|usage|deps`.
 
 `core/` does all the work (Rust library), `app/src-tauri` is a thin Tauri layer, and `app/src` is the front end (`api.js` is the only module that knows about the transport, `board.js` is the Three.js scene).
+
+## How automatic routing works
+
+A local rules-based classifier estimates complexity from the title, description and send-back note. To-do estimates are tentative. On each session poll the board considers queued work in order, skipping tasks that need a busy project, an unavailable provider or more quota. A docked task waiting for manual Start, a squad in the active slot or selecting a batch pauses automatic dispatch.
+
+| Estimate | Preferred models |
+| --- | --- |
+| Tiny | Qwen4, then a small local chat model if Qwen4 is absent |
+| Simple | Qwen4, then an entry-level cloud model |
+| Medium | Sonnet, Haiku or a smaller Codex model |
+| High | Opus or a full-size Codex model |
+| Expert | Fable or Astra, with high-tier fallbacks |
+
+Hot Swap uses the configured Ollama server’s advertised models, including those from a Herd endpoint. Herd chooses the machine. The cloud choices use Claude aliases and Codex’s model cache. The router weighs both usage windows, consumption pace, estimated task cost and live sessions. A missing meter lowers preference but still allows work. Quota estimates cannot guarantee completion. A pinned task waits if its provider is held.
+
+With automatic model selection off, the queue uses card assignments first, then project defaults and the provider’s saved model. Unassigned cards use the active or last selected provider. If a task is waiting for a busy model, later tasks can start on other models. Explicitly assigned tasks can run concurrently in the same checkout, so set a project agent limit of one when edits must run in sequence.
+
+Starts use fresh sessions where possible. At the project limit, the queue can reuse an idle session after handoff if its provider, model, permissions and launch time match. Check **Also running** for parked runs. Running sessions stay with their original provider.
 
 ## License
 

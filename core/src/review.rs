@@ -55,7 +55,7 @@ pub fn handoffs(history: &[HistoryEntry], project_id: &str, since: &str) -> Vec<
     history.iter().filter(|e| e.project_id == project_id && e.actor != "me" && e.at.as_str() >= since).cloned().collect()
 }
 
-pub fn review(dir: &Path, history: &[HistoryEntry], project_id: &str, run: &Run) -> Review {
+pub fn review(dir: &Path, history: &[HistoryEntry], project_id: &str, item: Option<&str>, run: &Run) -> Review {
     let since = run.sent_back_at.clone().unwrap_or_else(|| run.started_at.clone());
     let now = head(dir);
     let mut truncated = false;
@@ -78,7 +78,7 @@ pub fn review(dir: &Path, history: &[HistoryEntry], project_id: &str, run: &Run)
     truncated |= changes.len() > MAX_CHANGES;
     changes.truncate(MAX_CHANGES);
     let before_start = changes.iter().map(|c| crate::check::porcelain_path(c).to_string()).filter(|p| run.dirty_at_start.contains(p)).collect();
-    Review { handoffs: handoffs(history, project_id, &since), since, base: run.base.clone(), head: now, commits, changes, before_start, truncated }
+    Review { handoffs: handoffs(history, project_id, &since).into_iter().filter(|h| h.item_id.as_deref() == item).collect(), since, base: run.base.clone(), head: now, commits, changes, before_start, truncated }
 }
 
 #[cfg(test)]
@@ -123,9 +123,9 @@ mod tests {
         g(&["commit", "-qam", "agent work"]);
         fs::write(dir.join("b"), "new").unwrap();
 
-        let run = Run { agent: Agent::Claude, mode: Mode::Default, target: "hotswap:1".into(), pane: None, started_at: "2026-12-15T11:00:00Z".into(), base: Some(base), sent_back_at: None, dirty_at_start: vec!["c".into()] };
+        let run = Run { agent: Agent::Claude, model: None, mode: Mode::Default, target: "hotswap:1".into(), pane: None, started_at: "2026-12-15T11:00:00Z".into(), base: Some(base), sent_back_at: None, dirty_at_start: vec!["c".into()] };
         fs::write(dir.join("c"), "mine").unwrap();
-        let r = review(&dir, &[], "p", &run);
+        let r = review(&dir, &[], "p", None, &run);
         assert_eq!(r.commits.len(), 1);
         assert!(r.commits[0].ends_with(" agent work"));
         assert_eq!(r.changes, ["?? b", "?? c"]);

@@ -95,8 +95,14 @@ fn main() {
             let tried = get("tried").or_else(|| Some(words.join(" ")).filter(|w| !w.is_empty())).unwrap_or_else(|| die("say what was tried: --tried TEXT"));
             // The active run's item, unless --item says otherwise: a card reviewed later finds
             // its handoffs by item (F7).
-            let active = running(&store, &id);
-            let item = get("item").or_else(|| active.and_then(|a| a.item_id.clone()));
+            let requested = get("item");
+            let active = match requested.as_deref() {
+                Some(key) => store.state.active.iter().chain(&store.state.also).find(|a| {
+                    a.project_id == id && a.run.is_some() && a.item_id.as_deref().is_some_and(|k| k == key || k.rsplit_once('#').is_some_and(|(_, short)| short == key))
+                }),
+                None => running(&store, &id),
+            };
+            let item = active.and_then(|a| a.item_id.clone()).or(requested);
             store.append_history(&HistoryEntry {
                 at: now_utc(),
                 actor,
@@ -107,8 +113,8 @@ fn main() {
                 next: get("next").unwrap_or_default(),
                 link: get("link"),
             }).map(|()| {
-                snapshot(&store, &id, &root.join(&name));
-                format!("Logged to {name}.{}", to_review(&store, &id, &root.join(&name)))
+                snapshot(&store, &id, &root.join(&name), active);
+                format!("Logged to {name}.{}", to_review(active, &root.join(&name)))
             })
         }
         "ask" => store.ask(&id, &actor, session.as_deref(), get("item").or_else(|| running(&store, &id).and_then(|a| a.item_id.clone())).as_deref(), &words.join(" ")).map(|_| format!("Asked on {name}. The answer will be sent to you.")),
@@ -127,18 +133,18 @@ fn main() {
 }
 
 /// Keep the active run's review as it is now, at its handoff (F7): best effort.
-fn snapshot(store: &Store, id: &str, dir: &std::path::Path) {
-    let Some(a) = running(store, id) else { return };
+fn snapshot(store: &Store, id: &str, dir: &std::path::Path, active: Option<&crate::QueueRef>) {
+    let Some(a) = active else { return };
     let (Some(run), Some(item)) = (a.run.as_ref(), a.item_id.clone()) else { return };
-    let review = crate::review::review(dir, &store.history(), id, run);
+    let review = crate::review::review(dir, &store.history(), id, Some(&item), run);
     let _ = store.append_review(&crate::review::Snapshot { at: now_utc(), project_id: id.into(), item, review });
 }
 
 /// A handoff from the active run moves its plan item to Review (unless it's already there or
 /// done), so the card shows where the user reviews it whether or not the agent edited the line.
-fn to_review(store: &Store, id: &str, dir: &std::path::Path) -> String {
+fn to_review(active: Option<&crate::QueueRef>, dir: &std::path::Path) -> String {
     use crate::records::{self, Status};
-    let Some(a) = running(store, id) else { return String::new() };
+    let Some(a) = active else { return String::new() };
     let Some((source, iid)) = a.item_id.as_deref().and_then(|k| k.split_once('#')) else { return String::new() };
     match records::read(dir).items.into_iter().find(|i| i.source == source && i.id == iid) {
         Some(i) if !matches!(i.status, Status::Review | Status::Done) => match records::set_status(dir, source, iid, i.line, Status::Review, None) {

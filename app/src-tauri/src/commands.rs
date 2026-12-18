@@ -352,6 +352,11 @@ fn save_layout(app: State<'_, App>, positions: Vec<Pos>) -> Res<()> {
 
 #[derive(Serialize, Deserialize)]
 struct Console {
+    #[serde(default)]
+    dispatches: u64,
+    // Indexes into [active, ...also] whose current round has logged a handoff.
+    #[serde(default)]
+    handed_off: Vec<usize>,
     queue: Vec<QueueRef>,
     active: Option<QueueRef>,
     /// Runs beside the active slot (D30).
@@ -362,7 +367,20 @@ struct Console {
 #[tauri::command]
 fn get_console(app: State<'_, App>) -> Res<Console> {
     let store = app.store.lock().map_err(err)?;
-    Ok(Console { queue: store.state.queue.clone(), active: store.state.active.clone(), also: store.state.also.clone() })
+    let mut handed_off = Vec::new();
+    let st = &store.state;
+    if !st.queue.is_empty() && (st.active.is_some() || !st.also.is_empty()) {
+        let history = store.history();
+        for (index, a) in std::iter::once(st.active.as_ref()).chain(st.also.iter().map(Some)).enumerate() {
+            let Some(a) = a else { continue };
+            let Some(run) = &a.run else { continue };
+            let since = run.sent_back_at.as_ref().unwrap_or(&run.started_at);
+            if history.iter().rev().any(|h| h.actor != "me" && h.project_id == a.project_id && h.item_id == a.item_id && &h.at >= since) {
+                handed_off.push(index);
+            }
+        }
+    }
+    Ok(Console { handed_off, dispatches: st.dispatches, queue: store.state.queue.clone(), active: store.state.active.clone(), also: store.state.also.clone() })
 }
 
 /// Every card's description / agent / model, keyed `<project id>|<source>#<item id>`.
@@ -385,6 +403,12 @@ fn set_item_pref(app: State<'_, App>, project_id: String, item_key: String, pref
 #[tauri::command]
 fn set_console(app: State<'_, App>, console: Console) -> Res<()> {
     let mut store = app.store.lock().map_err(err)?;
+    if STARTING.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("Start in progress, try again".into());
+    }
+    if console.dispatches != store.state.dispatches {
+        return Err("Queue changed after a start. Refresh and try again".into());
+    }
     store.state.queue = console.queue;
     store.state.active = console.active;
     store.state.also = console.also;
@@ -466,8 +490,31 @@ async fn send_message(app: State<'_, App>, session_id: String, text: String, age
         .map_err(err)?
 }
 
+// Serialize starts across board windows without holding the store across an await.
+static STARTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+struct Starting;
+impl Drop for Starting {
+    fn drop(&mut self) {
+        STARTING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+#[derive(Deserialize)]
+struct Route {
+    #[serde(default)]
+    auto_route: bool,
+    console: Console,
+    index: usize,
+    pref: Option<hotswap_core::ItemPref>,
+    project: hotswap_core::ProjectSettings,
+    host: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct StartReq {
+    // The card the user saw when choosing a model or accepting a pane offer.
+    expected: Option<Console>,
+    route: Option<Route>,
     agent: hotswap_core::start::Agent,
     mode: hotswap_core::start::Mode,
     #[serde(default)]
@@ -496,14 +543,81 @@ struct Started {
     offer: Option<Offer>,
 }
 
+impl StartReq {
+    // Check again just before spawning. Provider checks can be slow enough for
+    // the user to change permissions, edit a card or switch off routing.
+    fn target(&self, store: &Store) -> Res<QueueRef> {
+        let st = &store.state;
+        if let Some(r) = &self.route {
+            if st.settings.auto_route != r.auto_route || self.existing.as_deref() != Some("new") || st.active != r.console.active
+                || r.console.dispatches != store.state.dispatches
+                || st.queue != r.console.queue || st.also != r.console.also || st.settings.ollama_host != r.host
+                || st.active.as_ref().is_some_and(|a| a.run.is_none() || a.squad.is_some()) {
+                return Err("Queue changed".into());
+            }
+            let item = st.queue.get(r.index).ok_or("Queue changed")?;
+            let pref = item.item_id.as_ref().and_then(|i| st.item_prefs.get(&format!("{}|{i}", item.project_id)));
+            let project = &store.by_id(&item.project_id).ok_or("unknown project")?.1.settings;
+            if pref != r.pref.as_ref() || project != &r.project || item.squad.is_some() {
+                return Err("Routing preferences changed".into());
+            }
+            let (agent, model) = match pref.filter(|p| p.agent.is_some() || p.model.is_some()) {
+                Some(p) => (&p.agent, &p.model),
+                None => (&project.agent, &project.model),
+            };
+            if agent.as_deref().is_some_and(|a| a != self.agent.key()) || model.is_some() && model != &self.model {
+                return Err("Pinned agent or model changed".into());
+            }
+            if !r.auto_route && model.is_none() {
+                let default = project.model.as_ref().filter(|_| project.agent.as_deref().is_none_or(|a| a == self.agent.key()))
+                    .or_else(|| st.settings.agent_models.get(self.agent.key()));
+                if self.model.as_deref().unwrap_or_default() != default.map(String::as_str).unwrap_or_default() {
+                    return Err("Default model changed".into());
+                }
+            }
+            let mode = st.settings.agent_modes.get(self.agent.key()).map(String::as_str).unwrap_or("default");
+            if serde_json::to_value(self.mode).map_err(err)? != mode {
+                return Err("Permission settings changed".into());
+            }
+            Ok(item.clone())
+        } else {
+            if self.expected.as_ref().is_some_and(|c| c.dispatches != st.dispatches || c.active != st.active) {
+                return Err("Active task changed. Check the console and try again".into());
+            }
+            st.active.clone().ok_or_else(|| "nothing in the active slot".into())
+        }
+    }
+}
+
+// Manual starts, sends and queue launches all invalidate pre-launch board snapshots.
+fn record_start(store: &mut Store, active: &QueueRef, run: &hotswap_core::start::Run, queued: bool) {
+    store.state.dispatches += 1;
+    if queued {
+        // Only consume the queued item after launch succeeds. Keep concurrent runs reviewable.
+        store.state.queue.retain(|q| q != active);
+        if let Some(previous) = store.state.active.take() {
+            store.state.also.push(previous);
+        }
+        store.state.active = Some(active.clone());
+    }
+    if let Some(a) = store.state.active.as_mut().filter(|a| a.project_id == active.project_id && a.item_id == active.item_id) {
+        a.run = Some(run.clone());
+        a.feedback = None;
+    }
+}
+
 /// Start: run one agent on the active item. If one is already running in the project's tmux
 /// panes, offer it the task first. Logged in Hot Swap's history.
 #[tauri::command]
 async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     use hotswap_core::start;
+    if STARTING.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return Err("Start in progress".into());
+    }
+    let _starting = Starting;
     let (active, name, external, default_model, detail, project) = {
         let store = app.store.lock().map_err(err)?;
-        let active = store.state.active.clone().ok_or("nothing in the active slot")?;
+        let active = req.target(&store)?;
         if active.run.is_some() {
             return Err("already started: clear it or send it back to the queue first".into());
         }
@@ -519,7 +633,7 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     };
     // The project's own model applies when it names this agent (or no agent at all).
     let default_model = if project.agent.as_deref().is_none_or(|a| a == req.agent.key()) { project.model.clone().or(default_model) } else { default_model };
-    let model = req.model.or(default_model).and_then(|m| (!m.trim().is_empty()).then(|| m.trim().to_string()));
+    let model = req.model.clone().or(default_model).and_then(|m| (!m.trim().is_empty()).then(|| m.trim().to_string()));
     let dir = app.root.join(&name);
     let cli = cli_path();
     let skill = {
@@ -541,7 +655,7 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     let (root, data) = (app.root.clone(), data_dir(&app)?);
     let (wanted, n) = (req.existing.clone(), name.clone());
     let pane_wanted = req.pane.clone();
-    let found = tauri::async_runtime::spawn_blocking(move || {
+    let mut found = tauri::async_runtime::spawn_blocking(move || {
         if wanted.as_deref() == Some("new") {
             return Ok::<_, String>(None);
         }
@@ -558,13 +672,81 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     })
     .await
     .map_err(err)??;
+    // At a project limit, only reuse a finished, idle session launched with
+    // this exact configuration. Unknown models cannot satisfy an explicit pin.
+    if let (Some(_), Some(max)) = (&req.route, project.max_agents) {
+        let (root, n) = (app.root.clone(), name.clone());
+        let sessions = tauri::async_runtime::spawn_blocking(move || {
+            hotswap_core::sessions::list(&root, 0).into_iter()
+                .filter(|s| ["busy", "idle", "blocked"].contains(&s.status.as_str()) &&
+                    (s.working_in.as_deref() == Some(&n) || s.project.as_deref() == Some(&n)))
+                .collect::<Vec<_>>()
+        }).await.map_err(err)?;
+        let store = app.store.lock().map_err(err)?;
+        let history = store.history();
+        let mut reusable = Vec::new();
+        let mut unfinished = Vec::new();
+        let mut pending = 0;
+        let now = hotswap_core::store::parse_utc(&now_utc()).unwrap_or_default();
+        for a in store.state.active.iter().chain(&store.state.also).filter(|a| a.project_id == active.project_id) {
+            let Some(run) = &a.run else { continue };
+            let since = run.sent_back_at.as_ref().unwrap_or(&run.started_at);
+            let finished = history.iter().rev().any(|h| h.actor != "me" && h.project_id == a.project_id && h.item_id == a.item_id && &h.at >= since);
+            let pane = run.pane.as_deref();
+            let Some(started) = hotswap_core::store::parse_utc(&run.started_at) else { continue };
+            if !finished {
+                unfinished.push(pane);
+                // Account for a cold start before the harness has registered its session.
+                if now - started < 60 && !sessions.iter().any(|s| pane.is_some() && s.pane.as_ref().map(|p| p.id.as_str()) == pane) {
+                    pending += 1;
+                }
+            } else if a.squad.is_none() && run.agent == req.agent && run.mode == req.mode && run.model == model && pane.is_some() {
+                reusable.push((pane, started));
+            }
+        }
+        if sessions.len() + pending >= max as usize {
+            found = sessions.into_iter().find(|s| {
+                let pane = s.pane.as_ref().map(|p| p.id.as_str());
+                s.status == "idle" && s.agent == req.agent.harness() && !unfinished.contains(&pane) &&
+                    s.project.as_deref() == Some(&name) && s.working_in.as_deref().is_none_or(|n| n == name) &&
+                    reusable.iter().any(|(p, started)| *p == pane && s.started_at.is_some_and(|ms| (ms / 1000 - started).abs() < 60))
+            });
+            if found.is_none() {
+                return Err(format!("{name} at agent limit {max}, waiting for a compatible session"));
+            }
+        }
+    }
+    if req.route.is_some() {
+        let data = data.clone();
+        let agent = req.agent.key();
+        let (path, key) = (dir.clone(), active.item_id.clone());
+        tauri::async_runtime::spawn_blocking(move || -> Res<()> {
+            if let Some(key) = key {
+                let item = records::read(&path).items.into_iter().find(|i| format!("{}#{}", i.source, i.id) == key);
+                if item.is_none_or(|i| matches!(i.status, records::Status::Done | records::Status::Review)) {
+                    return Err("Task changed or finished. Check the queue".into());
+                }
+            }
+            if agent != "ollama" && hotswap_core::limits::status(&data, &hotswap_core::usage::read_all(&data)).holds.iter().any(|h| h.agent == agent) {
+                return Err("Usage limit reached".into());
+            }
+            Ok(())
+        }).await.map_err(err)??;
+    }
+    let ollama = {
+        let store = app.store.lock().map_err(err)?;
+        if req.target(&store)? != active {
+            return Err("Queue changed".into());
+        }
+        store.state.settings.ollama_host.clone()
+    };
     let (run, how) = match (found, req.existing.as_deref()) {
-        (Some(s), Some("send")) => {
+        (Some(s), action) if action == Some("send") || req.route.is_some() => {
             let pane = s.pane.clone().expect("filtered on pane");
-            let agent = if s.agent == "codex" { start::Agent::Codex } else { start::Agent::Claude };
+            let agent = if req.route.is_some() { req.agent } else if s.agent == "codex" { start::Agent::Codex } else { start::Agent::Claude };
             let (sid, text, ag, root2) = (s.session_id.clone(), prompt.clone(), s.agent, app.root.clone());
             tauri::async_runtime::spawn_blocking(move || deliver(&root2, &data, &sid, ag, &text)).await.map_err(err)??;
-            let run = start::Run { agent, mode: req.mode, target: pane.target.clone(), pane: Some(pane.id), started_at: now_utc(), base: hotswap_core::check::head(&app.root.join(&name)), sent_back_at: None, dirty_at_start: hotswap_core::check::uncommitted_paths(&app.root.join(&name)) };
+            let run = start::Run { agent, model: if req.route.is_some() { model.clone() } else { None }, mode: req.mode, target: pane.target.clone(), pane: Some(pane.id), started_at: now_utc(), base: hotswap_core::check::head(&app.root.join(&name)), sent_back_at: None, dirty_at_start: hotswap_core::check::uncommitted_paths(&app.root.join(&name)) };
             (run, "Gave the task to the running")
         }
         (Some(s), _) => {
@@ -572,7 +754,7 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
             return Ok(Started { run: None, offer: Some(Offer { session_id: s.session_id, agent: s.agent, name: s.name.unwrap_or(s.id), pane: pane.id, target: pane.target }) });
         }
         (None, _) => {
-            if let Some(max) = project.max_agents {
+            if let Some(max) = project.max_agents.filter(|_| req.route.is_none()) {
                 let (root, n) = (app.root.clone(), name.clone());
                 let running = tauri::async_runtime::spawn_blocking(move || {
                     hotswap_core::sessions::list(&root, 0)
@@ -586,7 +768,7 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
             }
             // A new session's first message gets the prefix the other deliveries add.
             let (n, p) = (name.clone(), format!("[Hot Swap] {prompt}"));
-            let ollama = app.store.lock().map_err(err)?.state.settings.ollama_host.clone();
+            let model = model.clone();
             let run = tauri::async_runtime::spawn_blocking(move || start::start(&dir, &n, req.agent, req.mode, &p, model.as_deref(), ollama.as_deref())).await.map_err(err)?.map_err(err)?;
             (run, "Started")
         }
@@ -596,10 +778,7 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         mark_running(&app.root.join(&name), active.item_id.as_deref());
     }
     let mut store = app.store.lock().map_err(err)?;
-    if let Some(a) = store.state.active.as_mut().filter(|a| a.project_id == active.project_id && a.item_id == active.item_id) {
-        a.run = Some(run.clone());
-        a.feedback = None;
-    }
+    record_start(&mut store, &active, &run, req.route.is_some());
     store.save().map_err(err)?;
     let agent = run.agent.key();
     store
@@ -608,7 +787,9 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
             actor: "me".into(),
             project_id: active.project_id,
             item_id: active.item_id,
-            tried: format!("{how} {agent} on: {}", active.label),
+            tried: if req.route.is_some() {
+                format!("{how} {agent} ({}) automatically on: {}", model.as_deref().unwrap_or("default"), active.label)
+            } else { format!("{how} {agent} on: {}", active.label) },
             outcome: String::new(),
             next: String::new(),
             link: Some(format!("tmux {}", run.target)),
@@ -728,7 +909,7 @@ async fn get_review(app: State<'_, App>) -> Res<hotswap_core::review::Review> {
     let (active, run, name, _) = active_run(&app)?;
     let history = app.store.lock().map_err(err)?.history();
     let dir = app.root.join(name);
-    tauri::async_runtime::spawn_blocking(move || hotswap_core::review::review(&dir, &history, &active.project_id, &run))
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::review::review(&dir, &history, &active.project_id, active.item_id.as_deref(), &run))
         .await
         .map_err(err)
 }
@@ -1093,8 +1274,10 @@ fn get_settings(app: State<'_, App>) -> Res<hotswap_core::Settings> {
 }
 
 #[tauri::command]
-fn set_settings(app: State<'_, App>, settings: hotswap_core::Settings) -> Res<()> {
+fn set_settings(app: State<'_, App>, mut settings: hotswap_core::Settings, routing: Option<bool>) -> Res<()> {
     let mut store = app.store.lock().map_err(err)?;
+    // A stale tab saving its camera must never re-enable automatic starts.
+    settings.auto_route = routing.unwrap_or(store.state.settings.auto_route);
     store.state.settings = settings;
     store.save().map_err(err)
 }
@@ -1233,6 +1416,13 @@ fn follow_id(store: &mut hotswap_core::Store, project_id: &str, source: &str, ol
     let (from, to) = (format!("{source}#{old}"), format!("{source}#{new}"));
     let st = &mut store.state;
     let mut hit = false;
+    let new_key = format!("{project_id}|{to}");
+    if !st.item_prefs.contains_key(&new_key) {
+        if let Some(pref) = st.item_prefs.remove(&format!("{project_id}|{from}")) {
+            st.item_prefs.insert(new_key, pref);
+            hit = true;
+        }
+    }
     for r in st.queue.iter_mut().chain(st.active.iter_mut()).chain(st.also.iter_mut()) {
         if r.project_id == project_id && r.item_id.as_deref() == Some(from.as_str()) {
             r.item_id = Some(to.clone());
@@ -1385,12 +1575,19 @@ struct TitleChange {
 /// Double-click a card › edit its text (D17): the title after its id, nothing else on the line.
 #[tauri::command]
 async fn set_item_title(app: State<'_, App>, change: TitleChange) -> Res<records::WorkItem> {
-    let store = app.store.lock().map_err(err)?;
+    let mut store = app.store.lock().map_err(err)?;
     let (name, meta) = store.by_id(&change.project_id).ok_or("unknown project")?;
     if meta.external {
         return Err(format!("{name} is marked external (not yours): Hot Swap won't write to it"));
     }
-    records::set_title(&app.root.join(name), &change.source, &change.item_id, change.line, &change.title).map_err(err)
+    let item = records::set_title(&app.root.join(name), &change.source, &change.item_id, change.line, &change.title).map_err(err)?;
+    follow_id(&mut store, &change.project_id, &change.source, &change.item_id, &item.id)?;
+    let key = format!("{}#{}", item.source, item.id);
+    if let Some(q) = store.state.queue.iter_mut().find(|q| q.project_id == change.project_id && q.item_id.as_ref() == Some(&key)) {
+        q.label = item.title.clone();
+        store.save().map_err(err)?;
+    }
+    Ok(item)
 }
 
 #[derive(Deserialize)]
@@ -1506,3 +1703,69 @@ fn add_history(app: State<'_, App>, entry: NewEntry) -> Res<HistoryEntry> {
     Ok(e)
 }
 
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+
+    #[test]
+    fn stale_manual_send_cannot_target_a_new_card_or_replay_after_restart() {
+        let dir = std::env::temp_dir().join(format!("hotswap-send-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let mut store = Store::open(&dir).unwrap();
+        let a: QueueRef = serde_json::from_value(serde_json::json!({"project_id":"p", "item_id":"plan#A"})).unwrap();
+        let req: StartReq = serde_json::from_value(serde_json::json!({
+            "agent":"codex", "mode":"default", "existing":"send",
+            "expected": {"active":a, "queue":[]}
+        })).unwrap();
+        store.state.active = Some(QueueRef { item_id: Some("plan#B".into()), ..a.clone() });
+        assert!(req.target(&store).is_err());
+        store.state.active = Some(a.clone());
+        assert_eq!(req.target(&store).unwrap(), a);
+        let run = serde_json::from_value(serde_json::json!({
+            "agent":"codex", "mode":"default", "target":"test", "started_at":"2026-12-18T00:00:00Z"
+        })).unwrap();
+        record_start(&mut store, &a, &run, false);
+        store.save().unwrap();
+        let mut reopened = Store::open(&dir).unwrap();
+        assert_eq!(reopened.state.dispatches, 1);
+        assert_eq!(reopened.state.active.as_ref().unwrap().run.as_ref(), Some(&run));
+        reopened.state.active = Some(a);
+        assert!(req.target(&reopened).is_err());
+        std::fs::remove_file(dir.join("state.json")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn queued_start_rechecks_permissions_pins_and_identity() {
+        let dir = std::env::temp_dir().join(format!("hotswap-route-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let mut store = Store::open(&dir).unwrap();
+        store.sync_projects(["example"]);
+        let id = store.state.projects["example"].id.clone();
+        let item: QueueRef = serde_json::from_value(serde_json::json!({
+            "project_id": id, "item_id": "plan#A", "label": "one"
+        })).unwrap();
+        store.state.queue.push(item.clone());
+        let mut req: StartReq = serde_json::from_value(serde_json::json!({
+            "agent": "claude", "model": "opus", "mode": "default", "existing": "new",
+            "route": { "auto_route": true, "console": { "queue": [item], "active": null }, "index": 0, "project": {} }
+        })).unwrap();
+        assert!(req.target(&store).is_err());
+        store.state.settings.auto_route = true;
+        assert_eq!(req.target(&store).unwrap(), item);
+        req.mode = hotswap_core::start::Mode::Full;
+        assert!(req.target(&store).is_err());
+        req.mode = hotswap_core::start::Mode::Default;
+        let pref = hotswap_core::ItemPref { agent: Some("claude".into()), model: Some("sonnet".into()), detail: Some("saved".into()) };
+        store.state.item_prefs.insert(format!("{id}|plan#A"), pref.clone());
+        assert!(req.target(&store).is_err());
+        req.route.as_mut().unwrap().pref = Some(pref.clone());
+        assert!(req.target(&store).is_err());
+        req.model = pref.model.clone();
+        assert_eq!(req.target(&store).unwrap(), item);
+        follow_id(&mut store, &id, "plan", "A", "B").unwrap();
+        assert!(req.target(&store).is_err());
+        assert_eq!(Store::open(&dir).unwrap().state.item_prefs[&format!("{id}|plan#B")], pref);
+        std::fs::remove_file(dir.join("state.json")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+}
