@@ -109,8 +109,8 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D71 usage status bars: add small logo/icons for respective services instead of CL/CX text.
 - [ ] D72 running agents do not always show up in the Running column.
 - [ ] D73 some permissions requests do not show up as waiting/needing attention. Call attention to sessions stuck on permissions with a yellow highlight on the running card for that task, and give it a small periodic bounce for attention
-- [ ] D75 mcp configuration menu in settings
 - [ ] D74 auto-router - respect user manual queue order changes
+- [ ] D75 mcp configuration menu in settings
 - [ ] D76 show agent and model selected by autorouter in the queue
 - [ ] D77 Mobile view: cards try to drag (and get stuck) when trying to scroll board columns or slide between rows. Require a press and hold to pick up card and move it. Single press should open the right click context menu. Double tap should edit title. Scrolling should not do anything but scroll.
 
