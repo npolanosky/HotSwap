@@ -112,7 +112,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D74 auto-router - respect user manual queue order changes
 - [ ] D75 mcp configuration menu in settings
 - [ ] D76 show agent and model selected by autorouter in the queue
-- [ ] D77 Mobile view: cards try to drag (and get stuck) when trying to scroll board columns or slide between rows. Require a press and hold to pick up card and move it. Single press should open the right click context menu. Double tap should edit title. Scrolling should not do anything but scroll.
+- [x] D77 Mobile view: cards try to drag (and get stuck) when trying to scroll board columns or slide between rows. Require a press and hold to pick up card and move it. Single press should open the right click context menu. Double tap should edit title. Scrolling should not do anything but scroll.
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
