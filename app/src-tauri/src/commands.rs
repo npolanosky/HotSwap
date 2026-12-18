@@ -645,9 +645,12 @@ async fn start_side(app: State<'_, App>, req: SideRun) -> Res<String> {
     };
     let _ = hotswap_core::skill::ensure_template();
     // The Commit all / Deploy buttons (D41) point at their skill's text, written to the data folder, so it works whether or not the skill is installed.
+    // The deploy skill commits first (D55), so its copy gets the commit-all text too.
     let copy = |n: &str| hotswap_core::skill::ensure_copy(n, &cli).unwrap_or_default();
+    // D55: the deploy skill commits first and its text points at the commit-all copy, so
+    // {deploy_skill} goes in first and {commit_skill} is filled in what it brought along.
     let objective = req.objective.replace("{template}", &hotswap_core::skill::template_path())
-        .replace("{commit_skill}", &copy("hotswap-commit-all")).replace("{deploy_skill}", &copy("hotswap-deploy"));
+        .replace("{deploy_skill}", &copy("hotswap-deploy")).replace("{commit_skill}", &copy("hotswap-commit-all"));
     let prompt = format!("[Hot Swap] {}", start::prompt(&name, &objective, None, external, &cli, None, skill));
     let (n, agent, mode) = (name.clone(), req.agent, req.mode);
     let ollama = app.store.lock().map_err(err)?.state.settings.ollama_host.clone();

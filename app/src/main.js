@@ -975,7 +975,7 @@ function renderModalNow() {
         <button data-mtab="board" class="${state.modalTab === 'board' ? 'on' : ''}">Board</button>
         <button data-mtab="history" class="${state.modalTab === 'history' ? 'on' : ''}">History</button>
         <button data-mtab="agents" id="modalAgentsTab" class="${state.modalTab === 'agents' ? 'on' : ''}">Terminal</button>
-        ${card.settings?.commit_button ? '<button class="act" data-act="commit" title="An agent commits all the uncommitted work, following the hotswap-commit-all skill (never pushes)">Commit all</button>' : ''}${card.settings?.deploy_button ? '<button class="act" data-act="deploy" title="An agent deploys the project the way its docs say, following the hotswap-deploy skill">Deploy</button>' : ''}
+        ${card.settings?.commit_button ? '<button class="act" data-act="commit" title="An agent commits all the uncommitted work, following the hotswap-commit-all skill (never pushes)">Commit all</button>' : ''}${card.settings?.deploy_button ? '<button class="act" data-act="deploy" title="An agent commits the uncommitted work, then deploys the project the way its docs say, following the hotswap-deploy skill">Deploy</button>' : ''}
       </nav>
       <button class="icon" id="mClose" title="Close (Esc)">✕</button>
     </div>
@@ -1041,15 +1041,16 @@ function renderModalNow() {
     e.target.disabled = false;
   });
   // Commit all / Deploy (D41, off by default per project): start an agent on the matching skill.
+  // Deploy commits the uncommitted work first (D55), so its objective names both skills.
   m.querySelectorAll('[data-act]').forEach((b) => {
     b.onclick = async () => {
       const deploy = b.dataset.act === 'deploy';
-      if (deploy && !confirm(`Start an agent to deploy ${card.name}?`)) return;
+      if (deploy && !confirm(`Commit the uncommitted work and deploy ${card.name}?`)) return;
       const agent = card.settings?.agent || startPick().agent;
       b.disabled = true;
       try {
         toast(await guard(api.startSide({ project_id: card.id, agent, mode: modeFor(agent), objective: deploy
-          ? 'Deploy this project: follow the hotswap-deploy skill (if you do not have it, read {deploy_skill}).'
+          ? 'Deploy this project: commit any uncommitted work first, then follow the hotswap-deploy skill (if you do not have it, read {deploy_skill}).'
           : 'Commit all the uncommitted work in this project: follow the hotswap-commit-all skill (if you do not have it, read {commit_skill}). Do not push.' })));
         setTimeout(pollSessions, 2500);
       } catch { /* guard showed it */ }
@@ -2322,11 +2323,14 @@ function doneChime() {
 
 const WINDOWS = [['five_hour', '5H', 'hp', '5-hour'], ['seven_day', 'WK', 'sp', 'Weekly']];
 
-function fillMeter(el, w) {
+function fillMeter(el, w0) {
+  // D57: a window past its reset with no newer reading comes back as 0% used / no reset time. That
+  // is "unknown" (the status line stops reporting while Claude Code is erroring or idle), not a full bar.
+  const w = w0 && w0.resets_at ? w0 : null;
   el.classList.toggle('none', !w);
   const left = w ? Math.max(0, Math.min(100, 100 - w.used_percentage)) : 0;
   el.querySelector('i').style.width = `${left}%`;
-  el.querySelector('.val').textContent = w ? `${Math.round(left)}%` : '—';
+  el.querySelector('.val').textContent = w ? `${Math.round(left)}%` : '?';
   el.classList.toggle('low', !!w && left < 20);
 }
 
@@ -2384,6 +2388,15 @@ function renderUsagePanel() {
     try { await guard(api.limitResumeNow()); toast('Resuming the paused sessions'); state.limits = await api.limitGuard(); } catch {}
     renderUsagePanel();
   });
+  // D56: the same guard switch as Settings › General, next to its info here.
+  $('#limitToggle')?.addEventListener('change', async (e) => {
+    const on = e.target.checked;
+    try {
+      await guard(api.setLimitGuard(on, state.limits?.guard?.threshold ?? 97));
+    } catch { e.target.checked = !on; }
+    state.limits = await api.limitGuard();
+    renderUsagePanel();
+  });
   panel.querySelectorAll('section').forEach((sec) => {
     const u = all[sec.dataset.agent];
     sec.querySelectorAll('.meter[data-k]').forEach((m) => { fillMeter(m, u?.[m.dataset.k]); fillPace(m.querySelector('.pace'), u?.pace?.[m.dataset.k]); });
@@ -2394,19 +2407,31 @@ function renderUsagePanel() {
  *  neither, the whole control is hidden rather than showing an empty bar. */
 function renderVitals(all) {
   state.usage = all;
-  const src = [['claude', 'Claude'], ['codex', 'Codex']].find(([k]) => all?.[k]?.five_hour);
+  const have = [['claude', 'Claude', 'CL'], ['codex', 'Codex', 'CX']].filter(([k]) => all?.[k]?.five_hour);
   const any = !!(all?.claude || all?.codex);
   const vitals = $('#vitals');
   vitals.hidden = !any;
   if (!any && usageOpen()) toggleUsage(false);
   if (!any) return;
-  const w = src ? all[src[0]].five_hour : null;
-  fillMeter($('#vitals .meter'), w);
-  const pace = src ? all[src[0]].pace?.five_hour : null;
-  fillPace($('#vitals .pace'), pace);
+  // D57: with both agents set up, the bar splits in two (Claude, Codex); with one, it is full width as before.
+  const shown = have.length ? have : [['claude', 'Claude', '5H']];
+  const duo = shown.length > 1;
+  vitals.classList.toggle('duo', duo);
+  const tips = [];
+  vitals.querySelectorAll('.meter[data-agent]').forEach((m) => {
+    const s = shown.find(([k]) => k === m.dataset.agent) ?? (!duo && m.dataset.agent === 'claude' ? shown[0] : null);
+    m.hidden = !s;
+    if (!s) return;
+    const w = all?.[s[0]]?.five_hour ?? null;
+    m.querySelector('.lbl').textContent = duo ? s[2] : '5H';
+    fillMeter(m, w);
+    const pace = all?.[s[0]]?.pace?.five_hour;
+    fillPace(m.querySelector('.pace'), pace);
+    if (w) tips.push(`${s[1]} 5-hour: ${resetText('five_hour', w)}${pace ? `\n${paceText(pace)}` : ''}`);
+  });
   const lim = limitSummary();
   vitals.classList.toggle('limitpaused', !!lim);
-  vitals.title = (w ? `${src[1]} 5-hour: ${resetText('five_hour', w)}${pace ? `\n${paceText(pace)}` : ''}\nClick for the rest.` : 'Plan usage: click for details') + (lim ? `\n\nLimit guard: ${lim}` : '');
+  vitals.title = (tips.length ? `${tips.join('\n\n')}\nClick for the rest.` : 'Plan usage: click for details') + (lim ? `\n\nLimit guard: ${lim}` : '');
   if (usageOpen()) renderUsagePanel();
 }
 
@@ -2458,8 +2483,9 @@ function limitPanelHtml() {
   const sess = (id) => { const s = state.sessions?.find((x) => x.session_id === id); return s ? (workingIn(s) ?? s.name ?? id.slice(0, 8)) : id.slice(0, 8); };
   const ev = L.events.slice(0, 4).map((e) => `<li>${esc(since(new Date(e.at * 1000).toISOString()))} · ${esc(sess(e.session_id))} ${esc(kinds[e.kind] ?? e.kind)}${e.note ? ` <span class="dim">(${esc(e.note)})</span>` : ''}</li>`).join('');
   return `<section class="limitguard">
-    <h4>Limit guard <span class="dim">${g.enabled ? `on · pauses at ${g.threshold}%` : 'off'}</span></h4>
-    <div class="resets">${busy ? esc(limitSummary()).replace(/\n/g, '<br>') : g.enabled ? 'Agents are paused just before the limit and resumed after it resets.' : 'Turn it on in Settings › General.'}</div>
+    <h4>Limit guard <span class="dim">${g.enabled ? `on · pauses at ${g.threshold}%` : 'off'}</span>
+      <label class="switch" title="Pause agents near the plan's usage limit and resume them after it resets"><input type="checkbox" id="limitToggle" ${g.enabled ? 'checked' : ''}><i></i></label></h4>
+    <div class="resets">${busy ? esc(limitSummary()).replace(/\n/g, '<br>') : g.enabled ? 'Agents are paused just before the limit and resumed after it resets.' : 'Flip the switch to pause agents near the limit and resume them after it resets.'}</div>
     ${busy ? '<div class="row"><button class="small" id="limitResume" title="Stop pausing until this reset and resume the paused sessions now (they may hit the limit)">Resume now</button></div>' : ''}
     ${ev ? `<ul class="limitev small dim">${ev}</ul>` : ''}
   </section>`;

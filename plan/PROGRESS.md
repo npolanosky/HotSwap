@@ -1,5 +1,17 @@
 # Progress
 
+## 2026-12-18: D57 usage bar shows 100% when it couldn't read
+
+- Cause: Claude's meter comes from `usage.json`, which the status line only rewrites when Claude Code reports `rate_limits`. When it stops reporting (erroring, idle) and the window's reset time passes, `Usage::settled` turns the window into 0% used with `resets_at` 0, and `fillMeter` drew that as a full "100%" bar. Not a read failure as such: an unknown reading drawn as a good one.
+- Fix (main.js `fillMeter`): a window with no reset time is unknown: dimmed bar and `?`. Top bar (`renderVitals`, index.html, style.css): with both Claude and Codex (default model astra) having a 5-hour reading, two half-width meters (CL, CX) with their own pace dots and tooltips; with one it is the full-width bar as before.
+- Checked: `npm run build` passes. Not checked: in a browser (no screenshot), the panel's per-agent rows with `?`, mobile, and whether Claude's reading ever fails in some other way (e.g. a corrupt usage.json shows no meter, as before). Not committed or released.
+
+## 2026-12-18: D55 Deploy commits first, then deploys
+
+- The deploy skill (`skills/hotswap-deploy/SKILL.md`) now starts with a commit step: if the tree is dirty, follow hotswap-commit-all in the same project (never push), then find and run the documented deploy procedure. Asking stops the run rather than deploying a dirty tree; the "preconditions" step no longer tells the agent to punt to a manual Commit all, and the Never list still forbids pushing or touching history beyond that one commit.
+- The button (main.js): the confirm is "Commit the uncommitted work and deploy <name>?" and the objective says to commit first, then follow the deploy skill; the tooltip says the same. commands.rs substitutes `{deploy_skill}` before `{commit_skill}`, since the deploy skill's text now points at the commit-all copy.
+- Checked: core tests 89 pass, `cargo check -p hotswap-web`, front end built. Not checked: a real run from the button (would open a tmux pane and publish), and the skill installed under `~/.agents/skills` is the old text until Settings › Agent skill › Update is pressed. Not committed or released.
+
 ## 2026-12-18: D54 New agent steps on running agents, doesn't open new panes
 
 - Cause 1 (steps on top): an agent put into an idle shell pane ran as `sh -c 'agent; exec $SHELL'`. Without job control the agent stays in that shell's process group, so tmux's `pane_current_command` says "bash". The next Start counted it as a free shell and `respawn-pane -k` killed the agent. Seen live: this run's own pane (%68) read as "bash" while Claude ran in it. The likely history: D52's Codex replaced the D49 Claude in %11 this way.
@@ -327,3 +339,14 @@ Handoff: next is Phase D in PLAN.md. Install the racks release and try it on the
 - Code: `racks.js` only for the front end (new `tiltG` group under the holder so the mat stays flat; `apply`, `ext`/`obb`/`rect`, `inside`, `slotPose`, `aim`, `topAt` work in the turned/tipped frame; collisions are now rotated-rectangle SAT with contact points; `hit` adds yaw impulses and the topple test; `topple`, `spill`, `standUp`, `turn`, `stepTurn`, `saveTurn`), 3 items in the context menu in main.js. Saved in the top-level group's layout as `yaw` (radians) and `fallen` (1 front, 2 back, 3 left, 4 right): `GroupLayout` in core/store.rs and `set_group_layout` in commands.rs. Core tests 88 pass.
 - Checked in headless Chromium (fixture, temporary hook removed): turning 45° turned the shelf and its carts together (cart pose equals slot pose), a drag into a shelf gave it a spin (yaw 0.83 rad) and saved it, a forced topple threw all 4 carts out and tipped the shelf to 90°, the fallen state survived a reload (carts loose, not re-racked), Stand up saved `fallen` back to null. Screenshots d48a/c2/d in the scratch dir.
 - Not checked: a real mouse drag hard enough to topple on its own (the scripted fast drag spun but didn't topple; the threshold may need tuning), Tidy with turned or fallen shelves, the new menu items by right-click, undo (history stores only position, so undo ignores turns), dropping a cart onto a turned shelf, subgroups, performance with many shelves. Fallen shelves still collide as a rectangle, not as the tilted solid. Not published.
+
+## 2026-12-18: D56 limit guard toggle in the usage bar
+- The usage panel's Limit guard section (limitPanelHtml, main.js) now has an on/off switch
+  next to its heading; flipping it calls `setLimitGuard` with the saved threshold and redraws
+  the panel (switch styles at the end of the #usagePanel block in style.css). The off-state
+  hint no longer says "Turn it on in Settings › General" since the switch is right there.
+- Checked in headless Chromium (fixture, both states screenshotted): the switch shows on/off
+  and moves. Not checked: the flip against the live server (settings.json save path), a hold
+  that is active while the guard is switched off, mobile (the panel is hidden there anyway).
+- Note: `app/index.html` picked up an unrelated change (a hidden Codex meter in #vitals)
+  during this session, not from this run.

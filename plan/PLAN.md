@@ -7,7 +7,7 @@ run as a website on <machine> at <server-url>. Fork-only files: `plan/`, `CLAUDE
 Active phase: **Phase D: the owner's customizations and upgrades**
 Objective: racks feel finished, the desktop build is proven, and the fork's work is in upstreamable PRs
 
-## Phase A: Web server
+## Phase A: Web server (archived)
 
 Done when: Hot Swap runs as a website behind Caddy with sign-in, terminals and self-updates.
 
@@ -19,7 +19,7 @@ Done when: Hot Swap runs as a website behind Caddy with sign-in, terminals and s
 - [x] A6 Restart server button
 - [x] A7 Fix: squad watchdog's `kill -KILL -<pid>` killed every user process (procps-ng 4.0.4)
 
-## Phase B: Groups (2D)
+## Phase B: Groups (2D) (archived)
 
 Done when: folders can be groups/subgroups and the board shows them as areas.
 
@@ -90,6 +90,15 @@ Done when: the open items below are done or consciously dropped.
 - [x] D52 On review, if a note is added but I press Accept not Send Back, just save that note with the card for future reference instead of discarding it
 - [x] D53 When trying to run card tasks with OpenAI, tasks never start. Check logs and code to find cause
 - [x] D54 The New Agent button doesn't seem to work how it should - It's seemingly not grabbing an open/idle tmux window and it's not spawning new ones. seems to just step on top of other ones sometimes. Check on code and on tmux settings to ensure this is all working properly
+- [x] D55 Change the Deploy button to implicitly commit + deploy since it cannot deploy when dirty/uncommited
+- [x] D56 add toggle next to Limit Guard info in usage bar
+- [x] D57 claude usage bar sometimes fails to read and shows 100% when it's actually in an error state
+- [ ] D58 Tasks sometimes do not respect their provider and model. Queued tasks do not autostart, even if they are for a model that's not currently active and there's a free session or a session could be created
+- [ ] D59 add button next to deploy for "add all to queue". This should run a lightweight agent to set the order of operations so tasks do not step on each other, including what needs to run in sequence and what can run in parallel with several agents.
+- [ ] D60 add a simple IRC server so agents working on project can talk with each other and work out shared problems or deconflict when changes may touch the same files. There should be one channel per project.
+- [ ] D61 add "working" indictor in top bar for each provider. I want to easily see what's idle, running, or errored
+- [ ] D62 run a lightweight 'classifier' agent on any queued tasks so that we can add an auto-router as an option
+- [ ] D63 add an "unstick" button in the settings to have a lightweight agent check on any open sessions and see how progress is going, if anything is idle/orphaned/stuck and attempt to unstick or reconcile it
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
@@ -102,3 +111,7 @@ Done when:
 - [ ] E1 PR to upstream: fix/kill-group (one commit on upstream main, ready; no PR open yet, checked 2026-12-18)
 - [ ] E2 PR to upstream: hotswap-web (web/, commands.rs split, api.js transport, tools/web/)
 - [ ] E3 PR to upstream: groups + racks (after D4; split 2D and 3D if that reads easier)
+
+## Mobile UI
+
+Done when:
