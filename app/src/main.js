@@ -2987,6 +2987,7 @@ function openContext(cards, x, y) {
       ${one && !one.is_group && !one.case ? item('psettings', 'Project settings…') : ''}
       ${one?.is_group ? item('newInGroup', 'New project here…') : ''}
       ${one?.is_group ? item('grid', 'Shelf grid size…') : ''}
+      ${one?.is_group && !one.parent && board.racks.active() ? item('turn90', 'Turn shelf 90°') + (one.layout?.fallen ? item('standup', 'Stand shelf up') : '') + (one.layout?.yaw ? item('straight', 'Straighten shelf') : '') : ''}
       ${one ? item('external', `${one.external ? '✓ ' : ''}External (not mine)`) : ''}
       ${one?.linked ? item('unlink', 'Remove from the board (keeps the folder)') : ''}
       ${one ? item('folder', 'Open in file browser') : ''}
@@ -3198,6 +3199,9 @@ $('#ctxmenu').addEventListener('click', async (e) => {
     }
     case 'psettings': editProjectSettings(cards[0]); break;
     case 'grid': editShelfGrid(cards[0]); break;
+    case 'turn90': board.racks.turn(cards[0].name, Math.PI / 2); break;
+    case 'standup': board.racks.standUp(cards[0].name); break;
+    case 'straight': board.racks.turn(cards[0].name, 0, 0); break;
     case 'external': await guard(api.setExternal(ids[0], !cards[0].external)); await loadBoard(); break;
     case 'group': await toggleGroup(cards[0]); break;
     case 'folder': await guard(api.openFolder(ids[0])); break;

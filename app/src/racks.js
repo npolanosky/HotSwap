@@ -30,6 +30,14 @@ const SLIDE_K = 60, SLIDE_C = 7;
 const POP = 0.55;
 const SHOCK = 2.4;     // a hit jolts the carts this much more than it changes the rack's speed (the frame flexes, the carts jump)
 
+// A shelf can be knocked round (yaw, kept) and, hit hard enough, topple over and stay down
+// until stood up (D48). `fall`: 0 standing, 1 front, 2 back, 3 left, 4 right (its own frame).
+const YAW_DAMP = 3.5;     // spin dies away with this rate (1/s)
+const TOPPLE_V = 4.5;      // a hit that changes a shelf's speed this much (u/s) knocks it over
+const TOPPLE_G = 16;      // how fast it falls (rad/s²)
+const FALL_DIR = [null, [0, 1], [0, -1], [-1, 0], [1, 0]]; // [x, z] each `fall` falls toward, in the shelf's frame
+const rot = (x, z, a) => [x * Math.cos(a) + z * Math.sin(a), -x * Math.sin(a) + z * Math.cos(a)]; // three's rotation.y
+
 const byName = (a, b) => a.toLowerCase().localeCompare(b.toLowerCase());
 
 export class GroupRacks {
@@ -101,10 +109,12 @@ export class GroupRacks {
     return (this.b.showHidden || !this.hiddenChain(n)) && this.b.groupActive(n) && !this.b.iso.hides(n);
   }
 
-  /** Is (x, z) over the rack's footprint (with the rack at ox, oz)? */
+  /** Is (x, z) over the rack's footprint (with the rack at ox, oz)? A toppled one has no slots. */
   inside(it, x, z, ox = it.goal.x, oz = it.goal.z) {
+    if (it.fall) return false;
     const { w, d } = it.rack.size;
-    return x > ox - w / 2 - MARGIN && x < ox + w / 2 + MARGIN && z > oz - d - MARGIN && z < oz + MARGIN;
+    const [lx, lz] = rot(x - ox, z - (oz - d / 2), -it.yaw);
+    return Math.abs(lx) < w / 2 + MARGIN && Math.abs(lz) < d / 2 + MARGIN;
   }
 
   /** Bring racks, slots and racked carts up to date with the groups, carts and filter.
@@ -203,8 +213,11 @@ export class GroupRacks {
    *  every member in it. */
   create(n) {
     const holder = new THREE.Group();
+    const tiltG = new THREE.Group(); // the shelf's body (the mat stays flat): tips over when it topples
+    holder.add(tiltG);
     this.root.add(holder);
-    const it = { key: n.key, node: n, rack: null, holder, mat: null, body: null, sig: '',
+    const lay = n.card.layout ?? {};
+    const it = { key: n.key, node: n, rack: null, holder, tiltG, yaw: lay.yaw || 0, yawVel: 0, yawTo: null, fall: lay.fallen || 0, tilt: lay.fallen ? Math.PI / 2 : 0, tiltVel: 0, standing: false, turnSaved: '', mat: null, body: null, sig: '',
       pos: new THREE.Vector3(), goal: new THREE.Vector3(), vel: new THREE.Vector3(), acc: new THREE.Vector3(), pushing: new Set(), lift: 0, dragging: false, moving: false,
       placed: false, fresh: true, saved: '' };
     const p = n.card.pos;
@@ -227,7 +240,7 @@ export class GroupRacks {
     if (it.rack) { it.holder.remove(it.rack.object); it.rack.dispose(); }
     const rack = new Rack({ tiers: spec, dims: { W, D, H }, theme: { ...this.theme, ink: '#16181c' }, cols });
     rack.object.userData.rackKey = it.key;
-    it.holder.add(rack.object);
+    it.tiltG.add(rack.object);
     it.rack = rack; it.sig = sig; it.counts = counts;
     this.buildMat(it, spec[0].color);
     if (it.body) this.b.world.removeBody(it.body);
@@ -285,17 +298,62 @@ export class GroupRacks {
     this.b.invalidate(true);
   }
 
-  /** Put the model and colliders where the rack is now. */
+  /** Put the model and colliders where the rack is now: turned about the middle of its
+   *  footprint (yaw), its body tipped about the edge it falls over (tilt). */
   apply(it) {
-    it.holder.position.copy(it.pos);
-    if (it.rack) it.rack.object.position.y = it.lift;
-    if (it.body) { it.body.position.set(it.pos.x, it.lift, it.pos.z); it.body.velocity.set(it.vel.x, 0, it.vel.z); it.body.aabbNeedsUpdate = true; }
+    const { d } = it.rack?.size ?? { d: 0 };
+    const [rx, rz] = rot(0, -d / 2, it.yaw);
+    it.holder.position.set(it.pos.x + 0 - rx, 0, it.pos.z - d / 2 - rz);
+    it.holder.rotation.y = it.yaw;
+    if (it.rack) {
+      const g = it.tiltG;
+      if (it.fall && it.tilt > 1e-4) {
+        const { w } = it.rack.size, f = FALL_DIR[it.fall];
+        const pl = new THREE.Vector3(f[0] * w / 2, 0, it.fall === 1 ? 0 : it.fall === 2 ? -d : -d / 2);
+        const n = new THREE.Vector3(0, 1, 0).cross(new THREE.Vector3(f[0], 0, f[1]));
+        g.quaternion.setFromAxisAngle(n, it.tilt);
+        g.position.copy(pl).sub(pl.clone().applyQuaternion(g.quaternion));
+      } else { g.quaternion.identity(); g.position.set(0, 0, 0); }
+      it.rack.object.position.y = it.lift;
+    }
+    it.holder.updateMatrixWorld(true);
+    if (it.body) {
+      const o = it.rack.object, p = new THREE.Vector3(), q = new THREE.Quaternion();
+      o.matrixWorld.decompose(p, q, new THREE.Vector3());
+      it.body.position.set(p.x, p.y, p.z);
+      it.body.quaternion.set(q.x, q.y, q.z, q.w);
+      it.body.velocity.set(it.vel.x, 0, it.vel.z);
+      it.body.aabbNeedsUpdate = true;
+    }
   }
 
-  /** Footprint rectangle (mat included) of a rack at (x, z). */
+  /** The footprint in the shelf's own frame (x0..x1, z0..z1; the mat included): the upright
+   *  rectangle, or what a toppled shelf covers on the floor. */
+  ext(it) {
+    const { w, d, h } = it.rack.size, M = MAT, cs = Math.cos(it.tilt), sn = Math.sin(it.tilt);
+    const e = { x0: -w / 2 - M, x1: w / 2 + M, z0: -d - M, z1: M };
+    switch (it.fall) {
+      case 1: e.z0 = -d * cs - M; e.z1 = M + h * sn; break;
+      case 2: e.z0 = -d - h * sn - M; e.z1 = -d + d * cs + M; break;
+      case 3: e.x0 = -w / 2 - h * sn - M; e.x1 = -w / 2 + w * cs + M; break;
+      case 4: e.x1 = w / 2 + h * sn + M; e.x0 = w / 2 - w * cs - M; break;
+    }
+    return e;
+  }
+
+  /** The footprint as a turned rectangle: centre, half sizes, yaw (rack origin at x, z). */
+  obb(it, x = it.pos.x, z = it.pos.z) {
+    const e = this.ext(it), d = it.rack.size.d;
+    const lx = (e.x0 + e.x1) / 2, lz = (e.z0 + e.z1) / 2 + d / 2; // relative to the footprint's middle
+    const [rx, rz] = rot(lx, lz, it.yaw);
+    return { cx: x + rx, cz: z - d / 2 + rz, hx: (e.x1 - e.x0) / 2, hz: (e.z1 - e.z0) / 2, yaw: it.yaw };
+  }
+
+  /** Footprint rectangle (mat included, turned or toppled: its bounding box) of a rack at (x, z). */
   rect(it, x = it.goal.x, z = it.goal.z) {
-    const { w, d } = it.rack.size;
-    return { x0: x - w / 2 - MAT, x1: x + w / 2 + MAT, z0: z - d - MAT, z1: z + MAT };
+    const o = this.obb(it, x, z), c = Math.abs(Math.cos(o.yaw)), sn = Math.abs(Math.sin(o.yaw));
+    const hx = c * o.hx + sn * o.hz, hz = sn * o.hx + c * o.hz;
+    return { x0: o.cx - hx, x1: o.cx + hx, z0: o.cz - hz, z1: o.cz + hz };
   }
 
   /** Where a new rack goes: its group card's spot if that's clear, else below everything. */
@@ -336,7 +394,8 @@ export class GroupRacks {
     if (!s) return null;
     // Stacked carts step out along the board's normal, each its own thickness from the one behind.
     const out = new THREE.Vector3(0, (this.b.dims().H + 0.03) * (c.slot.k ?? 0), 0).applyQuaternion(s.quaternion);
-    return { pos: s.position.clone().add(out).add(it.pos).setY(s.position.y + out.y + it.lift), quat: s.quaternion.clone() };
+    const o = it.rack.object, q = o.getWorldQuaternion(new THREE.Quaternion());
+    return { pos: s.position.clone().add(out).applyMatrix4(o.matrixWorld), quat: q.multiply(s.quaternion) };
   }
 
   /** Frame step for a cart flying to its slot (mode `slot`): seated once there and the rack is still. */
@@ -422,10 +481,11 @@ export class GroupRacks {
       const px = (v) => { const p = v.clone().project(this.b.camera); return [r.left + (p.x + 1) / 2 * r.width, r.top + (1 - p.y) / 2 * r.height]; };
       let best = Infinity;
       it.rack.slots[tier].forEach((sl, j) => {
-        const base = sl.position.clone().add(it.pos).setY(sl.position.y + it.lift);
+        const base = sl.position.clone().applyMatrix4(it.rack.object.matrixWorld);
+        const qw = it.rack.object.getWorldQuaternion(new THREE.Quaternion());
         const [x0, y0] = px(base);
-        const [x1, y1] = px(base.clone().add(new THREE.Vector3(W / 2, 0, 0)));
-        const [x2, y2] = px(base.clone().add(new THREE.Vector3(0, 0, D / 2).applyQuaternion(sl.quaternion)));
+        const [x1, y1] = px(base.clone().add(new THREE.Vector3(W / 2, 0, 0).applyQuaternion(qw)));
+        const [x2, y2] = px(base.clone().add(new THREE.Vector3(0, 0, D / 2).applyQuaternion(qw.clone().multiply(sl.quaternion))));
         const ax = [x1 - x0, y1 - y0], ay = [x2 - x0, y2 - y0];
         const det = ax[0] * ay[1] - ax[1] * ay[0];
         if (Math.abs(det) < 1e-3) return;
@@ -599,19 +659,28 @@ export class GroupRacks {
     return 1 + 0.05 * (it.counts?.reduce((a, b) => a + b, 0) ?? 0);
   }
 
-  /** Rack `a`, moving, strikes rack `b`: momentum passes on (partly bouncy) and every racked cart
-   *  of both lags behind its rack's sudden change of speed. */
-  hit(a, b) {
+  /** Rack `a`, moving, strikes rack `b` at `ct` (contact normal a→b, point): momentum passes on
+   *  (partly bouncy), an off-centre hit spins them (yaw), every racked cart of both lags behind
+   *  its rack's sudden change of speed, and a hard enough knock topples `b` (D48). */
+  hit(a, b, ct) {
     const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, len = Math.hypot(dx, dz) || 1;
-    const ux = dx / len, uz = dz / len;
+    const ux = ct?.nx ?? dx / len, uz = ct?.nz ?? dz / len;
     const closing = a.vel.x * ux + a.vel.z * uz - (b.vel.x * ux + b.vel.z * uz);
     if (closing < 0.3) return;
     const ma = this.mass(a), mb = this.mass(b), j = closing * (1 + REST);
     const da = -j * mb / (ma + mb), db = j * ma / (ma + mb); // speed change along (ux, uz)
     a.vel.x += da * ux; a.vel.z += da * uz;
     b.vel.x += db * ux; b.vel.z += db * uz;
+    if (ct) { // angular impulse r × Δv, over the radius of gyration squared
+      for (const [r, dv] of [[a, da], [b, db]]) {
+        const o = this.obb(r), k2 = (r.rack.size.w ** 2 + r.rack.size.d ** 2) / 12;
+        r.yawVel += ((ct.py - o.cz) * dv * ux - (ct.px - o.cx) * dv * uz) / k2;
+        r.yawVel = Math.max(-6, Math.min(6, r.yawVel));
+      }
+    }
     this.kick(a, da * ux, da * uz);
     this.kick(b, db * ux, db * uz);
+    if (!b.fall && db > TOPPLE_V * (1 + 0.03 * (b.counts?.reduce((x, y) => x + y, 0) ?? 0))) this.topple(b, ux, uz);
   }
 
   /** The rack's speed just changed by (dvx, dvz): its carts, anchored loosely, don't change with it. */
@@ -624,48 +693,148 @@ export class GroupRacks {
     }
   }
 
-  /** Real contact for the dragged rack(s): wherever the footprints overlap now, the other rack
-   *  is shoved out the short way (chains of them, three deep), the first touch being a hit (D33).
-   *  If something can't give way, the dragged rack is stopped there instead. */
+  /** Real contact: a rack that is dragged, spinning or tipping pushes whatever its footprint
+   *  really overlaps out of the way (chains of them, three deep), the first touch being a hit
+   *  (D33, D48). If something can't give way, the pusher is stopped there instead. */
   collide() {
     for (const it of this.items.values()) {
-      if (!it.dragging || !it.rack) continue;
-      const now = new Set();
+      if (!it.rack || !(it.dragging || it.moving || it.yawTo != null || Math.abs(it.yawVel) > 0.02 || (it.fall && it.tilt < Math.PI / 2 - 1e-3))) continue;
+      const now = new Map();
       const blocked = this.shove(it, 0, now);
       if (blocked) {
-        // Back out of the rack it can't move, along the shortest way, and lose the speed into it.
-        const { dx, dz } = blocked;
-        it.pos.x -= dx; it.pos.z -= dz;
-        const len = Math.hypot(dx, dz) || 1, ux = dx / len, uz = dz / len, into = it.vel.x * ux + it.vel.z * uz;
-        if (into > 0) { it.vel.x -= into * ux; it.vel.z -= into * uz; }
+        // Back out of the rack it can't move and lose the speed into it.
+        it.pos.x -= blocked.nx * blocked.depth; it.pos.z -= blocked.nz * blocked.depth;
+        const into = it.vel.x * blocked.nx + it.vel.z * blocked.nz;
+        if (into > 0) { it.vel.x -= into * blocked.nx; it.vel.z -= into * blocked.nz; }
+        it.yawVel *= 0.5;
         this.apply(it); this.wakeNear(it);
       }
-      for (const r of now) if (!it.pushing.has(r)) this.hit(it, r);
-      it.pushing = now;
+      for (const [r, ct] of now) if (!it.pushing.has(r)) this.hit(it, r, ct);
+      it.pushing = new Set(now.keys());
     }
   }
 
-  /** Move every rack that overlaps `a` (at its real position) out of the way, recursively.
-   *  Returns null when all gave way, else { o, dx, dz }: the rack that couldn't, and the
-   *  push it needed. Racks moved are added to `now`. */
+  /** Penetration of turned rectangle `b` into `a` along the axis it's least deep on, with a
+   *  small gap kept: `{ nx, nz, depth }` pushing b away from a, or null if they don't touch. */
+  sat(a, b) {
+    const ax = (o) => [[Math.cos(o.yaw), -Math.sin(o.yaw)], [Math.sin(o.yaw), Math.cos(o.yaw)]];
+    const g = GAPR / 2, A = { ...a, hx: a.hx + g, hz: a.hz + g }, B = { ...b, hx: b.hx + g, hz: b.hz + g };
+    const reach = (o, n) => { const [u, v] = ax(o); return o.hx * Math.abs(n[0] * u[0] + n[1] * u[1]) + o.hz * Math.abs(n[0] * v[0] + n[1] * v[1]); };
+    let best = null;
+    for (const n of [...ax(A), ...ax(B)]) {
+      const dist = (B.cx - A.cx) * n[0] + (B.cz - A.cz) * n[1];
+      const depth = reach(A, n) + reach(B, n) - Math.abs(dist);
+      if (depth <= 0) return null;
+      if (!best || depth < best.depth) best = { nx: Math.sign(dist || 1) * n[0], nz: Math.sign(dist || 1) * n[1], depth };
+    }
+    return best;
+  }
+
+  /** Move every rack that overlaps `a` (where it really is) out of the way, recursively. Returns
+   *  null when all gave way, else the contact of the one that couldn't. Racks moved go in `now`
+   *  with their contact (normal, point). An off-centre push also turns them a little. */
   shove(a, depth, now) {
-    const r = this.rect(a, a.pos.x, a.pos.z);
+    const A = this.obb(a);
     for (const o of this.items.values()) {
       if (o === a || !o.rack || !o.placed || o.dragging) continue;
-      const ro = this.rect(o, o.pos.x, o.pos.z);
-      if (!(ro.x0 - GAPR < r.x1 && ro.x1 + GAPR > r.x0 && ro.z0 - GAPR < r.z1 && ro.z1 + GAPR > r.z0)) continue;
-      const opts = [[r.x1 + GAPR - ro.x0, 0], [r.x0 - GAPR - ro.x1, 0], [0, r.z1 + GAPR - ro.z0], [0, r.z0 - GAPR - ro.z1]];
-      const [dx, dz] = opts.reduce((p, q) => (Math.abs(p[0]) + Math.abs(p[1]) <= Math.abs(q[0]) + Math.abs(q[1]) ? p : q));
-      if (depth >= 3) return { o, dx, dz };
-      const was = [o.pos.x, o.pos.z, o.goal.x, o.goal.z];
-      o.pos.x += dx; o.pos.z += dz; o.goal.set(o.pos.x, 0, o.pos.z); // it stays where it was shoved
+      const B = this.obb(o);
+      const m = this.sat(A, B);
+      if (!m) continue;
+      if (depth >= 3) return m;
+      const was = [o.pos.x, o.pos.z, o.goal.x, o.goal.z, o.yaw];
+      o.pos.x += m.nx * m.depth; o.pos.z += m.nz * m.depth;
+      // Contact point: halfway between the two edges that meet; its offset from o's middle turns o.
+      const pr = (A.hx * Math.abs(m.nx * Math.cos(A.yaw) - m.nz * Math.sin(A.yaw)) + A.hz * Math.abs(m.nx * Math.sin(A.yaw) + m.nz * Math.cos(A.yaw)));
+      const px = (A.cx + m.nx * pr + B.cx) / 2, py = (A.cz + m.nz * pr + B.cz) / 2;
+      const k2 = (o.rack.size.w ** 2 + o.rack.size.d ** 2) / 12;
+      o.yaw += Math.max(-0.05, Math.min(0.05, 0.5 * ((py - B.cz) * m.nx - (px - B.cx) * m.nz) * m.depth / k2));
+      o.goal.set(o.pos.x, 0, o.pos.z); // it stays where it was shoved
       const stuck = this.shove(o, depth + 1, now);
-      if (stuck) { [o.pos.x, o.pos.z, o.goal.x, o.goal.z] = was; return { o, dx, dz }; }
-      now.add(o);
+      if (stuck) { [o.pos.x, o.pos.z, o.goal.x, o.goal.z, o.yaw] = was; return m; }
+      now.set(o, { nx: m.nx, nz: m.nz, px, py });
       o.moving = true;
       this.apply(o); this.ride(o); this.wakeNear(o);
     }
     return null;
+  }
+
+  /** Knocked over, toward (ux, uz) in the world: it falls the way of its own side nearest that. */
+  topple(it, ux, uz) {
+    const [lx, lz] = rot(ux, uz, -it.yaw);
+    const dir = Math.abs(lx) > Math.abs(lz) ? (lx > 0 ? 4 : 3) : (lz > 0 ? 1 : 2);
+    it.fall = dir; it.tilt = 0.03; it.tiltVel = 1.4; it.standing = false; it.moving = true;
+    this.spill(it);
+    this.b.pendingSave = this.b.pendingSave || 1e-6;
+  }
+
+  /** Everything standing in a toppling shelf is thrown out, the way it falls. */
+  spill(it) {
+    const f = FALL_DIR[it.fall], [wx, wz] = rot(f[0], f[1], it.yaw);
+    for (const c of [...this.b.carts.values()]) {
+      if (!c.racked || c.slot?.top !== it.key) continue;
+      const pos = c.group.position.clone(), quat = c.group.quaternion.clone();
+      this.release(c);
+      c.fromSlot = null; c.slide = null;
+      this.b.placeBody(c, pos, quat);
+      c.pbody.velocity.set(wx * (1 + Math.random() * 2.5) + it.vel.x, 1 + Math.random() * 2, wz * (1 + Math.random() * 2.5) + it.vel.z);
+      c.pbody.angularVelocity.set((Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8, (Math.random() - 0.5) * 8);
+    }
+    this.needSync = true;
+  }
+
+  /** Stand a toppled shelf back up (it lifts and swings upright). Its carts stay where they fell. */
+  standUp(key) {
+    const it = this.items.get(key);
+    if (it?.fall) { it.standing = true; it.moving = true; this.b.invalidate(); }
+  }
+
+  /** Turn a shelf by `by` radians (a smooth swing), or straight with `to` = 0. */
+  turn(key, by, to = null) {
+    const it = this.items.get(key);
+    if (!it?.rack) return;
+    it.yawTo = to != null ? to : Math.round((it.yaw + by) * 1e4) / 1e4;
+    it.moving = true;
+    this.b.invalidate();
+  }
+
+  /** Spin and tip dynamics for one rack, a frame. True while anything still moves. */
+  stepTurn(it, dt) {
+    let busy = false;
+    if (it.yawTo != null) {
+      it.yaw += (it.yawTo - it.yaw) * (1 - Math.exp(-dt * 9));
+      it.yawVel = 0;
+      if (Math.abs(it.yawTo - it.yaw) < 0.002) { it.yaw = it.yawTo; it.yawTo = null; } else busy = true;
+    } else if (Math.abs(it.yawVel) > 0.01) {
+      it.yaw += it.yawVel * dt;
+      it.yawVel *= Math.exp(-dt * YAW_DAMP);
+      busy = true;
+    } else it.yawVel = 0;
+    if (it.fall) {
+      if (it.standing) {
+        it.tilt = Math.max(0, it.tilt - dt * 1.6);
+        if (it.tilt <= 0) { it.fall = 0; it.standing = false; } else busy = true;
+      } else if (it.tilt < Math.PI / 2 || it.tiltVel) {
+        it.tiltVel += TOPPLE_G * Math.sin(Math.max(it.tilt, 0.05)) * dt;
+        it.tilt += it.tiltVel * dt;
+        if (it.tilt >= Math.PI / 2) {
+          it.tilt = Math.PI / 2;
+          it.tiltVel = it.tiltVel > 2 ? -it.tiltVel * 0.25 : 0; // a small bounce
+        }
+        busy = true;
+      }
+    }
+    return busy;
+  }
+
+  /** The shelf's turn and fall, once they settle, are saved with its layout. */
+  saveTurn(it) {
+    if (it.dragging || it.yawTo != null || Math.abs(it.yawVel) > 0.01 || (it.fall && (it.standing || it.tiltVel || it.tilt < Math.PI / 2))) return;
+    const yaw = Math.round(it.yaw * 1e3) / 1e3, key = `${yaw}|${it.fall}`;
+    if (key === it.turnSaved) return;
+    it.turnSaved = key;
+    const card = it.node.card, lay = card.layout ?? {};
+    if ((lay.yaw ?? 0) === yaw && (lay.fallen ?? 0) === it.fall) return;
+    this.setLayout(card, { ...lay, yaw: yaw || null, fallen: it.fall || null });
   }
 
   putDown(it) {
@@ -704,11 +873,14 @@ export class GroupRacks {
     this.updateGhost();
     for (const it of this.items.values()) {
       const ty = it.dragging ? LIFT : 0;
-      const still = it.pos.distanceTo(it.goal) < 0.005 && it.vel.lengthSq() < 4e-4 && Math.abs(it.lift - ty) < 0.003;
+      const turning = it.rack ? this.stepTurn(it, this.dt) : false;
+      const still = !turning && it.pos.distanceTo(it.goal) < 0.005 && it.vel.lengthSq() < 4e-4 && Math.abs(it.lift - ty) < 0.003;
       if (still) {
         if (it.moving) { it.pos.copy(it.goal); it.lift = ty; it.vel.set(0, 0, 0); it.acc.set(0, 0, 0); it.moving = false; this.apply(it); moving = true; }
+        if (it.rack) this.saveTurn(it);
         continue;
       }
+      if (turning && !it.fall) this.ride(it); // its carts turn with it
       this.stepRack(it, this.dt);
       it.lift += (ty - it.lift) * k;
       it.moving = true;
@@ -823,9 +995,9 @@ export class GroupRacks {
   topAt(x, z, hx, hz) {
     let top = 0;
     for (const it of this.items.values()) {
-      if (!it.rack || it.dragging) continue;
-      const { w, d, h } = it.rack.size;
-      if (x - hx < it.pos.x + w / 2 && x + hx > it.pos.x - w / 2 && z - hz < it.pos.z && z + hz > it.pos.z - d) top = Math.max(top, h);
+      if (!it.rack || it.dragging || it.fall) continue;
+      const { w, d, h } = it.rack.size, [lx, lz] = rot(x - it.pos.x, z - (it.pos.z - d / 2), -it.yaw);
+      if (Math.abs(lx) < w / 2 + hx && Math.abs(lz) < d / 2 + hz) top = Math.max(top, h);
     }
     return top;
   }
@@ -843,6 +1015,7 @@ export class GroupRacks {
 
   /** Tidy: every member back in its rack; rack sizes as layout blocks (key → { w, h }). */
   prepareTidy(animate) {
+    for (const it of this.items.values()) { it.yaw = 0; it.yawVel = 0; it.yawTo = null; it.fall = 0; it.tilt = 0; it.tiltVel = 0; it.standing = false; if (it.rack) this.apply(it); } // square again
     for (const c of this.b.carts.values()) if (this.memberOf(c.card)) { c.racked = true; c.hasPos = true; }
     this.sync({ instant: !animate });
     return new Map([...this.items].map(([key, it]) => [key, { w: it.rack.size.w + 2 * MAT, h: it.rack.size.d + 2 * MAT }]));

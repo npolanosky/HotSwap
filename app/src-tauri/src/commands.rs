@@ -74,7 +74,7 @@ fn set_next_step(app: State<'_, App>, id: String, text: Option<String>) -> Res<(
 /// A group's shelf grid and cell order (D22): the grid dialog, and a drop that reorders.
 #[tauri::command]
 fn set_group_layout(app: State<'_, App>, id: String, layout: hotswap_core::GroupLayout) -> Res<()> {
-    let layout = hotswap_core::GroupLayout { cols: layout.cols.filter(|n| *n > 0), rows: layout.rows.filter(|n| *n > 0), order: layout.order };
+    let layout = hotswap_core::GroupLayout { cols: layout.cols.filter(|n| *n > 0), rows: layout.rows.filter(|n| *n > 0), order: layout.order, yaw: layout.yaw.filter(|y| y.is_finite() && y.abs() > 1e-3), fallen: layout.fallen.filter(|f| (1..=4).contains(f)) };
     edit(&app, &id, |m| m.layout = layout)
 }
 

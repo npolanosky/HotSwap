@@ -52,6 +52,10 @@ pub struct GroupLayout {
     pub cols: Option<u32>,
     pub rows: Option<u32>,
     pub order: Vec<Option<String>>,
+    /// A top-level group's shelf turned on the floor by this many radians (D48); None = square.
+    pub yaw: Option<f64>,
+    /// Toppled over: 1 front, 2 back, 3 left, 4 right (in the shelf's own frame); None = standing.
+    pub fallen: Option<u8>,
 }
 
 impl GroupLayout {
