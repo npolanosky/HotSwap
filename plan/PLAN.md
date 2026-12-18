@@ -49,7 +49,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D8 New project inside a group (New project… on a group's menu creates `<group>/<name>`)
 - [ ] D9 Rename / move for group folders (rename is refused for groups today)
 - [ ] D10 Empty <projects>/HotSwap folder shows as a project: delete it or hide it
-- [ ] D11 Rack labels and cartridge labels both seem to have z-fighting issues
+- [x] D11 Rack labels and cartridge labels both seem to have z-fighting issues
 - [x] D12 rack cartridge dragging issue - When dragging a cartridge on a multi row rack, it will sometimes snap the rack to one fewer row while the card is hovering and then snap back afterwards when it is dropped. It should keep the number of rows unless a cartridge is hidden or created
 - [x] D13 add keybind to hide shelves and just keep the groups on their 2d rectangular boxes
 - [x] D14 add keybind to hide groups entirely and let the project folder/cartridges intermingle without groups
