@@ -6,6 +6,7 @@
 // sweepTerms closes views no longer on the page.
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
+import { ClipboardAddon } from '@xterm/addon-clipboard';
 import '@xterm/xterm/css/xterm.css';
 import { api } from './api.js';
 
@@ -51,6 +52,7 @@ function create(key, pane) {
   const term = new Terminal({ fontFamily: 'ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace', fontSize: fontSize(), cursorBlink: true, scrollback: 0, theme: theme() });
   const fit = new FitAddon();
   term.loadAddon(fit);
+  term.loadAddon(new ClipboardAddon()); // tmux's drag-select copies by OSC 52: land it on the local clipboard
   const v = { host, term, fit, pane, id: null, opened: false, closed: false };
   const start = async () => {
     try {
@@ -68,6 +70,8 @@ function create(key, pane) {
       term.write(`\x1b[31m${String(e)}\x1b[0m\r\n`);
     }
   };
+  // Drag-selecting copies at once (the usual terminal habit), where xterm does the selecting.
+  term.onSelectionChange(() => { if (term.hasSelection()) navigator.clipboard?.writeText(term.getSelection()).catch(() => {}); });
   term.onData((d) => { if (v.id) api.termWrite(v.id, d).catch(() => {}); });
   term.onResize(({ cols, rows }) => { if (v.id) api.termResize(v.id, cols, rows).catch(() => {}); });
   // An image on the clipboard (a screenshot, a copied picture): xterm only takes text, so save it
@@ -88,6 +92,11 @@ function create(key, pane) {
   }, true);
   // Zoom keys are the view's, not the agent's.
   term.attachCustomKeyEventHandler((e) => {
+    // Ctrl/Cmd+C with text selected (xterm's own selection) copies instead of sending ^C.
+    if (e.type === 'keydown' && (e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'c' && (term.hasSelection() || (e.shiftKey && e.ctrlKey))) {
+      if (term.hasSelection()) navigator.clipboard?.writeText(term.getSelection()).catch(() => {});
+      return false;
+    }
     if (!e.ctrlKey || e.altKey || e.metaKey || e.type !== 'keydown') return true;
     if (e.key === '=' || e.key === '+') { setZoom(zoom * 1.1); e.preventDefault(); return false; }
     if (e.key === '-' || e.key === '_') { setZoom(zoom / 1.1); e.preventDefault(); return false; }
