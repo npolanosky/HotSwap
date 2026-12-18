@@ -259,6 +259,10 @@ pub struct Question {
     /// Where the answer goes, when the agent's session is known.
     #[serde(default)]
     pub session_id: Option<String>,
+    /// The plan item (`source#id`) the agent was working on, so its card shows as waiting on a
+    /// decision (D36).
+    #[serde(default)]
+    pub item_id: Option<String>,
     pub text: String,
     /// `None` while waiting; empty if dismissed.
     #[serde(default)]
@@ -394,7 +398,7 @@ impl Store {
     }
 
     /// Record a question for the user. Empty text is refused.
-    pub fn ask(&self, project_id: &str, actor: &str, session_id: Option<&str>, text: &str) -> io::Result<Question> {
+    pub fn ask(&self, project_id: &str, actor: &str, session_id: Option<&str>, item_id: Option<&str>, text: &str) -> io::Result<Question> {
         let text = text.trim();
         if text.is_empty() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty question"));
@@ -405,6 +409,7 @@ impl Store {
             project_id: project_id.into(),
             actor: actor.into(),
             session_id: session_id.map(str::to_string),
+            item_id: item_id.map(str::to_string),
             text: text.into(),
             answer: None,
         };
@@ -490,12 +495,13 @@ mod tests {
         let dir = tmp("questions");
         let s = Store::open(&dir).unwrap();
         fs::create_dir_all(&dir).unwrap();
-        assert!(s.ask("p", "claude", None, "  ").is_err());
-        let a = s.ask("p", "claude", Some("sid"), "red or blue?").unwrap();
-        s.ask("p", "codex", None, "ship it?").unwrap();
+        assert!(s.ask("p", "claude", None, None, "  ").is_err());
+        let a = s.ask("p", "claude", Some("sid"), Some("plan/PLAN.md#A1"), "red or blue?").unwrap();
+        s.ask("p", "codex", None, None, "ship it?").unwrap();
         s.answer(&a.id, "red").unwrap();
         let q = s.questions();
         assert_eq!((q[0].answer.as_deref(), q[1].answer.as_deref()), (Some("red"), None));
+        assert_eq!((q[0].item_id.as_deref(), q[1].item_id.as_deref()), (Some("plan/PLAN.md#A1"), None));
     }
 
     #[test]

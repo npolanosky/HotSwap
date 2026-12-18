@@ -687,6 +687,12 @@ async fn agent_models(app: State<'_, App>) -> Res<hotswap_core::models::Models> 
     tauri::async_runtime::spawn_blocking(move || hotswap_core::models::list(&home(), host.as_deref())).await.map_err(err)
 }
 
+/// Settings › Ollama server › Test connection (D39): ask the address as typed, saved or not.
+#[tauri::command]
+async fn test_ollama(host: Option<String>) -> Res<hotswap_core::models::OllamaTest> {
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::models::ollama_test(host.as_deref())).await.map_err(err)
+}
+
 /// Whether the `hotswap` agent skill is installed for Claude Code and Codex, and current.
 #[tauri::command]
 fn skill_status() -> hotswap_core::skill::SkillStatus {

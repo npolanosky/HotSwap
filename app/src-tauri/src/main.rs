@@ -129,6 +129,7 @@ fn main() {
             squad_decide,
             skill_status,
             agent_models,
+            test_ollama,
             check_deps,
             save_pasted_image,
             install_skill,

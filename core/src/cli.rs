@@ -111,7 +111,7 @@ fn main() {
                 format!("Logged to {name}.{}", to_review(&store, &id, &root.join(&name)))
             })
         }
-        "ask" => store.ask(&id, &actor, session.as_deref(), &words.join(" ")).map(|_| format!("Asked on {name}. The answer will be sent to you.")),
+        "ask" => store.ask(&id, &actor, session.as_deref(), get("item").or_else(|| running(&store, &id).and_then(|a| a.item_id.clone())).as_deref(), &words.join(" ")).map(|_| format!("Asked on {name}. The answer will be sent to you.")),
         _ => Ok(store
             .questions()
             .into_iter()

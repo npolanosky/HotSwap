@@ -131,6 +131,7 @@ export const api = {
   skillStatus: () => invoke('skill_status'),
   checkDeps: () => invoke('check_deps'),
   agentModels: () => invoke('agent_models'),
+  testOllama: (host) => invoke('test_ollama', { host }),
   installSkill: () => invoke('install_skill'),
   decideRun: (d) => invoke('decide_run', { d }),
   undoAccept: () => invoke('undo_accept'),

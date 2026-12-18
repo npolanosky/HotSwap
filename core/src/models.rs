@@ -61,18 +61,20 @@ pub fn parse_ollama(text: &str) -> Vec<Model> {
 }
 
 /// The Ollama server's base URL from what's typed in Settings: `192.168.1.5`, `box:11500` or a
-/// full URL. A missing scheme is `http://`, a missing port 11434. None / blank = this machine.
+/// full URL. A bare address is `http://` on port 11434 (Ollama's own default). A URL with its
+/// scheme typed keeps the scheme's own port (443 for `https://`), as Ollama's `OLLAMA_HOST` does:
+/// a reverse proxy answers there, not on 11434. None / blank = this machine.
 pub fn ollama_url(host: Option<&str>) -> String {
     let h = host.map(str::trim).filter(|h| !h.is_empty()).unwrap_or("localhost");
-    let (scheme, rest) = match h.split_once("://") {
-        Some((s, r)) => (s.to_string(), r),
-        None => ("http".to_string(), h),
+    let (scheme, rest, typed) = match h.split_once("://") {
+        Some((s, r)) => (s.to_string(), r, true),
+        None => ("http".to_string(), h, false),
     };
     let rest = rest.trim_end_matches('/');
     let authority = rest.split('/').next().unwrap_or(rest);
     // A port is a `:digits` ending that isn't inside an IPv6 `[..]` address.
     let has_port = authority.rsplit_once(':').is_some_and(|(a, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) && (!a.contains(':') || a.ends_with(']')));
-    let rest = if has_port { rest.to_string() } else { format!("{authority}:11434{}", &rest[authority.len()..]) };
+    let rest = if has_port || typed { rest.to_string() } else { format!("{authority}:11434{}", &rest[authority.len()..]) };
     format!("{scheme}://{rest}")
 }
 
@@ -101,6 +103,154 @@ pub fn ollama(home: &Path, host: Option<&str>) -> Vec<Model> {
     cmd.output().ok().filter(|o| o.status.success()).map(|o| parse_ollama(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default()
 }
 
+/// What "Test connection" found out about a server (D39).
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize)]
+pub struct OllamaTest {
+    /// The address that was tried (after the defaults above).
+    pub url: String,
+    /// Hot Swap can use it: it answers Ollama's own API (model list).
+    pub ok: bool,
+    /// What it looks like: "Ollama 0.40.21", "Ollama Herd 0.12.15 (Ollama 0.40.21)", "LM Studio", …
+    pub kind: Option<String>,
+    pub models: usize,
+    pub version: Option<String>,
+    pub ms: u64,
+    /// What went wrong, in words.
+    pub error: Option<String>,
+    /// Plain diagnostic lines: what each probe found, what it means for Hot Swap.
+    pub notes: Vec<String>,
+}
+
+/// One GET: HTTP status (0 = no answer), body, redirect target, curl's exit code.
+#[derive(Debug, Default, Clone)]
+struct Probe {
+    code: u16,
+    body: String,
+    redirect: String,
+    exit: i32,
+}
+
+impl Probe {
+    fn json(&self) -> Option<serde_json::Value> {
+        if self.code == 200 { serde_json::from_str(&self.body).ok() } else { None }
+    }
+}
+
+fn probe(url: &str) -> Probe {
+    let Some(o) = std::process::Command::new("curl").args(["-s", "-m", "5", "-w", "\n%{http_code}\n%{redirect_url}", url]).output().ok() else {
+        return Probe { exit: -1, ..Probe::default() };
+    };
+    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+    let mut it = text.rsplitn(3, '\n');
+    let redirect = it.next().unwrap_or("").trim().to_string();
+    let code = it.next().and_then(|c| c.trim().parse().ok()).unwrap_or(0);
+    Probe { code, body: it.next().unwrap_or("").to_string(), redirect, exit: o.status.code().unwrap_or(-1) }
+}
+
+/// What curl's exit code means for someone typing an address.
+fn why_no_answer(exit: i32) -> &'static str {
+    match exit {
+        -1 => "curl isn't installed, so the test can't run",
+        3 => "that isn't a valid address",
+        6 => "the name doesn't resolve (typo, or a DNS/VPN problem)",
+        7 => "the machine is there but nothing listens on that port (Ollama stopped, or the wrong port)",
+        28 => "it timed out after 5 s (firewall, wrong IP, or the machine is off)",
+        35 | 60 | 51 | 58 | 59 => "the HTTPS handshake or certificate failed (try http://, or check the certificate)",
+        52 | 56 => "the connection opened but was dropped (an http/https mix-up, or a proxy rejecting it)",
+        _ => "no answer",
+    }
+}
+
+/// Ask the server at `host` (as typed, not yet saved) what it is and whether Hot Swap can use it:
+/// Ollama's own API first, then the signatures of Herd and the usual servers used with or instead
+/// of Ollama (OpenAI-compatible ones, LM Studio, llama.cpp, vLLM, LiteLLM, Open WebUI).
+pub fn ollama_test(host: Option<&str>) -> OllamaTest {
+    let url = ollama_url(host);
+    let t0 = std::time::Instant::now();
+    let done = |mut r: OllamaTest| {
+        r.ms = t0.elapsed().as_millis() as u64;
+        r
+    };
+    let mut r = OllamaTest { url: url.clone(), ..OllamaTest::default() };
+    let tags = probe(&format!("{url}/api/tags"));
+    if tags.code == 0 {
+        r.error = Some(format!("No answer at {url}: {}.", why_no_answer(tags.exit)));
+        if tags.exit == 7 || tags.exit == 28 {
+            r.notes.push("A bare address uses port 11434 (Ollama's default). Herd listens on 11435; behind a reverse proxy use https://name with no port.".into());
+        }
+        return done(r);
+    }
+    // The other probes are independent: ask them together.
+    let paths = ["/api/version", "/v1/models", "/api/config", "/props", "/health", "/health/liveliness", "/api/v0/models", "/version"];
+    let got: Vec<Probe> = std::thread::scope(|sc| {
+        let hs: Vec<_> = paths.iter().map(|p| { let u = format!("{url}{p}"); sc.spawn(move || probe(&u)) }).collect();
+        hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+    });
+    let [ver, v1, webui, props, health, lite, lms, vversion] = <[Probe; 8]>::try_from(got).unwrap_or_default();
+    let ollama_ver = ver.json().and_then(|v| v["version"].as_str().map(str::to_string));
+    let herd_ver = ver.json().and_then(|v| v["herd_version"].as_str().map(str::to_string));
+    let n_v1 = v1.json().and_then(|v| v["data"].as_array().map(|a| a.len()));
+    let n_tags = tags.json().filter(|v| v.get("models").is_some()).map(|_| parse_ollama_tags(&tags.body).len());
+    r.version = ollama_ver.clone();
+
+    let kind = if let (Some(h), Some(o)) = (&herd_ver, &ollama_ver) {
+        Some(format!("Ollama Herd {h} (Ollama {o})"))
+    } else if n_tags.is_some() && ollama_ver.is_some() {
+        Some(format!("Ollama {}", ollama_ver.clone().unwrap_or_default()))
+    } else if webui.json().is_some_and(|v| v["name"].as_str().is_some_and(|n| n.contains("WebUI"))) {
+        Some("Open WebUI (a front end, not Ollama: point Hot Swap at the Ollama behind it)".into())
+    } else if lite.code == 200 || (health.code == 200 && health.body.contains("alive")) {
+        Some("LiteLLM proxy (OpenAI-style, no Ollama API)".into())
+    } else if props.json().is_some_and(|v| v.get("default_generation_settings").is_some() || v.get("build_info").is_some()) {
+        Some("llama.cpp server (OpenAI-style, no Ollama API)".into())
+    } else if lms.json().is_some_and(|v| v.get("data").is_some()) {
+        Some("LM Studio (OpenAI-style; its own port is usually 1234)".into())
+    } else if vversion.json().is_some_and(|v| v["version"].is_string()) && ver.code != 200 {
+        Some(format!("vLLM {} (OpenAI-style, no Ollama API)", vversion.json().and_then(|v| v["version"].as_str().map(str::to_string)).unwrap_or_default()))
+    } else if n_v1.is_some() {
+        Some("An OpenAI-compatible server (LocalAI, Jan, vLLM, …), not Ollama".into())
+    } else {
+        None
+    };
+    r.kind = kind;
+    r.ok = n_tags.is_some();
+    r.models = n_tags.unwrap_or(0);
+
+    // What each probe means, in the order someone would ask.
+    match tags.code {
+        200 if n_tags.is_some() => r.notes.push(format!("Model list (/api/tags): {} model{}. This is what the pickers use.", r.models, if r.models == 1 { "" } else { "s" })),
+        200 => r.notes.push("/api/tags answered, but not with Ollama's model list.".into()),
+        301 | 302 | 307 | 308 => r.notes.push(format!("It redirects to {}: use that address{}.", if tags.redirect.is_empty() { "another one" } else { &tags.redirect }, if tags.redirect.starts_with("https") { " (https://, no port if a proxy)" } else { "" })),
+        401 | 403 => r.notes.push(format!("HTTP {}: it wants a sign-in or API key, which Hot Swap can't send; allow this machine without one (or a trusted network).", tags.code)),
+        404 => r.notes.push("/api/tags isn't there (404): not Ollama's API, or Ollama sits under a path prefix: add it to the address.".into()),
+        502..=504 => r.notes.push(format!("HTTP {}: something (a proxy) answers, but Ollama behind it doesn't.", tags.code)),
+        c => r.notes.push(format!("/api/tags answered HTTP {c}.")),
+    }
+    if let Some(h) = &herd_ver {
+        r.notes.push(format!("Ollama Herd {h}: a router over several Ollama nodes. Its own port is 11435; the model list is the combined one."));
+    }
+    match n_v1 {
+        Some(n) => r.notes.push(format!("OpenAI-style API (/v1/models): {n} model{}. Codex needs this for local models.", if n == 1 { "" } else { "s" })),
+        None if r.ok => r.notes.push("/v1/models didn't answer: Codex on Ollama may not work through this address.".into()),
+        None => {}
+    }
+    if r.ok && ollama_ver.is_none() {
+        r.notes.push("It has /api/tags but no /api/version: an Ollama look-alike or an old build.".into());
+    }
+    if !r.ok && r.kind.is_some() {
+        r.notes.push("Hot Swap lists models and starts Ollama runs through Ollama's own API (/api/tags, and /v1 for Codex); this server doesn't offer it, so point Hot Swap at an Ollama (or Herd).".into());
+    }
+    if !r.ok && r.kind.is_none() {
+        r.error = Some("It answered, but not like Ollama or a server I recognise: is this the right address?".into());
+    } else if !r.ok {
+        r.error = Some("Reachable, but not Ollama's API.".into());
+    }
+    if (url.ends_with(":11434") || url.contains(":11434/")) && herd_ver.is_none() {
+        r.notes.push("Port 11434 is plain Ollama. If you run Herd, it is on 11435 (or https://name through a proxy).".into());
+    }
+    done(r)
+}
+
 pub fn list(home: &Path, ollama_host: Option<&str>) -> Models {
     Models { claude: claude(), codex: codex(home), ollama: ollama(home, ollama_host) }
 }
@@ -115,7 +265,12 @@ mod tests {
         assert_eq!(ollama_url(Some("  ")), "http://localhost:11434");
         assert_eq!(ollama_url(Some("192.168.1.5")), "http://192.168.1.5:11434");
         assert_eq!(ollama_url(Some("box:11500")), "http://box:11500");
-        assert_eq!(ollama_url(Some("https://gpu.example.com/")), "https://gpu.example.com:11434");
+        // A typed scheme keeps its own port: https is 443 behind a reverse proxy, never 11434.
+        assert_eq!(ollama_url(Some("https://gpu.example.com/")), "https://gpu.example.com");
+        assert_eq!(ollama_url(Some("https://gpu.example.com:8443")), "https://gpu.example.com:8443");
+        assert_eq!(ollama_url(Some("http://box")), "http://box");
+        assert_eq!(ollama_url(Some("https://gpu.example.com/ollama/")), "https://gpu.example.com/ollama");
+        assert_eq!(ollama_url(Some("gpu.example.com")), "http://gpu.example.com:11434");
         assert_eq!(ollama_url(Some("http://10.0.0.2:8080/")), "http://10.0.0.2:8080");
         assert_eq!(ollama_url(Some("[::1]")), "http://[::1]:11434");
         assert_eq!(ollama_url(Some("[::1]:9")), "http://[::1]:9");

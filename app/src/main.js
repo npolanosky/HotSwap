@@ -22,11 +22,12 @@ const COLUMNS = [
   ['Ready', 'To do'],
   ['Queued', 'Queued'],
   ['InProgress', 'Running'],
+  ['Decisions', 'Decisions'], // a run asked you something (`hotswap ask`): its card waits here for your answer (D36)
   ['Review', 'Review'],
   ['Done', 'Done'],
 ];
 /** Columns a card can't be dropped into: only an agent puts a card there. */
-const AGENT_COLUMNS = ['InProgress', 'Review'];
+const AGENT_COLUMNS = ['InProgress', 'Decisions', 'Review'];
 // Panel widths (px), resizable by dragging their edge; double-click an edge resets it.
 const SIZES = { left: ['--left-w', 360, 280, 0.5], console: ['--console-w', 340, 260, 0.45] };
 
@@ -526,6 +527,7 @@ function itemCard(item, { edit = false, ticket = null, kanban = false } = {}) {
     ${prefOf(item)?.agent ? `<div class="small dim prefbadge">▸ ${esc(prefOf(item).agent)}${prefOf(item).model ? ` · ${esc(prefOf(item).model)}` : ''}</div>` : ''}
     <div class="full">${rest ? detailHtml(rest) : ''}${prefOf(item)?.detail ? `<div class="md prefdetail">${renderMarkdown(prefOf(item).detail)}</div>` : ''}<div class="src">${esc(item.source)}:${item.line}${item.phase ? ` · ${esc(short(item.phase, 60))}` : ''}</div>${ticket && kanban && state.selected ? decideBox(ticket, state.selected) : ''}</div>
     ${item.status === 'Blocked' ? `<div class="note"><span class="tag bad">blocked</span>${item.note ? ` ${esc(item.note)}` : ''}</div>` : item.note ? `<div class="note">${esc(item.note)}</div>` : ''}
+    ${kanban && state.selected ? questionsFor(item).map((q) => questionForm(q, true)).join('') : ''}
     ${ticket ? `<div class="squadtag"><span class="tag ${SQUAD_TAG[ticket.stage] ?? ''}">${esc(ticket.worker)} · ${esc(ticket.stage)}</span> <span class="dim">${esc(ticket.job)}</span>${ticket.stage === 'review' || ticket.stage === 'failed' ? ' <span class="dim reviewhint">· click to review</span>' : ''}</div>` : ''}
   </li>`;
 }
@@ -534,6 +536,20 @@ function itemCard(item, { edit = false, ticket = null, kanban = false } = {}) {
 
 // A merged (done) ticket leaves its card to the plan line: the lead's merge puts it in Review.
 const SQUAD_COLUMN = { planned: 'Queued', running: 'InProgress', review: 'Review', failed: 'Ready' };
+
+/** The unanswered `hotswap ask` questions on a card of the open project (D36): the ones tied to it
+ *  by the agent's item, and, for older ones with no item, the project's single running card. */
+function questionsFor(item) {
+  const pid = state.selected?.id;
+  if (!pid || !state.questions.length) return [];
+  const key = itemKey(item);
+  return state.questions.filter((q) => {
+    if (q.project_id !== pid) return false;
+    if (q.item_id) return q.item_id === key;
+    const running = (state.detail?.records?.items ?? []).filter((i) => consoleSpot(i) === 'running');
+    return running.length === 1 && itemKey(running[0]) === key;
+  });
+}
 
 /** Where an item sits in the console for the open project: 'running' (the active slot with a
  *  run), its place in line (0 = active slot not started, 1… = the queue), or null. */
@@ -549,6 +565,7 @@ function consoleSpot(item) {
 /** The kanban column an item shows in (D44). */
 function columnOf(item, ticket = null) {
   const st = ticket && SQUAD_COLUMN[ticket.stage] ? SQUAD_COLUMN[ticket.stage] : item.status;
+  if (st !== 'Done' && st !== 'Queued' && questionsFor(item).length) return 'Decisions';
   if (st === 'Done' || st === 'Review' || st === 'Queued') return st;
   const spot = consoleSpot(item);
   if (spot === 'running') return 'InProgress';
@@ -630,6 +647,10 @@ function wireDecide(root, card) {
 
 /** The Squad tab: tickets, the log as one thread, and a message box to the lead. */
 function renderSquad(force = false) {
+  withKept($('#leftSquad'), () => renderSquadNow(force));
+}
+
+function renderSquadNow(force) {
   const el = $('#leftSquad');
   const card = state.selected;
   const tab = $('#squadTab');
@@ -844,6 +865,10 @@ function closeModal() {
 }
 
 function renderModal() {
+  withKept($('#modal'), renderModalNow);
+}
+
+function renderModalNow() {
   const card = state.selected;
   const m = $('#modal');
   if (!card) { closeModal(); return; }
@@ -940,6 +965,7 @@ function renderModal() {
   if (state.focusKey && !state.adding && !state.editing) m.querySelector(`li[data-key="${CSS.escape(state.focusKey)}"]`)?.focus();
   wireCardEdit(m);
   wireDecide(m, card);
+  wireQuestions(m);
   // No plan yet (D31): an agent surveys the project and writes one (the skill's "Setting up a plan").
   // It runs beside the active slot (one active run doesn't block it), so pick any agent.
   $('#setupPlan')?.addEventListener('click', async (e) => {
@@ -1385,7 +1411,7 @@ async function toColumn(item, col, { target = null, after = false } = {}) {
   if (!card || !item) return;
   // A done card can be taken back to Review (D19); the review box then sends it back with a note.
   if (col === 'Review' && item.status === 'Done') { await changeStatus(item, 'Review'); return; }
-  if (AGENT_COLUMNS.includes(col)) { toast(col === 'Review' ? 'Review is where an agent\'s handoff puts a card' : 'Running is where Start puts a card'); return; }
+  if (AGENT_COLUMNS.includes(col)) { toast(col === 'Review' ? 'Review is where an agent\'s handoff puts a card' : col === 'Decisions' ? 'Decisions is where a card waits when its agent asks you something' : 'Running is where Start puts a card'); return; }
   const ref = makeRef(card, item);
   const spot = consoleSpot(item);
   const dequeue = () => {
@@ -1631,6 +1657,17 @@ async function startActive(agent, mode, existing = null, model = null) {
 /** The run that finished last (agent, permissions, pane, project), for the next queued item. */
 let lastRun = null;
 
+/** How long a run has been quiet (not working: idle, waiting on you, or gone), in seconds; 0 while
+ *  it works. Measured here from the polls, so a page opened later starts counting from then. */
+const STUCK_AFTER = Number(localStorage.getItem('hotswap.stuckAfter')) || 240; // seconds; the key is for testing
+function quietFor(rs) {
+  const k = `${rs.run.pane ?? rs.run.target}|${rs.run.started_at}|${rs.run.sent_back_at ?? ''}`;
+  const q = (state.quiet ??= {});
+  if (rs.session?.status === 'busy') { delete q[k]; return 0; }
+  q[k] ??= Date.now();
+  return (Date.now() - q[k]) / 1000;
+}
+
 /** Run the queue (D45): dock the next queued item and start it. Same project as `prev` with its
  *  agent still there: the task goes to that agent. Otherwise a new run, with `prev`'s agent and
  *  permissions (or the last picked ones). */
@@ -1700,17 +1737,31 @@ async function startFromLeft(card, text, item, btn) {
 /** Redraw the console, keeping the text box you're typing in focused (cursor and scroll too):
  *  it redraws on refreshes while a note is half typed. Box contents live in state already. */
 function renderConsole() {
-  const f = document.activeElement;
+  withKept($('#console'), drawConsole);
+}
+
+/** Redraw `root` with `redraw()`, keeping its text boxes as they were: the focused one stays
+ *  focused with its cursor and scroll, and a box you dragged larger stays that size (D34). The
+ *  boxes are found again by id or aria-label; their text lives in state already. */
+function withKept(root, redraw) {
+  if (!root) { redraw(); return; }
   const keyOf = (el) => (el.id ? `#${CSS.escape(el.id)}` : el.getAttribute('aria-label') ? `[aria-label="${CSS.escape(el.getAttribute('aria-label'))}"]` : null);
-  const typing = f && /^(TEXTAREA|INPUT)$/.test(f.tagName) && $('#console').contains(f) && keyOf(f);
-  const keep = typing ? { sel: keyOf(f), start: f.selectionStart, end: f.selectionEnd, scroll: f.scrollTop } : null;
-  drawConsole();
-  if (!keep) return;
-  const n = $('#console').querySelector(keep.sel);
-  if (!n || n === f) return;
-  n.focus({ preventScroll: true });
-  try { n.setSelectionRange(keep.start, keep.end); } catch { /* not a text field */ }
-  n.scrollTop = keep.scroll;
+  const f = document.activeElement;
+  const saved = [...root.querySelectorAll('textarea, input[type=text]')].map((el) => ({
+    sel: keyOf(el), h: el.style.height, w: el.style.width, focus: el === f, start: el.selectionStart, end: el.selectionEnd, scroll: el.scrollTop,
+  })).filter((x) => x.sel);
+  redraw();
+  for (const x of saved) {
+    const n = root.querySelector(x.sel);
+    if (!n) continue;
+    if (x.h) n.style.height = x.h;
+    if (x.w) n.style.width = x.w;
+    if (x.focus && n !== document.activeElement) {
+      n.focus({ preventScroll: true });
+      try { n.setSelectionRange(x.start, x.end); } catch { /* not a text field */ }
+    }
+    n.scrollTop = x.scroll;
+  }
 }
 
 /** Runs going beside the active slot (D30): one row each, click to bring it into the slot. */
@@ -2339,6 +2390,18 @@ async function pollSessionsOnce() {
       loadBoard();
       return;
     }
+    // Stuck (D35): a run that stopped without a handoff (or one that can't make way by itself: no
+    // plan item, external, a finished run nobody reviewed) or has sat idle / waiting on you for
+    // four minutes would hold the whole queue (not while you're typing a review note). It's set aside under "Also running", still
+    // there to review or send back, and the next queued item starts.
+    if (!a.squad && state.console.queue.length && !state.advancing && !state.reviewNote && quietFor(rs) > STUCK_AFTER) {
+      state.advancing = true;
+      lastRun = { agent: a.run.agent, mode: a.run.mode, pane: null, project_id: a.project_id };
+      park();
+      toast(`${short(a.label, 50)} ${rs.ready ? 'is waiting on your review' : 'went quiet'}: set aside (Also running) · starting the next queued item`);
+      try { await advanceQueue(lastRun); } finally { state.advancing = false; }
+      return;
+    }
     if (rs.ready) live.set(state.console.active.project_id, 'blocked'); // waits on your review
     // Chime when this run (this round of it) turns ready on its own, not on load.
     const round = `${rs.run.started_at}|${rs.run.sent_back_at ?? ''}`;
@@ -2395,25 +2458,44 @@ async function loadQuestions() {
   const drafts = {};
   el.querySelectorAll('form').forEach((f) => { drafts[f.dataset.q] = f.querySelector('input').value; });
   el.innerHTML = state.questions.length
-    ? `<h3>Waiting on you <span class="n">${state.questions.length}</span></h3>${state.questions.map((q) => `<form class="question" data-q="${esc(q.id)}">
-        <div><span class="proj">${esc(nameOf(q.project_id))}</span> <span class="dim">${esc(q.actor)} · ${since(q.at)}</span></div>
-        <div class="qtext md">${renderMarkdown(q.text)}</div>
-        <div class="row"><input type="text" placeholder="Answer…" maxlength="4000" autocomplete="off">
-          <button type="submit">Send</button><button type="button" data-dismiss title="Dismiss without answering">✕</button></div>
-      </form>`).join('')}`
+    ? `<h3>Waiting on you <span class="n">${state.questions.length}</span></h3>${state.questions.map((q) => questionForm(q)).join('')}`
     : '';
-  el.querySelectorAll('form').forEach((f) => {
+  wireQuestions(el, drafts);
+  // The kanban's Decisions column follows the questions.
+  if (state.selected && state.modal && !state.editing && !state.adding) renderModal();
+}
+
+/** A question with its answer box, in the console list or (`card`) on its kanban card (D36). */
+function questionForm(q, card = false) {
+  return `<form class="question${card ? ' oncard' : ''}" data-q="${esc(q.id)}">
+    ${card ? '' : `<div><span class="proj">${esc(nameOf(q.project_id))}</span> <span class="dim">${esc(q.actor)} · ${since(q.at)}</span></div>`}
+    <div class="qtext md">${renderMarkdown(q.text)}</div>
+    <div class="row"><input type="text" placeholder="Answer…" maxlength="4000" autocomplete="off" aria-label="Answer to ${esc(short(q.text, 40))}">
+      <button type="submit">Send</button><button type="button" data-dismiss title="Dismiss without answering">✕</button></div>
+  </form>`;
+}
+
+/** Answer / dismiss for the question forms under `root`; half-typed answers come back from `drafts`. */
+function wireQuestions(root, drafts = state.qDrafts ?? {}) {
+  root.querySelectorAll('form.question').forEach((f) => {
     const input = f.querySelector('input');
-    input.value = drafts[f.dataset.q] ?? '';
+    input.value = drafts[f.dataset.q] ?? input.value;
+    input.oninput = () => { (state.qDrafts ??= {})[f.dataset.q] = input.value; };
     const reply = async (text) => {
       try {
         const via = await api.answerQuestion(f.dataset.q, text);
+        if (state.qDrafts) delete state.qDrafts[f.dataset.q];
         if (text) toast(via ? 'Answer sent to the session' : 'Answer saved (no session to send it to)');
         await loadQuestions();
       } catch (err) { toast(String(err)); }
     };
     f.onsubmit = (e) => { e.preventDefault(); if (input.value.trim()) reply(input.value.trim()); };
     f.querySelector('[data-dismiss]').onclick = () => reply('');
+    // A card is a button-like list item: typing in the answer box mustn't toggle or drag it.
+    f.addEventListener('pointerdown', (e) => e.stopPropagation());
+    f.addEventListener('click', (e) => e.stopPropagation());
+    f.addEventListener('dblclick', (e) => e.stopPropagation());
+    f.addEventListener('keydown', (e) => e.stopPropagation());
   });
 }
 
@@ -3335,8 +3417,10 @@ function renderSettings() {
       <h3>Ollama server</h3>
       <div class="row"><input id="ollamaHost" type="text" size="38" aria-label="Ollama server" placeholder="this machine (localhost:11434)" value="${esc(state.settings.ollama_host ?? '')}">
         <button class="small" id="ollamaSave">Save</button>
+        <button class="small" id="ollamaTest" title="Ask the address in the box (saved or not) for its models">Test connection</button>
         <button class="small" id="ollamaReset" ${state.settings.ollama_host ? '' : 'disabled'}>Local</button></div>
-      <div class="dim small">Where Ollama runs: an address like <span class="mono">192.168.1.5</span>, <span class="mono">gpu-box:11434</span> or a full URL (port defaults to 11434). The model list and Ollama runs use it. Leave empty for this machine.</div>
+      <div class="small" id="ollamaResult" aria-live="polite"></div>
+      <div class="dim small">Where Ollama runs: an address like <span class="mono">192.168.1.5</span>, <span class="mono">gpu-box:11434</span> or a full URL. A bare address uses port 11434; a URL keeps its own (<span class="mono">https://…</span> is 443). The model list and Ollama runs use it. Leave empty for this machine.</div>
       <h3>Agent skill</h3>
       ${(() => {
         const k = state.skill;
@@ -3434,6 +3518,20 @@ function renderSettings() {
   $('#ollamaSave')?.addEventListener('click', () => setOllama($('#ollamaHost').value.trim()));
   $('#ollamaHost')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') setOllama(e.target.value.trim()); });
   $('#ollamaReset')?.addEventListener('click', () => setOllama(''));
+  $('#ollamaTest')?.addEventListener('click', async (e) => {
+    const out = $('#ollamaResult'), btn = e.target;
+    btn.disabled = true;
+    out.className = 'small dim';
+    out.textContent = 'Testing…';
+    try {
+      const r = await api.testOllama($('#ollamaHost').value.trim() || null);
+      out.className = `small ${r.ok ? 'ok' : 'warn'}`;
+      out.innerHTML = `${r.ok ? '✓ Works with Hot Swap' : '✗ Not usable'}: <span class="mono">${esc(r.url)}</span>${r.kind ? ` · ${esc(r.kind)}` : ''}${r.ok ? ` · ${r.models} model${r.models === 1 ? '' : 's'}` : ''} · ${r.ms} ms`
+        + (r.error ? `<div>${esc(r.error)}</div>` : '')
+        + (r.notes?.length ? `<ul class="dim">${r.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : '');
+    } catch (err) { out.className = 'small warn'; out.textContent = String(err); }
+    btn.disabled = false;
+  });
   $('#soundBox')?.addEventListener('change', (e) => { state.settings.sound = e.target.checked; saveSettings(); });
   document.querySelectorAll('#settings [data-agentmode]').forEach((sel) => {
     sel.onchange = () => {
