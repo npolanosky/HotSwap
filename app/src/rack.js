@@ -319,10 +319,18 @@ export class Rack {
         const half = new THREE.Vector3(CHEEK / 2, cheekH / 2, (len + LIP) / 2);
         collider(half, new THREE.Vector3(0, cheekH / 2, (LIP - len) / 2).applyQuaternion(q).add(new THREE.Vector3(s * (xi + CHEEK / 2), Kr[1], Kr[0])), q.clone());
       }
+      // Guide rails: slim boxes between the carts (a cart is `pitch - 2hx` from the next, the rail leaves a hair each side).
+      for (let j = 0; j <= row.count; j++) {
+        collider(new THREE.Vector3(RAIL_W * 0.35, rail / 2, (cartLen - 0.25) / 2),
+          new THREE.Vector3((j - row.count / 2) * pitch, rail / 2, (-cartLen + 0.05 - 0.2) / 2).applyQuaternion(q).add(new THREE.Vector3(0, Kr[1], Kr[0])), q.clone());
+      }
+      // A later row steps up from a flat ledge (the body's visible shoulder) as high as its strip.
+      if (k && Math.abs(row.front - lot[0]) > 0.01) collider(new THREE.Vector3(xo, (lot[1] - 0.01) / 2, Math.abs(row.front - lot[0]) / 2), new THREE.Vector3(0, (lot[1] - 0.01) / 2, (row.front + lot[0]) / 2));
       const zf = k ? row.front : lob[0], zb = E2[0];
       const under = (z) => (z >= lob[0] ? lob[1] : lob[1] + (E2[1] - lob[1]) * (lob[0] - z) / (lob[0] - E2[0]));
-      for (let i = 0; i < 3; i++) {
-        const z1 = zf - (zf - zb) * i / 3, z0 = zf - (zf - zb) * (i + 1) / 3, top = under(z1) - 0.01;
+      const steps = Math.max(3, Math.ceil((zf - zb) / 0.3)); // the underside slopes: finer steps leave a thinner wedge uncovered
+      for (let i = 0; i < steps; i++) {
+        const z1 = zf - (zf - zb) * i / steps, z0 = zf - (zf - zb) * (i + 1) / steps, top = under(z1) - 0.01;
         if (top > 0.05) collider(new THREE.Vector3(xo, top / 2, (z1 - z0) / 2), new THREE.Vector3(0, top / 2, (z0 + z1) / 2));
       }
       // The tier's tag on the strip of its first row.

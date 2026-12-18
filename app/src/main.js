@@ -461,6 +461,9 @@ function editProjectSettings(card) {
     <div class="row"><label class="small">Agent <select id="psAgent">${agents.map(([v, l]) => `<option value="${v}" ${v === (st.agent ?? '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="small">Model <select id="psModel">${modelOptions(st.agent ?? '', st.model ?? '')}</select></label>
       <label class="small">Max agents at once <input id="psMax" type="number" min="1" max="20" style="width:5em" value="${st.max_agents ?? ''}" placeholder="no limit"></label></div>
+    <div class="small">Board buttons (next to History and Terminal; each starts an agent on a skill)</div>
+    <div class="row"><label class="small"><input type="checkbox" id="psCommit" ${st.commit_button ? 'checked' : ''}> Commit all</label>
+      <label class="small"><input type="checkbox" id="psDeploy" ${st.deploy_button ? 'checked' : ''}> Deploy</label></div>
     <div class="row"><button value="save" class="primary">Save</button><button value="cancel" formnovalidate>Cancel</button></div></form>`;
   document.body.append(dlg);
   const agent = dlg.querySelector('#psAgent'), model = dlg.querySelector('#psModel');
@@ -468,7 +471,7 @@ function editProjectSettings(card) {
   dlg.onclose = async () => {
     const save = dlg.returnValue === 'save';
     const n = parseInt(dlg.querySelector('#psMax').value, 10);
-    const next = { instructions: dlg.querySelector('#psInstr').value, agent: agent.value || null, model: agent.value ? model.value || null : null, max_agents: n > 0 ? n : null };
+    const next = { instructions: dlg.querySelector('#psInstr').value, agent: agent.value || null, model: agent.value ? model.value || null : null, max_agents: n > 0 ? n : null, commit_button: dlg.querySelector('#psCommit').checked, deploy_button: dlg.querySelector('#psDeploy').checked };
     dlg.remove();
     if (!save) return;
     try { await guard(api.setProjectSettings(card.id, next)); await loadBoard(); toast('Project settings saved'); } catch { /* guard showed it */ }
@@ -912,6 +915,7 @@ function renderModalNow() {
         <button data-mtab="board" class="${state.modalTab === 'board' ? 'on' : ''}">Board</button>
         <button data-mtab="history" class="${state.modalTab === 'history' ? 'on' : ''}">History</button>
         <button data-mtab="agents" id="modalAgentsTab" class="${state.modalTab === 'agents' ? 'on' : ''}">Terminal</button>
+        ${card.settings?.commit_button ? '<button class="act" data-act="commit" title="An agent commits all the uncommitted work, following the hotswap-commit-all skill (never pushes)">Commit all</button>' : ''}${card.settings?.deploy_button ? '<button class="act" data-act="deploy" title="An agent deploys the project the way its docs say, following the hotswap-deploy skill">Deploy</button>' : ''}
       </nav>
       <button class="icon" id="mClose" title="Close (Esc)">✕</button>
     </div>
@@ -975,6 +979,22 @@ function renderModalNow() {
       setTimeout(pollSessions, 2500);
     } catch { /* guard showed it */ }
     e.target.disabled = false;
+  });
+  // Commit all / Deploy (D41, off by default per project): start an agent on the matching skill.
+  m.querySelectorAll('[data-act]').forEach((b) => {
+    b.onclick = async () => {
+      const deploy = b.dataset.act === 'deploy';
+      if (deploy && !confirm(`Start an agent to deploy ${card.name}?`)) return;
+      const agent = card.settings?.agent || startPick().agent;
+      b.disabled = true;
+      try {
+        toast(await guard(api.startSide({ project_id: card.id, agent, mode: modeFor(agent), objective: deploy
+          ? 'Deploy this project: follow the hotswap-deploy skill (if you do not have it, read {deploy_skill}).'
+          : 'Commit all the uncommitted work in this project: follow the hotswap-commit-all skill (if you do not have it, read {commit_skill}). Do not push.' })));
+        setTimeout(pollSessions, 2500);
+      } catch { /* guard showed it */ }
+      b.disabled = false;
+    };
   });
   m.querySelectorAll('[data-add]').forEach((b) => { b.onclick = () => openAdder(b.dataset.add); });
   $('#doneOrder')?.addEventListener('click', () => {
@@ -3425,10 +3445,10 @@ function renderSettings() {
       ${(() => {
         const k = state.skill;
         if (!k) return '<div class="dim small">Checking…</div>';
-        const ok = k.claude && k.codex && k.current;
+        const ok = k.claude && k.codex && k.current && k.extras;
         const where = [k.claude && 'Claude Code', k.codex && 'Codex'].filter(Boolean).join(' and ');
-        return `<div class="small">${ok ? `Installed for ${where}.` : where ? `Installed for ${where}${k.current ? '' : ', out of date'}.` : 'Not installed.'}
-          Teaches agents to post back and ask through Hot Swap, so the Start prompt stays short.</div>
+        return `<div class="small">${ok ? `Installed for ${where}.` : where ? `Installed for ${where}${k.current ? (k.extras ? '' : '; the Commit all and Deploy skills are missing') : ', out of date'}.` : 'Not installed.'}
+          Teaches agents to post back and ask through Hot Swap, so the Start prompt stays short. Also installs the Commit all and Deploy skills.</div>
           <div class="dim small">${esc(k.path)}, linked from ~/.claude/skills and ~/.codex/skills</div>
           ${ok ? '' : `<div class="row"><button id="skillInstall" class="primary">${where ? 'Update' : 'Install'} skill</button></div>`}`;
       })()}

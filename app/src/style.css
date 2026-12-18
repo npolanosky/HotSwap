@@ -687,3 +687,7 @@ body.mobile #settings { width: 100vw; max-width: 100vw; }
 .meter .pace { width: 10px; height: 10px; border-radius: 50%; box-shadow: inset 0 1px 0 #fff5, 0 0 0 1px #0006; }
 .meter .pace[hidden] { display: block; visibility: hidden; }
 .meter .pace.over { animation: lowpulse 1.4s ease-in-out infinite; }
+
+/* D41: Commit all / Deploy, beside the modal's tabs (off unless the project turns them on) */
+.ltabs.mtabs button.act { margin-left: 10px; align-self: center; padding: 3px 12px; font-size: 13px; color: var(--ink); border-radius: 7px; border-bottom-color: var(--line); }
+.ltabs.mtabs button.act + button.act { margin-left: 0; }

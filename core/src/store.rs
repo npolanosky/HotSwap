@@ -72,6 +72,9 @@ pub struct ProjectSettings {
     pub model: Option<String>,
     /// Start refuses a new agent while this many are already running here. None = no limit.
     pub max_agents: Option<u32>,
+    /// Show the Board's "Commit all" / "Deploy" buttons for this project (D41; off by default).
+    pub commit_button: bool,
+    pub deploy_button: bool,
 }
 
 impl ProjectSettings {

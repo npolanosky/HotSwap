@@ -87,6 +87,8 @@ fn set_project_settings(app: State<'_, App>, id: String, settings: hotswap_core:
         agent: clean(settings.agent),
         model: clean(settings.model),
         max_agents: settings.max_agents.filter(|n| *n > 0),
+        commit_button: settings.commit_button,
+        deploy_button: settings.deploy_button,
     };
     edit(&app, &id, |m| m.settings = s)
 }
@@ -642,7 +644,10 @@ async fn start_side(app: State<'_, App>, req: SideRun) -> Res<String> {
         st.current && if req.agent.harness() == "codex" { st.codex } else { st.claude }
     };
     let _ = hotswap_core::skill::ensure_template();
-    let objective = req.objective.replace("{template}", &hotswap_core::skill::template_path());
+    // The Commit all / Deploy buttons (D41) point at their skill's text, written to the data folder, so it works whether or not the skill is installed.
+    let copy = |n: &str| hotswap_core::skill::ensure_copy(n, &cli).unwrap_or_default();
+    let objective = req.objective.replace("{template}", &hotswap_core::skill::template_path())
+        .replace("{commit_skill}", &copy("hotswap-commit-all")).replace("{deploy_skill}", &copy("hotswap-deploy"));
     let prompt = format!("[Hot Swap] {}", start::prompt(&name, &objective, None, external, &cli, None, skill));
     let (n, agent, mode) = (name.clone(), req.agent, req.mode);
     let ollama = app.store.lock().map_err(err)?.state.settings.ollama_host.clone();

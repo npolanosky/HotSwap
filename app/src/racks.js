@@ -16,13 +16,19 @@ import { groupTree, roundedRect, frameShape } from './groups.js';
 
 const MARGIN = 0.4;    // a cart this close to a rack's footprint counts as over it
 const MAT = 0.5;       // the mat's border around a rack
-const LIFT = 0.5;
-const PLINTH = 0.8;    // height of the solid block under a rack (physics only)      // a dragged rack floats this high, passing over carts until let go
+const LIFT = 0.04;     // a dragged rack rises this much: it stays on the table and shoves loose carts (D33)
+const PLINTH = 0.4;    // height of the solid block under a rack (physics only): lower than the body's lowest visible edge, so it shows as no ghost step
 
 const GAPR = 0.3;      // racks keep this far apart (mats included)
-const SLIDE = 0.1;     // carts' slide per unit of a rack's impact speed (D33)
-const SLIDE_K = 60, SLIDE_C = 7; // the spring and damping that pull a slid cart back to its slot
-const POP = 0.8;       // a cart slid this far from its slot pops out and falls
+// A rack has weight: it follows the pointer through a spring, with a speed and acceleration limit.
+const RACK_W = 7, RACK_Z = 0.9; // the spring's natural frequency (rad/s) and damping ratio
+const RACK_VMAX = 14, RACK_AMAX = 18; // u/s and u/s²
+const REST = 0.8;      // how bouncy a rack-to-rack hit is (0 = they move off together)
+// Carts are loosely anchored to their slots: a spring in the rack's frame, pushed by the rack's
+// acceleration (so they lag when it's dragged) and by hits (impulses). Slid this far they pop out.
+const SLIDE_K = 60, SLIDE_C = 7;
+const POP = 0.55;
+const SHOCK = 2.4;     // a hit jolts the carts this much more than it changes the rack's speed (the frame flexes, the carts jump)
 
 const byName = (a, b) => a.toLowerCase().localeCompare(b.toLowerCase());
 
@@ -199,7 +205,7 @@ export class GroupRacks {
     const holder = new THREE.Group();
     this.root.add(holder);
     const it = { key: n.key, node: n, rack: null, holder, mat: null, body: null, sig: '',
-      pos: new THREE.Vector3(), goal: new THREE.Vector3(), lift: 0, dragging: false, moving: false,
+      pos: new THREE.Vector3(), goal: new THREE.Vector3(), vel: new THREE.Vector3(), acc: new THREE.Vector3(), pushing: new Set(), lift: 0, dragging: false, moving: false,
       placed: false, fresh: true, saved: '' };
     const p = n.card.pos;
     if (p && !n.card.pose) {
@@ -225,7 +231,8 @@ export class GroupRacks {
     it.rack = rack; it.sig = sig; it.counts = counts;
     this.buildMat(it, spec[0].color);
     if (it.body) this.b.world.removeBody(it.body);
-    const body = it.body = new CANNON.Body({ type: CANNON.Body.STATIC, material: this.b.physMat });
+    // Kinematic: it doesn't give way, but its velocity shoves the loose carts it meets.
+    const body = it.body = new CANNON.Body({ type: CANNON.Body.KINEMATIC, material: this.b.physMat, allowSleep: false });
     for (const c of rack.colliders) {
       body.addShape(new CANNON.Box(new CANNON.Vec3(c.half.x, c.half.y, c.half.z)),
         new CANNON.Vec3(c.position.x, c.position.y, c.position.z),
@@ -235,7 +242,6 @@ export class GroupRacks {
     // into the rack. Racked carts overlap it, but static bodies don't collide with each other.
     const { w, d } = rack.size;
     body.addShape(new CANNON.Box(new CANNON.Vec3(w / 2, PLINTH / 2, d / 2)), new CANNON.Vec3(0, PLINTH / 2, -d / 2));
-    body.collisionResponse = !it.dragging;
     this.b.world.addBody(body);
     this.apply(it);
     if (grew && it.placed) this.clear(it);
@@ -283,7 +289,7 @@ export class GroupRacks {
   apply(it) {
     it.holder.position.copy(it.pos);
     if (it.rack) it.rack.object.position.y = it.lift;
-    if (it.body) { it.body.position.set(it.pos.x, it.lift, it.pos.z); it.body.aabbNeedsUpdate = true; }
+    if (it.body) { it.body.position.set(it.pos.x, it.lift, it.pos.z); it.body.velocity.set(it.vel.x, 0, it.vel.z); it.body.aabbNeedsUpdate = true; }
   }
 
   /** Footprint rectangle (mat included) of a rack at (x, z). */
@@ -338,12 +344,15 @@ export class GroupRacks {
     const pose = this.slotPose(c);
     if (!pose) { c.racked = false; c.slot = null; this.b.drop(c, c.group.position.x, c.group.position.z); return; }
     const it = this.items.get(c.slot.top);
-    // Loosely anchored: a knock slides it in its slot and a spring pulls it back; a hard one pops it out.
+    // Loosely anchored: the rack's acceleration and hits slide it in its slot, a spring pulls it
+    // back, and a hard enough hit pops it out. Each cart's spring differs a little.
+    const dt = this.dt || 0.016;
+    if (!c.slide && it.moving && it.acc.lengthSq() > 0.01) c.slide = { x: 0, z: 0, vx: 0, vz: 0 };
     const s = c.slide;
     if (s) {
-      const dt = this.dt || 0.016;
-      s.vx += (-SLIDE_K * s.x - SLIDE_C * s.vx) * dt;
-      s.vz += (-SLIDE_K * s.z - SLIDE_C * s.vz) * dt;
+      const kv = SLIDE_K * (0.85 + 0.3 * ((c.slot.i * 5 + c.slot.tier * 3) % 7) / 6);
+      s.vx += (-kv * s.x - SLIDE_C * s.vx - it.acc.x) * dt;
+      s.vz += (-kv * s.z - SLIDE_C * s.vz - it.acc.z) * dt;
       s.x += s.vx * dt;
       s.z += s.vz * dt;
       if (Math.hypot(s.x, s.z) > POP) { this.pop(c, s); return; }
@@ -360,12 +369,13 @@ export class GroupRacks {
   /** A hard knock: the cart leaves its slot, flying the way it slid, and falls to the table. */
   pop(c, s) {
     const pos = c.group.position.clone(), quat = c.group.quaternion.clone();
-    const len = Math.hypot(s.x, s.z) || 1, speed = 3 + Math.hypot(s.vx, s.vz);
+    const it = this.items.get(c.slot.top);
+    const len = Math.hypot(s.x, s.z) || 1, speed = 1.5 + Math.hypot(s.vx, s.vz) * 0.5;
     this.release(c);
     c.fromSlot = null;
     c.slide = null;
     this.b.placeBody(c, pos, quat);
-    c.pbody.velocity.set((s.x / len) * speed, 2, (s.z / len) * speed);
+    c.pbody.velocity.set((s.x / len) * speed + (it?.vel.x ?? 0), 1.5, (s.z / len) * speed + (it?.vel.z ?? 0)); // keeps the rack's momentum
     c.pbody.angularVelocity.set((Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6, (Math.random() - 0.5) * 6);
     this.b.pendingSave = this.b.pendingSave || 1e-6;
   }
@@ -569,37 +579,67 @@ export class GroupRacks {
     return it ? { card: it.node.card, tab, rack: it } : null;
   }
 
-  /** Pick a rack up: it floats and passes over carts; its racked carts ride along. */
+  /** Pick a rack up: it lifts a hair, stays on the table and shoves what it meets; its racked
+   *  carts ride along. */
   grab(it) {
     it.dragging = true;
-    it.body.collisionResponse = false;
+    it.body.collisionResponse = true;
     this.ride(it);
   }
 
-  /** The dragged rack goes where the pointer says and pushes any rack in its way along, chains of
-   *  them, as a cart pushes carts; each pushed rack's carts slide in their slots, and a hard enough
-   *  hit pops carts out (D33). A push that can't be resolved deflects the dragged rack instead. */
+  /** The dragged rack goes where the pointer says (through its weight, see `update`) and pushes any
+   *  rack in its way along, chains of them, as a cart pushes carts. First contact is a hit: momentum
+   *  passes on, every cart on both racks slides in its slot, and a hard one pops carts out (D33).
+   *  A push that can't be resolved deflects the dragged rack instead. */
   moveRack(it, x, z) {
-    const now = performance.now();
-    const dt = Math.max(0.008, Math.min(0.1, (now - (it.lastMove ?? now - 16)) / 1000));
-    it.lastMove = now;
     const assigns = new Map();
     if (!this.settle(it, x, z, 0, assigns)) {
       assigns.clear();
       [x, z] = this.apart(it, x, z);
       assigns.set(it, [x, z]);
     }
+    const now = new Set();
     for (const [r, [px, pz]] of assigns) {
       if (r === it) continue;
       const moved = Math.hypot(px - r.goal.x, pz - r.goal.z);
       if (moved < 0.001) continue;
-      const dx = (px - r.goal.x) / moved, dz = (pz - r.goal.z) / moved, v = Math.min(50, moved / dt);
+      now.add(r);
       r.goal.set(px, 0, pz);
       this.ride(r);
-      this.kickCarts(r, -dx * v, -dz * v);        // the struck rack's carts lag behind it…
-      this.kickCarts(it, dx * v * 0.3, dz * v * 0.3); // …and the dragged one's carry on a little
+      if (!it.pushing.has(r)) this.hit(it, r);
     }
+    it.pushing = now;
     it.goal.set(x, 0, z);
+  }
+
+  /** How much a rack weighs: its frame plus what's standing in it. */
+  mass(it) {
+    return 1 + 0.05 * (it.counts?.reduce((a, b) => a + b, 0) ?? 0);
+  }
+
+  /** Rack `a`, moving, strikes rack `b`: momentum passes on (partly bouncy) and every racked cart
+   *  of both lags behind its rack's sudden change of speed. */
+  hit(a, b) {
+    const dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, len = Math.hypot(dx, dz) || 1;
+    const ux = dx / len, uz = dz / len;
+    const closing = a.vel.x * ux + a.vel.z * uz - (b.vel.x * ux + b.vel.z * uz);
+    if (closing < 0.3) return;
+    const ma = this.mass(a), mb = this.mass(b), j = closing * (1 + REST);
+    const da = -j * mb / (ma + mb), db = j * ma / (ma + mb); // speed change along (ux, uz)
+    a.vel.x += da * ux; a.vel.z += da * uz;
+    b.vel.x += db * ux; b.vel.z += db * uz;
+    this.kick(a, da * ux, da * uz);
+    this.kick(b, db * ux, db * uz);
+  }
+
+  /** The rack's speed just changed by (dvx, dvz): its carts, anchored loosely, don't change with it. */
+  kick(it, dvx, dvz) {
+    for (const c of this.b.carts.values()) {
+      if (!c.racked || c.slot?.top !== it.key || !c.group.visible) continue;
+      const s = c.slide ??= { x: 0, z: 0, vx: 0, vz: 0 };
+      s.vx -= dvx * SHOCK;
+      s.vz -= dvz * SHOCK;
+    }
   }
 
   /** Place `it` at (x, z), pushing the racks it overlaps out of the way (recursively, three deep).
@@ -620,16 +660,6 @@ export class GroupRacks {
     return true;
   }
 
-  /** Give every racked cart of a rack a nudge of speed `(ax, az)` × SLIDE along its slot. */
-  kickCarts(it, ax, az) {
-    for (const c of this.b.carts.values()) {
-      if (!c.racked || c.slot?.top !== it.key || !c.group.visible) continue;
-      const s = c.slide ??= { x: 0, z: 0, vx: 0, vz: 0 };
-      s.vx += ax * SLIDE;
-      s.vz += az * SLIDE;
-    }
-  }
-
   /** (x, z) for rack `it`, moved the shortest way off any other rack (mat included, a small gap
    *  kept), so racks can't be dropped on each other: a dragged one slides around the rest. */
   apart(it, x, z) {
@@ -647,7 +677,7 @@ export class GroupRacks {
 
   putDown(it) {
     it.dragging = false;
-    it.body.collisionResponse = true;
+    it.pushing = new Set();
     this.clear(it);
     this.b.pendingSave = this.b.pendingSave || 1e-6;
   }
@@ -657,6 +687,7 @@ export class GroupRacks {
     const it = this.items.get(key);
     if (!it) return;
     it.goal.set(x, 0, z);
+    it.vel.set(0, 0, 0);
     if (animate) { this.ride(it); return; }
     it.pos.copy(it.goal);
     this.apply(it);
@@ -670,7 +701,8 @@ export class GroupRacks {
     }
   }
 
-  /** Glide racks toward their goals (and a dragged one up). True while any moves. */
+  /** Racks have weight: each is pulled toward its goal by a spring, with limits on speed and
+   *  acceleration, so it lags the pointer, swings past a little and settles. True while any moves. */
   update(dt) {
     const k = 1 - Math.exp(-dt * 14);
     this.dt = Math.min(dt, 0.05);
@@ -678,17 +710,42 @@ export class GroupRacks {
     this.updateGhost();
     for (const it of this.items.values()) {
       const ty = it.dragging ? LIFT : 0;
-      if (it.pos.distanceTo(it.goal) < 0.01 && Math.abs(it.lift - ty) < 0.01) {
-        if (it.moving) { it.pos.copy(it.goal); it.lift = ty; it.moving = false; this.apply(it); moving = true; }
+      const still = it.pos.distanceTo(it.goal) < 0.005 && it.vel.lengthSq() < 4e-4 && Math.abs(it.lift - ty) < 0.003;
+      if (still) {
+        if (it.moving) { it.pos.copy(it.goal); it.lift = ty; it.vel.set(0, 0, 0); it.acc.set(0, 0, 0); it.moving = false; this.apply(it); moving = true; }
         continue;
       }
-      it.pos.lerp(it.goal, k);
+      this.stepRack(it, this.dt);
       it.lift += (ty - it.lift) * k;
       it.moving = true;
       moving = true;
       this.apply(it);
+      this.wakeNear(it);
     }
     return moving;
+  }
+
+  stepRack(it, dt) {
+    const n = Math.max(1, Math.ceil(dt * 120)), h = dt / n, v0x = it.vel.x, v0z = it.vel.z;
+    for (let i = 0; i < n; i++) {
+      let ax = RACK_W * RACK_W * (it.goal.x - it.pos.x) - 2 * RACK_Z * RACK_W * it.vel.x;
+      let az = RACK_W * RACK_W * (it.goal.z - it.pos.z) - 2 * RACK_Z * RACK_W * it.vel.z;
+      const am = Math.hypot(ax, az);
+      if (am > RACK_AMAX) { ax *= RACK_AMAX / am; az *= RACK_AMAX / am; }
+      it.vel.x += ax * h; it.vel.z += az * h;
+      const vm = Math.hypot(it.vel.x, it.vel.z);
+      if (vm > RACK_VMAX) { it.vel.x *= RACK_VMAX / vm; it.vel.z *= RACK_VMAX / vm; }
+      it.pos.x += it.vel.x * h; it.pos.z += it.vel.z * h;
+    }
+    it.acc.set((it.vel.x - v0x) / dt, 0, (it.vel.z - v0z) / dt);
+  }
+
+  /** A moving rack shoves loose carts: wake the ones near it so the simulation sees it coming. */
+  wakeNear(it) {
+    const r = (it.rack?.size.w ?? 4) / 2 + 3;
+    for (const c of this.b.carts.values()) {
+      if (c.inWorld && c.mode === 'free' && !c.planted && Math.abs(c.group.position.x - it.pos.x) < r && Math.abs(c.group.position.z - it.pos.z) < r + (it.rack?.size.d ?? 2)) c.pbody.wakeUp();
+    }
   }
 
   /** A faint light on the slot a cart in the hand came out of. */
