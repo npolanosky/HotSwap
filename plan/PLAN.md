@@ -73,7 +73,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D35 hotswap agents can get stuck in certain cases and hold up queue.
 - [ ] D36 Add Decisions column between Running and Review, to show anything specifically waiting on the user to make a decision. use existing decision/answers flow for this, just shows it easily on the board page instead of on the home screen. Review items with decisions go here, other review items stay same
 - [ ] (doing) D37 commit and push update to server after D33 complete
-- [ ] D38 Review repo for sensitive information, then push to fork main on github
+- [x] D38 Review repo for sensitive information, then push to fork main on github
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
