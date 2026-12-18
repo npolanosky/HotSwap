@@ -613,3 +613,9 @@ h3 #depsRecheck { margin-left: 8px; font-weight: 400; }
 .prefdlg .row { display: flex; gap: 10px; align-items: end; }
 .prefbadge { margin-top: 4px; }
 .prefdetail { margin-top: 6px; }
+
+/* The web update button (D16): the top bar's nudge when a new release is ready to install. */
+#updateBtn { background: color-mix(in srgb, var(--accent) 18%, transparent); border: 1px solid var(--accent); color: var(--accent); border-radius: 6px; padding: 4px 10px; font-weight: 600; animation: updatepulse 2.4s ease-in-out infinite; }
+#updateBtn:hover { background: color-mix(in srgb, var(--accent) 32%, transparent); }
+@keyframes updatepulse { 50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); } }
+@media (prefers-reduced-motion: reduce) { #updateBtn { animation: none; } }

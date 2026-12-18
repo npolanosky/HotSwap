@@ -39,6 +39,25 @@ pub struct ProjectMeta {
     /// How agents behave in this project (D20).
     #[serde(skip_serializing_if = "ProjectSettings::is_empty")]
     pub settings: ProjectSettings,
+    /// For a group: how its shelf is laid out (D22).
+    #[serde(skip_serializing_if = "GroupLayout::is_empty")]
+    pub layout: GroupLayout,
+}
+
+/// A group's shelf grid: columns (top-level groups; the whole rack shares them), rows, and which
+/// project stands in which cell, row by row (`None` = an empty cell).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GroupLayout {
+    pub cols: Option<u32>,
+    pub rows: Option<u32>,
+    pub order: Vec<Option<String>>,
+}
+
+impl GroupLayout {
+    pub fn is_empty(&self) -> bool {
+        *self == GroupLayout::default()
+    }
 }
 
 /// Project-level behaviour: instructions added to every run's prompt, the agent and model to

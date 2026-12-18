@@ -82,6 +82,7 @@ fn main() {
             set_next_step,
             set_hidden,
             set_project_settings,
+            set_group_layout,
             move_project,
             shell_pane,
             item_review,

@@ -71,6 +71,13 @@ fn set_next_step(app: State<'_, App>, id: String, text: Option<String>) -> Res<(
     edit(&app, &id, |m| m.next_step = text)
 }
 
+/// A group's shelf grid and cell order (D22): the grid dialog, and a drop that reorders.
+#[tauri::command]
+fn set_group_layout(app: State<'_, App>, id: String, layout: hotswap_core::GroupLayout) -> Res<()> {
+    let layout = hotswap_core::GroupLayout { cols: layout.cols.filter(|n| *n > 0), rows: layout.rows.filter(|n| *n > 0), order: layout.order };
+    edit(&app, &id, |m| m.layout = layout)
+}
+
 /// Right-click a project › Project settings (D20). An empty field clears it.
 #[tauri::command]
 fn set_project_settings(app: State<'_, App>, id: String, settings: hotswap_core::ProjectSettings) -> Res<()> {

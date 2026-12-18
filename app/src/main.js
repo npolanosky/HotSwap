@@ -126,6 +126,12 @@ const board = new Board($('#stage'), {
     openModal();
   },
   onMoved: savePositions,
+  // A shelf's cells were reordered by a drop (D22): keep the card's copy and save it.
+  onLayout: (card, layout) => {
+    const mine = state.cards.get(card.id);
+    if (mine) mine.layout = layout;
+    api.setGroupLayout(card.id, layout).catch(() => toast('Could not save the shelf layout'));
+  },
   onStats: ({ hz, fps, ms, calls, idle }) => {
     const el = $('#fps');
     el.hidden = localStorage.getItem('hotswap.fps') !== '1';
@@ -439,6 +445,33 @@ function editProjectSettings(card) {
   };
   dlg.showModal();
   dlg.querySelector('#psInstr').focus();
+}
+
+/** Right-click a group › Shelf grid size (D22): columns (a top-level group's shelf shares them
+ *  across its tiers) and rows, so the shelf can be wide or tall and keep empty cells. Blank =
+ *  automatic. Where the carts stand is set by dragging them on the shelf. */
+function editShelfGrid(card) {
+  const lay = card.layout ?? {};
+  const members = [...state.cards.values()].filter((c) => !c.is_group && c.parent === card.name).length;
+  const dlg = document.createElement('dialog');
+  dlg.className = 'prefdlg';
+  dlg.innerHTML = `<form method="dialog">
+    <h3>${esc(card.name)} · shelf grid</h3>
+    <div class="row">
+      ${card.parent ? '' : `<label class="small">Columns <input id="gCols" type="number" min="1" max="20" style="width:5em" value="${lay.cols ?? ''}" placeholder="auto"></label>`}
+      <label class="small">Rows <input id="gRows" type="number" min="1" max="20" style="width:5em" value="${lay.rows ?? ''}" placeholder="auto"></label></div>
+    <div class="dim small">${members} project${members === 1 ? '' : 's'} here. A grid bigger than that leaves empty cells; one that's too small grows to fit.${card.parent ? ' Columns are the top-level group\'s.' : ''}</div>
+    <div class="row"><button value="save" class="primary">Save</button><button value="auto" formnovalidate>Back to automatic</button><button value="cancel" formnovalidate>Cancel</button></div></form>`;
+  document.body.append(dlg);
+  dlg.onclose = async () => {
+    const v = dlg.returnValue;
+    const num = (id) => { const n = parseInt(dlg.querySelector(id)?.value, 10); return n > 0 ? n : null; };
+    const next = v === 'auto' ? { cols: null, rows: null, order: [] } : { ...lay, cols: card.parent ? lay.cols ?? null : num('#gCols'), rows: num('#gRows'), order: lay.order ?? [] };
+    dlg.remove();
+    if (v !== 'save' && v !== 'auto') return;
+    try { await guard(api.setGroupLayout(card.id, next)); await loadBoard(); } catch { /* guard showed it */ }
+  };
+  dlg.showModal();
 }
 
 /** One work item as a card: headline, detail, blocked reason, its id in the top-right corner.
@@ -2589,6 +2622,7 @@ function openContext(cards, x, y) {
       ${one?.group ? item('promote', 'Upgrade Project (move to ~/Projects)') : ''}
       ${one && !one.group && !one.case && !one.external && !one.parent && !one.is_group && [...state.cards.values()].some((c) => c.case) ? item('demote', 'Move to the sandbox') : ''}
       ${one && !one.is_group && !one.case ? item('psettings', 'Project settings…') : ''}
+      ${one?.is_group ? item('grid', 'Shelf grid size…') : ''}
       ${one ? item('external', `${one.external ? '✓ ' : ''}External (not mine)`) : ''}
       ${one ? item('folder', 'Open in file browser') : ''}
       ${one ? item('copy', 'Copy path') : ''}`
@@ -2750,6 +2784,7 @@ $('#ctxmenu').addEventListener('click', async (e) => {
       break;
     }
     case 'psettings': editProjectSettings(cards[0]); break;
+    case 'grid': editShelfGrid(cards[0]); break;
     case 'external': await guard(api.setExternal(ids[0], !cards[0].external)); await loadBoard(); break;
     case 'group': await toggleGroup(cards[0]); break;
     case 'folder': await guard(api.openFolder(ids[0])); break;
@@ -3342,6 +3377,7 @@ function openSettings(tab) {
   api.skillStatus().then((k) => { state.skill = k; if (settingsOpen()) renderSettings(); }).catch(() => {});
 }
 function closeSettings() { capturing = null; $('#settings').hidden = true; $('#stage').focus(); }
+document.addEventListener('hotswap:open-settings', (e) => openSettings(e.detail)); // the web update button
 $('#settingsBtn').onclick = () => (settingsOpen() ? closeSettings() : openSettings());
 
 // ---------- header + keys ----------

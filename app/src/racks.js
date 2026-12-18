@@ -132,23 +132,30 @@ export class GroupRacks {
     const created = !it;
     if (created) this.items.set(n.key, it = this.create(n));
     it.node = n;
+    const cols = n.card.layout?.cols || 0;
     const pending = all.filter((c) => c.rackNew);
     if (pending.length) {
       // As if every member were in (hidden ones too: their slots may have been shown when saved).
-      if (!it.rack) this.build(it, tiers, keys.map((k) => all.filter((c) => c.card.parent === k).length));
+      if (!it.rack) this.build(it, tiers, keys.map((k) => all.filter((c) => c.card.parent === k).length), cols);
       for (const c of pending) c.racked = it.fresh || !c.hasPos || this.inside(it, c.pbody.position.x, c.pbody.position.z);
     }
-    const rows = keys.map((k) => mem.filter((c) => c.racked && c.card.parent === k)
-      .sort((x, y) => byName(x.card.name, y.card.name)));
+    // Each tier's cells, row by row: the saved order (D22) or name order, with empty cells.
+    const rows = tiers.map((t, i) => this.cellsFor(t, mem.filter((c) => c.racked && c.card.parent === keys[i]), cols));
     let counts = rows.map((r) => r.length);
     // A member in the hand keeps its slot's room: lifting one out of the fullest row would
     // otherwise narrow the rack and reflow it into fewer rows until it's put back.
-    if (it.counts?.length === counts.length && all.some((c) => c.mode === 'held')) counts = counts.map((n, i) => Math.max(n, it.counts[i]));
-    this.build(it, tiers, counts);
+    if (it.counts?.length === counts.length && all.some((c) => c.mode === 'held')) {
+      counts = counts.map((n, i) => Math.max(n, it.counts[i]));
+      rows.forEach((r, i) => { while (r.length < counts[i]) r.push(null); });
+    }
+    it.cells = rows;
+    it.keys = keys;
+    this.build(it, tiers, counts, cols);
     if (!it.placed) this.place(it, mem);
     it.fresh = false;
     for (const c of pending) c.rackNew = false;
     rows.forEach((row, tier) => row.forEach((c, i) => {
+      if (!c) return;
       c.slot = { top: n.key, tier, i };
       c.hasPos = true;
       if (c.mode === 'slot') return; // already on its way; follow() reads the new slot
@@ -158,6 +165,27 @@ export class GroupRacks {
       else b.hold(c, 'slot');
     }));
     if (created && it.placed) this.clear(it); // nothing loose left inside it (say, saved before it stood there)
+  }
+
+  /** One tier's cells, row by row: carts at the places the saved order gives them (a name
+   *  that isn't racked leaves its cell empty), newcomers in the first empty cell or at the end;
+   *  no saved order: name order. Padded to the grid the user set (`cols` × `rows`). */
+  cellsFor(node, carts, cols) {
+    const lay = node.card.layout ?? {};
+    const byNm = new Map(carts.map((c) => [c.card.name, c]));
+    let cells;
+    if (lay.order?.length) {
+      cells = lay.order.map((nm) => (nm && byNm.get(nm)) || null);
+      const placed = new Set(cells.filter(Boolean));
+      for (const c of carts.filter((x) => !placed.has(x)).sort((x, y) => byName(x.card.name, y.card.name))) {
+        const k = cells.indexOf(null);
+        if (k >= 0) cells[k] = c; else cells.push(c);
+      }
+    } else cells = [...carts].sort((x, y) => byName(x.card.name, y.card.name));
+    let len = Math.max(cells.length, (lay.rows || 0) * cols);
+    if (cols) len = Math.ceil(len / cols) * cols;
+    while (cells.length < len) cells.push(null);
+    return cells;
   }
 
   /** A rack's state. A group card with a pos but no pose was placed as a rack before; one
@@ -179,15 +207,15 @@ export class GroupRacks {
   }
 
   /** (Re)build a rack's model, mat and colliders when its tiers, counts or colours changed. */
-  build(it, tiers, counts) {
+  build(it, tiers, counts, cols = 0) {
     const zones = this.b.zones;
     const spec = tiers.map((t, i) => ({ key: t.key, label: t.key.split('/').pop(), count: counts[i], color: zones.colorOf(t) }));
-    const sig = JSON.stringify([spec.map((s) => [s.key, s.count, s.color.getHex()]), this.theme]);
+    const sig = JSON.stringify([spec.map((s) => [s.key, s.count, s.color.getHex()]), this.theme, cols]);
     if (sig === it.sig) return;
     const grew = it.rack && (counts.some((c, i) => c > (it.counts?.[i] ?? 0)) || tiers.length > it.counts.length);
     const { W, D, H } = this.b.dims();
     if (it.rack) { it.holder.remove(it.rack.object); it.rack.dispose(); }
-    const rack = new Rack({ tiers: spec, dims: { W, D, H }, theme: { ...this.theme, ink: '#16181c' } });
+    const rack = new Rack({ tiers: spec, dims: { W, D, H }, theme: { ...this.theme, ink: '#16181c' }, cols });
     rack.object.userData.rackKey = it.key;
     it.holder.add(rack.object);
     it.rack = rack; it.sig = sig; it.counts = counts;
@@ -322,15 +350,121 @@ export class GroupRacks {
   /** A cart leaves its rack (picked up, nudged, rewound elsewhere): the rest close up. */
   release(c) {
     if (!c.racked) return;
+    this.freeze(c);
     c.racked = false;
     c.slot = null;
+    this.needSync = true;
+  }
+
+  /** Lifting a cart out of a tier with no saved order pins the cells as they are, so the rest stay
+   *  put and the hole shows where it can go back (kept in memory; saved by a reorder). */
+  freeze(c) {
+    const it = c.slot && this.items.get(c.slot.top), node = this.nodes.get(c.card.parent);
+    const cells = it?.cells?.[c.slot.tier];
+    if (!node || !cells || node.card.layout?.order?.length) return;
+    node.card.layout = { ...node.card.layout, order: cells.map((x) => x?.card.name ?? null) };
+  }
+
+  /** Where a held cart over its own rack would land, from the pointer (screen px): a gap between two
+   *  cells (`before` / `after`, the wide side bands), or into a cell (`swap`, lower middle; `stack`,
+   *  upper middle, not supported yet). Lights it up; null when over no cell. */
+  aim(c, cx, cy) {
+    let spot = null;
+    const it = this.itemFor(c);
+    const tier = it?.keys ? it.keys.indexOf(c.card.parent) : -1;
+    if (it?.rack && tier >= 0) { // by the pointer on screen, not the floor point: upper rows stand behind where the ray meets the floor
+      const { W, D } = this.b.dims();
+      const el = this.b.renderer.domElement, r = el.getBoundingClientRect();
+      const px = (v) => { const p = v.clone().project(this.b.camera); return [r.left + (p.x + 1) / 2 * r.width, r.top + (1 - p.y) / 2 * r.height]; };
+      let best = Infinity;
+      it.rack.slots[tier].forEach((sl, j) => {
+        const base = sl.position.clone().add(it.pos).setY(sl.position.y + it.lift);
+        const [x0, y0] = px(base);
+        const [x1, y1] = px(base.clone().add(new THREE.Vector3(W / 2, 0, 0)));
+        const [x2, y2] = px(base.clone().add(new THREE.Vector3(0, 0, D / 2).applyQuaternion(sl.quaternion)));
+        const ax = [x1 - x0, y1 - y0], ay = [x2 - x0, y2 - y0];
+        const det = ax[0] * ay[1] - ax[1] * ay[0];
+        if (Math.abs(det) < 1e-3) return;
+        const dx = cx - x0, dy = cy - y0;
+        const u = (dx * ay[1] - dy * ay[0]) / det, v = (ax[0] * dy - ax[1] * dx) / det; // pointer in the cell's own axes, ±1 at its edges
+        if (Math.abs(u) > 1.25 || Math.abs(v) > 1 || u * u + v * v >= best) return;
+        best = u * u + v * v;
+        const lower = y2 < y0 ? v < 0 : v > 0; // the cart's far end (+z) is up the board (v>0 is up the screen): "lower" = nearer the viewer
+        const mode = Math.abs(u) <= 0.35 ? (lower ? 'swap' : 'stack') : u < 0 ? 'before' : 'after';
+        spot = { it, tier, j, mode };
+      });
+    }
+    this.showSpot(spot);
+  }
+
+  /** Light the spot: a bar in the gap, or a tint over the cell. */
+  showSpot(spot) {
+    const same = this.spot && spot && this.spot.it === spot.it && this.spot.tier === spot.tier && this.spot.j === spot.j && this.spot.mode === spot.mode;
+    if (same) return;
+    this.spot = spot;
+    if (this.spotMesh) { this.spotMesh.parent?.remove(this.spotMesh); this.spotMesh.geometry.dispose(); this.spotMesh.material.dispose(); this.spotMesh = null; }
+    if (spot) {
+      const { W, D } = this.b.dims();
+      const sl = spot.it.rack.slots[spot.tier][spot.j];
+      const row = spot.it.rack.slots[spot.tier];
+      const pitch = row.length > 1 ? Math.abs(row[1].position.x - row[0].position.x) || W + 0.4 : W + 0.4;
+      const bar = spot.mode === 'before' || spot.mode === 'after';
+      const geo = bar ? new THREE.BoxGeometry(0.1, 0.5, D) : new THREE.BoxGeometry(W + 0.12, 0.2, D + 0.12);
+      const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(this.theme.accent), transparent: true, opacity: spot.mode === 'stack' ? 0.25 : 0.75, depthTest: false });
+      const m = this.spotMesh = new THREE.Mesh(geo, mat);
+      m.renderOrder = 6;
+      m.quaternion.copy(sl.quaternion);
+      m.position.copy(sl.position);
+      if (bar) m.position.x += (spot.mode === 'before' ? -1 : 1) * pitch / 2;
+      spot.it.rack.object.add(m);
+    }
+    this.b.invalidate();
+  }
+
+  /** A held cart dropped on a spot: the tier's cells are reordered and saved. */
+  commitDrop(c, sp) {
+    const { it, tier, j, mode } = sp;
+    if (mode === 'stack') return;
+    const node = this.nodes.get(c.card.parent);
+    const names = (it.cells[tier] ?? []).map((x) => x?.card.name ?? null);
+    const name = c.card.name;
+    const from = names.indexOf(name);
+    if (from >= 0) names[from] = null;
+    const put = (k, v) => { while (names.length <= k) names.push(null); names[k] = v; };
+    if (mode === 'swap') {
+      const was = names[j];
+      put(j, name);
+      if (was) { if (from >= 0) names[from] = was; else { const k = names.indexOf(null); put(k >= 0 ? k : names.length, was); } }
+    } else {
+      const g = mode === 'before' ? j : j + 1;
+      if (names[g] == null) put(g, name);
+      else {
+        names.splice(g, 0, name);
+        const k = names.indexOf(null, g + 1);
+        if (k >= 0) names.splice(k, 1); // the shift uses up the next empty cell
+      }
+    }
+    while (names.length && names[names.length - 1] == null) names.pop();
+    const cols = it.rack.cols;
+    const rows = Math.max(node.card.layout?.rows || 0, Math.ceil(names.length / cols), 1);
+    this.setLayout(node.card, { ...node.card.layout, order: names, rows });
+    const top = it.node.card;
+    if (!top.layout?.cols) this.setLayout(top, { ...top.layout, cols });
+  }
+
+  setLayout(card, layout) {
+    card.layout = layout;
+    this.b.h.onLayout?.(card, layout);
     this.needSync = true;
   }
 
   /** A member let go (or come to rest) over its own rack goes back in. True if it did. */
   claim(c, x = c.target.x, z = c.target.z) {
     const it = this.itemFor(c);
-    if (!it?.rack || it.dragging || !this.inside(it, x, z)) return false;
+    const sp = this.spot && this.spot.it === it && this.spot.tier === it?.keys?.indexOf(c.card.parent) ? this.spot : null;
+    if (!it?.rack || it.dragging || !(sp || this.inside(it, x, z))) return false;
+    this.showSpot(null);
+    if (sp) this.commitDrop(c, sp);
     c.racked = true;
     c.hasPos = true;
     this.needSync = true;
@@ -377,7 +511,24 @@ export class GroupRacks {
   }
 
   moveRack(it, x, z) {
-    it.goal.set(x, 0, z);
+    const [rx, rz] = this.apart(it, x, z);
+    it.goal.set(rx, 0, rz);
+  }
+
+  /** (x, z) for rack `it`, moved the shortest way off any other rack (mat included, a small gap
+   *  kept), so racks can't be dropped on each other: a dragged one slides around the rest. */
+  apart(it, x, z) {
+    const GAPR = 0.3;
+    const others = [...this.items.values()].filter((o) => o !== it && o.rack && o.placed).map((o) => this.rect(o));
+    for (let pass = 0; pass < 8; pass++) {
+      const r = this.rect(it, x, z);
+      const hit = others.find((o) => o.x0 - GAPR < r.x1 && o.x1 + GAPR > r.x0 && o.z0 - GAPR < r.z1 && o.z1 + GAPR > r.z0);
+      if (!hit) break;
+      const opts = [[hit.x0 - GAPR - r.x1, 0], [hit.x1 + GAPR - r.x0, 0], [0, hit.z0 - GAPR - r.z1], [0, hit.z1 + GAPR - r.z0]];
+      const [dx, dz] = opts.reduce((a, b) => (Math.abs(a[0]) + Math.abs(a[1]) <= Math.abs(b[0]) + Math.abs(b[1]) ? a : b));
+      x += dx; z += dz;
+    }
+    return [x, z];
   }
 
   putDown(it) {
