@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-12-18: D37 again: commit and push the new work
+
+- Committed 9f1fa85 (D33 rack weight and collider fixes, D41 buttons and skills; core tests 85 pass first) and pushed `web-server` to the fork (1175d47..9f1fa85). The fork's `main` was not touched this time.
+- The release was blocked by the permission check twice; once you told me to publish it, it went out as 0.7.5+20261218102425.9f1fa85-dirty (the -dirty is only the plan/ notes edited after the commit; the code is exactly 9f1fa85). Auto-update is on; I did not check the live server's install.
+
 ## 2026-12-18: D41 Commit all and Deploy buttons, and their skills
 
 - Buttons: on the project's Board modal, right of History and Terminal, "Commit all" and "Deploy" (main.js `data-act`). Off by default; each is switched on in right-click > Project settings (two checkboxes; `ProjectSettings.commit_button` / `deploy_button`, saved with the project). A click starts an agent through the existing side-run (D31 `start_side`; the project's agent, else your default, with that agent's usual mode), with the objective "follow the hotswap-commit-all / hotswap-deploy skill". Deploy asks "Start an agent to deploy <name>?" first.
