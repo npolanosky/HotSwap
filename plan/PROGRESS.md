@@ -2,6 +2,8 @@
 
 ## 2026-12-18: D23 plan check
 
+- Committed (fb361b3, web-server, not pushed to origin) and published release `0.7.5+20261218071755.fb361b3`, clean tree. publish.sh reported auto-update is ON, so the server may install it by itself (CLAUDE.md says it was off by choice).
+
 - Went through every open item against the code, git and GitHub: D2 (shadows still `radius 3`, untouched), D3 (Tidy label still says "flat on the table"), D4 (no CI proof), D5-D7 (no PRs open on either repo), D8 (create.rs has no group parent), D9 (rename still hidden for groups), D24-D26 are all genuinely open. Nothing else was already done or redundant.
 - Closed: D10 (the empty <projects>/HotSwap folder is gone). Moved D5 up with the other PR items' note. D1, D16, D22 stay in review for the owner.
 
