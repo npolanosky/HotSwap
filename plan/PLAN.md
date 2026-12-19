@@ -36,6 +36,7 @@ Done when: groups show as display racks with slots, physics off-rack, and a sett
 - [x] C3 Setting: Groups as Racks / Floor areas (Settings › Appearance › Board)
 - [x] C4 Racks collide and fall over when tidying.
 - [x] C5 cannot drag empty groups; empty groups overlap other groups on Tidy
+- [x] C6 Draft 3 new alternate options for storage of groups of project cartridges.
 
 ## General Functional Changes
 
@@ -151,6 +152,12 @@ Done when: the open items below are done or consciously dropped.
 - [x] D115 double clicking a completed card should bring up it's history
 - [x] D116 in the drop-down status page from the top bar, report total number of connected computers (online and offline), RAM, and VRAM in the herd.
 - [x] D117 Research what a "squad" is in the context of this app, and then check logs for why we were getting errors relatied to squads
+- [x] D118 Allow moving review items back to to-do with notes attached, auto reference previous runs
+- [x] D119 Render current intended Hotswap workflow as a flow chart or similar.
+- [ ] (review) D120 Add history/card search
+- [x] D121 Check if attachments to cards were implemented properly - Can't seem to paste, drag, or otherwise attach files to a card. No upload attachment(s) button in card description editor either
+- [ ] (review) D122 Make Sandbox more discoverable from main page - Can't find where to use it right now
+- [ ] (review) D123 Allow window select/multi-select of cards in board columns
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
@@ -204,6 +211,7 @@ Done when:
 - [x] H15 Ollama needs to be told it can specifically execute all of the commands needed for the basic commit or deploy workflows; It's not running in auto mode now. Research how to do it and implement it or make me a task with directions
 - [x] H16 investigate why sessions keep getting stuck and have "no plan card" marked on them
 - [x] H17 Don't clean/unstick agents who are paused waiting for a limit reset, but don't count them towards the agent limit if another LLM source has usage available; let work progress even if some agents are working on large tasks where I'd rather wait than move them to another agent provider
+- [x] H18 Limit guard holding agents after limits have been reset? Check if this is happening and why.
 
 ## Backlog
 

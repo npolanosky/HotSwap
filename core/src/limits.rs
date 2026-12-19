@@ -208,8 +208,9 @@ pub fn holds(g: &Guard, usage: &AllUsage, at: i64) -> Vec<Hold> {
 }
 
 /// Claude's reading only (no Codex call): what the watchdog needs.
-fn claude_usage(data: &Path) -> AllUsage {
-    AllUsage { claude: crate::usage::read(data), codex: None }
+fn claude_hold_until(data: &Path, guard: &Guard, at: i64) -> Option<i64> {
+    let usage = AllUsage { claude: crate::usage::read(data), codex: None };
+    holds(guard, &usage, at).iter().map(|h| h.until).max()
 }
 
 pub fn status(data: &Path, usage: &AllUsage) -> Status {
@@ -249,9 +250,6 @@ fn decide(p: &Paused, at: i64, still: Option<i64>, session: Option<(&str, bool, 
     if at < p.until + grace {
         return Step::Wait;
     }
-    if let Some(until) = still.filter(|&u| u > p.until) {
-        return Step::WaitUntil(until);
-    }
     let Some((status, pane, changed)) = session else {
         return if at > p.until + KEEP { Step::Drop("session gone") } else { Step::Wait };
     };
@@ -264,6 +262,10 @@ fn decide(p: &Paused, at: i64, still: Option<i64>, session: Option<(&str, bool, 
     }
     if !pane {
         return if at > p.until + KEEP { Step::Drop("no tmux pane to type into") } else { Step::Wait };
+    }
+    // A later window can delay a real resume, but must not extend orphan cleanup.
+    if let Some(until) = still.filter(|&u| u > p.until) {
+        return Step::WaitUntil(until);
     }
     Step::Resume
 }
@@ -278,7 +280,8 @@ pub fn tick(data: &Path, root: &Path) -> usize {
     let mut paused = list_paused(data);
     let t = now();
     // Guard switched off: nothing is held for a reset any more, so the sessions are due now.
-    if !load(data).enabled {
+    let g = load(data);
+    if !g.enabled {
         for p in &mut paused {
             p.until = p.until.min(t - HIT_GRACE);
         }
@@ -297,8 +300,7 @@ pub fn tick(data: &Path, root: &Path) -> usize {
     if !paused.iter().any(|p| t >= p.until + grace(p)) {
         return 0;
     }
-    let g = load(data);
-    let still = holds(&Guard { resume_until: 0, ..g }, &claude_usage(data), t).iter().map(|h| h.until).max();
+    let still = claude_hold_until(data, &g, t);
     let sessions = crate::sessions::list(root, 0);
     let mut resumed = 0;
     for mut p in paused {
@@ -424,6 +426,14 @@ mod tests {
     }
 
     #[test]
+    fn later_window_does_not_retain_gone_or_active_sessions() {
+        let p = rec("threshold", 100, 1000);
+        let t = 1000 + KEEP + 1;
+        assert_eq!(decide(&p, t, Some(9000), None), Step::Drop("session gone"));
+        assert_eq!(decide(&p, t, Some(9000), Some(("busy", true, None))), Step::Drop("already working again"));
+    }
+
+    #[test]
     fn disabled_guard_makes_paused_sessions_due() {
         let d = tmp("off");
         write_paused(&d, &rec("threshold", 100, now() + 3600)).unwrap();
@@ -444,6 +454,11 @@ mod tests {
         let g = resume_now(&d, &u).unwrap();
         assert!(g.resume_until >= now() + 3500);
         assert!(list_paused(&d)[0].until < now());
+        fs::write(d.join("usage.json"), serde_json::to_string(&u.claude).unwrap()).unwrap();
+        let t = now();
+        assert!(claude_hold_until(&d, &Guard::default(), t).is_some());
+        let still = claude_hold_until(&d, &load(&d), t);
+        assert_eq!(decide(&list_paused(&d)[0], t, still, Some(("idle", true, None))), Step::Resume);
         log_event(&d, "resumed", "s1", "typed");
         let s = status(&d, &u);
         assert!(s.holds.is_empty() && s.events[0].kind == "resumed");

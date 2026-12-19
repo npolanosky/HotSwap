@@ -16,14 +16,17 @@ import { cardIdentity, creatorLabel, editIdentity, saveCardIdentity } from './id
 import { reassign } from './reassign.js';
 import { neighbours, tree as linkTree } from './links.js';
 import { showPane, confirmPaneClose, onPaneClosed } from './pane.js';
-import { handedOff } from './phonemodel.js';
+import { handedOff, returnedReviewNote } from './phonemodel.js';
 import { wantMobile, renderMobileList, decorateKanban, setMobileBadge, mobileModal, initBackStack } from './mobile.js';
 import { initPhone, setPhone } from './phone.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
 import { mountAssets } from './assets.js';
+import { mountCardAttach } from './cardattach.js';
 import { mcpSettingsHtml, wireMcpSettings, mountMcpProject } from './mcp.js';
 import { mountTerms, focusedTerm, sweepTerms, onViewEnd, resetPane } from './term.js';
 import { Board, SHELL_COLORS, DEFAULT_VIEW, TILT } from './board.js';
+import { cardMatches, historyMatches } from './cardsearch.js';
+import { mountMultiSelect, paintSelection, cardKeys, inOrder } from './multisel.js';
 import { THEMES, themeById, applyTheme } from './themes.js';
 import { ACTIONS, MOUSE, combo, bindings, keymap, overridesFrom, pretty } from './keys.js';
 
@@ -77,6 +80,9 @@ const state = {
   sizes: JSON.parse(localStorage.getItem('hotswap.sizes') ?? '{}'),
   noteOpen: false,      // kanban History tab: notes form shown
   unfolded: new Set(),  // agent thread messages whose fold was toggled (session|at|length)
+  modalQuery: '',       // D120: search in the project window (cards and history)
+  msel: new Set(),      // kanban cards picked together (D123): item keys
+  mselProject: null,    // the project those keys belong to
   modalTab: 'board',    // kanban window tab: board | history | assets | agents
   drafts: JSON.parse(localStorage.getItem('hotswap.drafts') ?? '{}'), // unsent messages per session
 };
@@ -206,7 +212,8 @@ const board = new Board($('#stage'), {
   },
   onCount: (c) => { state.counts = c; renderCount(); },
 });
-board.setGroupStyle(localStorage.getItem('hotswap.groupStyle') === 'zones' ? 'zones' : 'racks'); // Settings › Appearance
+const storageStyles = [['racks', 'Racks'], ['case', 'Travel cases'], ['dock', 'Console docks'], ['arcade', 'Arcade cabinets'], ['zones', 'Floor areas']];
+board.setGroupStyle(localStorage.getItem('hotswap.groupStyle') === 'zones' ? 'zones' : 'racks', localStorage.getItem('hotswap.groupModel') || 'racks'); // Settings › Appearance
 if (localStorage.getItem('hotswap.groupsHidden') === '1') board.setGroupStyle('none'); // the g key
 
 /** The cards the board shows (F1): the main board's folders, with the Sandbox case listing its
@@ -250,6 +257,7 @@ function openSandbox(name) {
   board.fit(false);
   const back = $('#backBtn');
   back.hidden = !state.sandbox;
+  $('#sandboxBtn').hidden = !!state.sandbox;
   document.body.classList.toggle('sandbox', !!state.sandbox);
   // Coming back, the case stays selected so it's easy to find again.
   if (!state.sandbox && from) {
@@ -496,6 +504,7 @@ function editItemPref(item) {
     <h3>${esc(item.id)} · ${esc(short(item.title.startsWith(`${item.id} `) ? item.title.slice(item.id.length).trim() : item.title, 60))}</h3>
     <label class="small">Description (Markdown), sent to the agent with the card
       <textarea id="prefDetail" rows="10" placeholder="Context, constraints, links, acceptance criteria…">${esc(pref.detail ?? '')}</textarea></label>
+    <div class="cattachbox" id="prefAttach"></div>
     <div class="row"><label class="small">Agent <select id="prefAgent">${agents.map(([v, l]) => `<option value="${v}" ${v === (pref.agent ?? '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="small">Model <select id="prefModel">${modelOptions(pref.agent ?? '', pref.model ?? '', true)}</select></label></div>
     ${state.selected?.external || !state.selected?.settings?.deploy_button ? '' : `<label class="small"><input type="checkbox" id="prefDeploy" ${pref.deploy_after ? 'checked' : ''}> Deploy after complete: start the project's Deploy once this card is accepted</label>`}
@@ -503,6 +512,7 @@ function editItemPref(item) {
   document.body.append(dlg);
   const agent = dlg.querySelector('#prefAgent'), model = dlg.querySelector('#prefModel');
   agent.onchange = () => { model.innerHTML = modelOptions(agent.value, '', true); };
+  mountCardAttach(dlg.querySelector('#prefAttach'), dlg, dlg.querySelector('#prefDetail'), state.selected.id, itemKey(item), { toast, guard });
   dlg.onclose = async () => {
     const save = dlg.returnValue === 'save';
     const next = { detail: dlg.querySelector('#prefDetail').value, agent: agent.value || null, model: agent.value ? model.value || null : null, deploy_after: !!dlg.querySelector('#prefDeploy')?.checked };
@@ -640,12 +650,14 @@ function itemCard(item, { edit = false, ticket = null, kanban = false, fresh = f
   // Waiting for review: double-click reviews it in the console; no edit, no drag until decided.
   // The column it shows in: a merged (done) ticket leaves it to the plan line, so go by that.
   const inReview = kanban && columnOf(item, ticket) === 'Review';
+  const reviewNote = kanban && item.status === 'Ready' && returnedReviewNote(state.detail?.history, itemKey(item));
   return `<li tabindex="0" data-key="${key}" class="card st-${item.status}${open ? ' open' : ''}${id ? ' has-id' : ''}${inReview ? ' inreview' : ''}${fresh ? ' fresh' : ''}" ${fresh && !inReview ? 'title="Finished since the last commit"' : ''} aria-expanded="${open}" ${inReview ? `title="${ticket?.stage === 'review' ? 'Click to review this ticket' : 'Double-click to review it in the console'}"` : ''}>
     <div class="ch"><span class="hd">${inlineMd(head)}</span>${edit ? '<button class="small" data-edit-next title="Set your own next step (N)">✎</button>' : ''}${id ? `<span class="cid">${esc(id)}</span>` : ''}</div>
     ${state.detail?.attribution?.[itemKey(item)] ? `<div class="small dim">By ${esc(creatorLabel(state.detail.attribution[itemKey(item)]))}</div>` : ''}
     ${rest && !cut ? `<div class="rest">${inlineMd(rest)}</div>` : ''}
     ${state.settings.auto_route && kanban && columnOf(item, ticket) === 'Ready' ? '<div class="small dim">Estimate · ' + esc(preview({ label: item.title }, prefOf(item), state.selected?.settings, state.models, state.settings.hierarchy, state.settings.excluded_auto_models)) + '</div>' : ''}
     ${kanban ? linkBadge(item) : ''}
+    ${reviewNote ? `<div class="note"><b>Review note</b> ${open ? renderMarkdown(reviewNote) : esc(short(reviewNote, 100))}</div>` : ''}
     ${prefOf(item)?.agent ? `<div class="small dim prefbadge">▸ ${esc(prefOf(item).agent)}${prefOf(item).model ? ` · ${esc(prefOf(item).model)}` : ''}</div>` : ''}
     <div class="full">${rest ? detailHtml(rest) : ''}${prefOf(item)?.detail ? `<div class="md prefdetail">${renderMarkdown(prefOf(item).detail)}</div>` : ''}<div class="src">${esc(item.source)}:${item.line}${item.phase ? ` · ${esc(short(item.phase, 60))}` : ''}</div>${kanban && ['Done', 'Review'].includes(item.status) && !state.selected?.external ? `<button class="small followup" data-follow="${key}" title="New To do card that follows this one: its run starts with this card's work as context">↳ Follow up…</button>` : ''}${ticket && kanban && state.selected ? decideBox(ticket, state.selected) : ''}</div>
     ${kanban && orphaned(item, ticket) ? `<div class="note"><span class="tag bad">no agent</span> marked running, but no agent is working on it <button class="small" data-unstick="${key}" title="Put it back in To do">Back to To do</button></div>` : ''}
@@ -1210,6 +1222,7 @@ function editNext() {
 
 function openModal() {
   if (!state.selected) return;
+  state.modalQuery = '';
   state.shellPanes = {}; // ask again: a shell you exited is gone, and its window may have moved
   state.modal = true;
   $('#modal').classList.add('open');
@@ -1223,6 +1236,7 @@ function openModal() {
 
 function closeModal() {
   state.modal = false;
+  state.msel = new Set();
   $('#modal').classList.remove('open');
   mobileModal(false);
   $('#modal').setAttribute('aria-hidden', 'true');
@@ -1271,7 +1285,9 @@ function renderModalNow() {
   const squad = squadOf(card);
   // Decisions remain visible across phase filters. A missing or retired item
   // leaves its waiting session a standalone card instead of hiding the prompt.
-  const shown = all.filter((i) => columnOf(i, ticketFor(squad, i)) === 'Decisions' || filter === 'all' || i.phase === (filter === 'active' ? p.name : filter));
+  const mq = state.modalQuery;
+  // Searching looks across every phase; Decisions stay visible as always.
+  const shown = all.filter((i) => columnOf(i, ticketFor(squad, i)) === 'Decisions' || (mq ? cardMatches(i, itemKey(i), d?.history, mq) : filter === 'all' || i.phase === (filter === 'active' ? p.name : filter)));
   const locked = card.external;
   const phases = r?.phases ?? [];
   const target = addTarget(r, filter, p);
@@ -1322,6 +1338,7 @@ function renderModalNow() {
         <button data-mtab="history" class="${state.modalTab === 'history' ? 'on' : ''}">History</button>
         <button data-mtab="assets" class="${state.modalTab === 'assets' ? 'on' : ''}" title="Files and images attached to cards, for reference">Assets</button>
         <button data-mtab="agents" id="modalAgentsTab" class="${state.modalTab === 'agents' ? 'on' : ''}">Terminal</button>
+        ${state.modalTab === 'board' || state.modalTab === 'history' ? `<input type="search" id="mSearch" class="msearch" placeholder="Search cards and history" value="${esc(mq)}" autocomplete="off" aria-label="Search cards and history">` : ''}
         ${card.settings?.commit_button ? '<button class="act" data-act="commit" title="An agent commits all the uncommitted work, following the hotswap-commit-all skill (never pushes)">Commit all</button>' : ''}${card.settings?.deploy_button ? deployBtn(deploy.run) : ''}${locked ? '' : '<button class="act" data-qall title="Queue every To do item, then a lightweight agent orders them so tasks do not step on each other: what must run in sequence and what can run in parallel">Add all to queue</button>'}
       </nav>
       <button class="icon" id="mClose" title="Close (Esc)">✕</button>
@@ -1354,7 +1371,7 @@ function renderModalNow() {
             <button type="submit">Log</button>
           </div>
         </form>
-        ${d?.history.length ? `<ul class="log">${[...d.history].reverse().map((h) => {
+        ${d?.history.length ? `<ul class="log">${[...d.history].reverse().filter((h) => historyMatches(h, mq)).map((h) => {
           const failed = /^(fail|didn.?t|broke|no luck)/i.test(h.outcome);
           const hl = state.histFocus && h.item_id && (h.item_id === state.histFocus || h.item_id.endsWith(`#${state.histFocus.split('#').pop()}`)); // D115
           return `<li${hl ? ' class="histhl"' : ''}><div class="when">${esc(h.at.replace('T', ' ').slice(0, 16))} · ${esc(h.actor)}</div><div>${esc(h.tried)}</div>
@@ -1379,6 +1396,7 @@ function renderModalNow() {
   if (state.modalTab === 'assets') mountAssets($('#modalAssets'), card, all.map((i) => ({ key: itemKey(i), title: `${i.id} ${i.title}` })), { toast, guard });
   if (state.focusKey && !state.adding && !state.editing) m.querySelector(`li[data-key="${CSS.escape(state.focusKey)}"]`)?.focus();
   wireCardEdit(m);
+  syncSelection(m, card, locked);
   wireDecide(m, card);
   wireQuestions(m);
   // No plan yet (D31): an agent surveys the project and writes one (the skill's "Setting up a plan").
@@ -1425,10 +1443,17 @@ function renderModalNow() {
       const li = e.target.closest('li[data-key]');
       const item = li && itemByKey(li.dataset.key);
       const entries = [];
+      // D123: right-click inside a multi-selection acts on the whole group.
+      if (item && state.msel.size > 1 && state.msel.has(li.dataset.key)) {
+        e.preventDefault();
+        openMenu(`${state.msel.size} cards`, [['g:Ready', 'Move to To do'], ['g:Queued', 'Queue them'], ['g:Done', 'Mark done'], ['g:delete', 'Delete cards'], ['g:clear', 'Clear selection']], e.clientX, e.clientY, (cmd) => groupCmd(cmd.slice(2)));
+        return;
+      }
       if (item) phases.filter((x) => x.source === item.source && x.name !== item.phase).forEach((x) => entries.push([`phase:${x.name}`, `Move to ${short(x.name, 40)}`]));
       if (item && ['Ready', 'Blocked'].includes(item.status)) entries.push(item.status === 'Blocked' ? ['unblock', 'Unblock'] : ['block', 'Mark blocked']);
       // D86: also in the menu, so editing doesn't depend on knowing to double-click (To do and Queued only).
       if (item && ['Ready', 'Queued'].includes(columnOf(item, ticketFor(squad, item))) && !card.external) entries.push(['edit', 'Edit text']);
+      if (item && reviewDraggable(item)) entries.push(['return-review', 'Back to To do…']);
       if (item) entries.push(['pref', prefOf(item) ? 'Description & agent…' : 'Add description & agent…']);
       if (item && mobileOn()) entries.unshift(...mobileCardEntries(item, columnOf(item, ticketFor(squad, item))));
       if (item) entries.push(['attribution', 'Card attribution…'], ['delete', 'Delete card']);
@@ -1444,6 +1469,7 @@ function renderModalNow() {
         else if (cmd === 'pref') editItemPref(item);
         else if (cmd === 'attribution') editCardAttribution(item);
         else if (cmd === 'edit') editCard(itemKey(item));
+        else if (cmd === 'return-review') openItemReview(item, true);
         else if (cmd.startsWith('m:')) mobileCardCmd(cmd.slice(2), item);
         else if (cmd === 'block') changeStatus(item, 'Blocked');
         else if (cmd === 'unblock') changeStatus(item, 'Ready');
@@ -1519,6 +1545,13 @@ function renderModalNow() {
     ownerBox.onblur = () => { if (ownerBox.isConnected) finish(true); };
   }
   $('#mClose').onclick = closeModal;
+  const ms = $('#mSearch');
+  if (ms) ms.oninput = () => {
+    state.modalQuery = ms.value;
+    renderModal();
+    const n = $('#mSearch'); // the window was redrawn: keep typing in the new box
+    if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); }
+  };
   m.querySelectorAll('[data-mtab]').forEach((b) => { b.onclick = () => { state.modalTab = b.dataset.mtab; renderModal(); }; });
   m.querySelectorAll('[data-pf]').forEach((b) => { b.onclick = () => { state.phaseFilter = b.dataset.pf; renderModal(); }; });
   // Right-click a phase tab to set it active, edit it, archive it or delete it.
@@ -1669,12 +1702,14 @@ function confirmPhaseDeletion(project, detail, phase) {
 // Double-click it in the kanban: the active slot shows it for review until decided or closed;
 // whatever is in the active slot stays there underneath.
 
-function openItemReview(item) {
+function openItemReview(item, returnToTodo = false) {
   const card = state.selected;
   if (!card) return;
   if (card.external) { toast(`${card.name} is external: Hot Swap won't write to it`); return; }
-  const rv = state.reviewItem = { project_id: card.id, key: itemKey(item), item, note: '', snap: undefined };
-  if (mobileOn()) $('#console').classList.add('sheet');
+  const rv = state.reviewItem = { project_id: card.id, key: itemKey(item), item, note: '', snap: undefined, returnToTodo };
+  const panel = $('#console');
+  panel.hidden = false;
+  if (mobileOn()) panel.classList.add('sheet');
   renderConsole();
   $('#irNote')?.focus();
   // Its run as it was at its handoff (F7); the slot redraws once it's in.
@@ -1711,10 +1746,11 @@ function itemReviewSlot(rv) {
         : hist.map((h) => `<div class="handoff md"><div>${inlineMd(h.tried)}</div>${h.outcome ? `<div class="out">→ ${inlineMd(h.outcome)}</div>` : ''}${h.next ? `<div class="dim">Next: ${inlineMd(h.next)}</div>` : ''}</div>`).join('')}
       ${logged ? `<div class="handoff md"><div class="dim small">From ${esc(state.detail.records.log_source ?? 'the plan log')}${logged.date ? ` · ${esc(logged.date)}` : ''}: ${esc(logged.title)}</div>${logged.lines.slice(0, 4).map((l) => `<div>${inlineMd(l)}</div>`).join('')}</div>` : ''}
       ${!tk && !hist.length && !logged && snap === null ? '<div class="dim small">Nothing logged for this item.</div>' : ''}
-      <textarea id="irNote" rows="2" placeholder="Note (required to send back)">${esc(rv.note)}</textarea>
+      <textarea id="irNote" rows="2" aria-label="Review note" placeholder="${rv.returnToTodo ? 'Note for the next run (optional)' : 'Note (required to send back)'}">${esc(rv.note)}</textarea>
       <div class="row">
-        <button id="irAccept" class="primary" title="Mark ${esc(item.id)} done in the plan and commit that line">Accept</button>
-        <button id="irBack" title="${toLead(rv) ? `Send the note to the squad lead (${esc(to.name ?? to.agent)})` : 'Back to the front of the queue with the note: the agent picks it up next (D45)'}">Send back${toLead(rv) ? ` to ${esc(to.agent)}` : ''}</button>
+        ${rv.returnToTodo ? '' : `<button id="irAccept" class="primary" title="Mark ${esc(item.id)} done in the plan and commit that line">Accept</button>
+        <button id="irBack" title="${toLead(rv) ? `Send the note to the squad lead (${esc(to.name ?? to.agent)})` : 'Back to the front of the queue with the note: the agent picks it up next (D45)'}">Send back${toLead(rv) ? ` to ${esc(to.agent)}` : ''}</button>`}
+        <button id="irTodo" class="${rv.returnToTodo ? 'primary' : ''}" title="Save the note for the next run and leave the card in To do">Back to To do</button>
         <button id="irClose">Close</button>
       </div>
     </div>`;
@@ -1722,6 +1758,24 @@ function itemReviewSlot(rv) {
 
 /** Whether a review's send-back goes to a running squad's lead rather than the queue. */
 const toLead = (rv) => !!state.console.active?.squad && state.console.active.project_id === rv.project_id && !!state.console.active.run;
+
+async function returnReview(projectId, key, note, button) {
+  const buttons = [...button.parentElement.querySelectorAll('button')].filter((b) => !b.disabled);
+  buttons.forEach((b) => { b.disabled = true; });
+  try {
+    const msg = await guard(api.returnReview(projectId, key, note));
+    state.reviewItem = null;
+    if (sameRef(state.console.active, { project_id: projectId, item_id: key })) resetReview();
+    state.console = await api.getConsole();
+    promoteRun();
+    renderConsole();
+    toast(msg);
+    await loadDetail();
+    loadBoard();
+  } catch {
+    buttons.forEach((b) => { b.disabled = false; });
+  }
+}
 
 function wireItemReview(rv) {
   const note = $('#irNote');
@@ -1753,8 +1807,9 @@ function wireItemReview(rv) {
       if (accept) deployAfterAccept(rv.project_id, rv.key);
     } catch { btn.disabled = false; }
   };
-  $('#irAccept').onclick = (e) => decide(true, e.target);
-  $('#irBack').onclick = (e) => decide(false, e.target);
+  $('#irAccept')?.addEventListener('click', (e) => decide(true, e.target));
+  $('#irBack')?.addEventListener('click', (e) => decide(false, e.target));
+  $('#irTodo').onclick = (e) => returnReview(rv.project_id, rv.key, note.value, e.currentTarget);
 }
 
 // ---------- Run together (D5, D32) ----------
@@ -1965,6 +2020,61 @@ async function deleteCard(item) {
   if (queueChanged) await saveConsole();
 }
 
+// ---------- multi-select (D123) ----------
+
+/** Replace the selection, repaint the cards and the action bar. */
+function setSel(next) {
+  state.msel = next;
+  const m = $('#modal');
+  syncSelection(m, state.selected, !!state.selected?.external);
+}
+
+/** After each render: forget another project's picks, wire the box once, paint, show the bar. */
+function syncSelection(m, card, locked) {
+  if (state.mselProject !== card.id) { state.msel = new Set(); state.mselProject = card.id; }
+  mountMultiSelect(m, { get: () => state.msel, set: setSel, enabled: () => state.modal && state.modalTab === 'board' });
+  state.msel = paintSelection(m, state.msel);
+  m.querySelector('.msbar')?.remove();
+  const n = state.msel.size;
+  if (!n) return;
+  const bar = document.createElement('div');
+  bar.className = 'msbar';
+  bar.innerHTML = `<span>${n} selected</span>${locked ? '' : `<button class="small" data-g="Ready">To do</button><button class="small" data-g="Queued">Queue</button><button class="small" data-g="Done">Done</button><button class="small" data-g="delete">Delete</button>`}<button class="small" data-g="clear" title="Esc">Clear</button>`;
+  bar.onclick = (e) => { const b = e.target.closest('[data-g]'); if (b) groupCmd(b.dataset.g); };
+  m.appendChild(bar);
+}
+
+/** Do one thing to every selected card, in on-screen order. `cmd` is a column, delete or clear. */
+async function groupCmd(cmd) {
+  if (cmd === 'clear') { setSel(new Set()); return; }
+  const card = state.selected;
+  if (!card) return;
+  if (card.external) { toast(`${card.name} is external: Hot Swap won't write to it`); return; }
+  if (AGENT_COLUMNS.includes(cmd)) { toast(cmd === 'Review' ? 'Review is where an agent\'s handoff puts a card' : 'Running is where Start puts a card'); return; }
+  const keys = inOrder(state.msel, cardKeys($('#modal')));
+  const projectId = card.id;
+  if (cmd === 'delete') {
+    if (!keys.length || !confirm(`Delete ${keys.length} card${keys.length === 1 ? '' : 's'} from ${card.name}?`)) return;
+    for (const k of keys) {
+      if (state.selected?.id !== projectId) break;
+      const it = itemByKey(k);
+      if (it && consoleSpot(it) !== 'running') await deleteCard(it); // it may be a running card's line: leave those
+    }
+    setSel(new Set());
+    return;
+  }
+  let skipped = 0;
+  for (const k of keys) {
+    if (state.selected?.id !== projectId) break;
+    const it = itemByKey(k); // re-read: each move reloads the plan
+    if (!it) continue;
+    if (it.status === 'Review' || (cmd === 'Queued' && it.status === 'Done') || consoleSpot(it) === 'running' || columnOf(it, ticketFor(squadOf(state.selected), it)) === cmd) { skipped++; continue; }
+    await toColumn(it, cmd);
+  }
+  if (skipped) toast(`${skipped} card${skipped === 1 ? '' : 's'} left where ${skipped === 1 ? 'it is' : 'they are'} (running, in Review, or already there)`);
+  setSel(new Set());
+}
+
 /** Move a card to a kanban column (D44), by drag (onto the column, or next to `target`) or
  *  the [ ] keys. To do: out of the queue, back to a plain open item. Queued: into the console
  *  queue, at the target's place. Done: ticked, out of the queue. Running and Review: only an
@@ -1972,6 +2082,10 @@ async function deleteCard(item) {
 async function toColumn(item, col, { target = null, after = false } = {}) {
   const card = state.selected;
   if (!card || !item) return;
+  if (col === 'Ready' && item.status === 'Review') {
+    if (reviewDraggable(item)) openItemReview(item, true);
+    return;
+  }
   // A done card can be taken back to Review (D19); the review box then sends it back with a note.
   if (col === 'Review' && item.status === 'Done') { await changeStatus(item, 'Review'); return; }
   if (AGENT_COLUMNS.includes(col)) { toast(col === 'Review' ? 'Review is where an agent\'s handoff puts a card' : col === 'Decisions' ? 'Decisions shows agents waiting for your input' : 'Running is where Start puts a card'); return; }
@@ -2279,6 +2393,7 @@ function reviewBlock(active, rs) {
     <div class="row">
       <button id="reviewAccept" class="primary" title="Log the acceptance and empty the slot. Only the plan line is committed (if ticked); the work itself isn't committed or merged.">Accept</button>
       <button id="reviewBack" title="${rs.session ? 'Send the note to the agent; it keeps working' : 'Keep the item here; the next Start gets the note'}">Send back</button>
+      ${itemId && !ext && !active.squad ? '<button id="reviewTodo" title="Save the note for the next run and leave the card in To do">Back to To do</button>' : ''}
     </div>
   </div>`;
 }
@@ -2549,6 +2664,7 @@ function drawConsole() {
       if (!$('#reviewNote').value.trim()) { $('#reviewNote').focus(); toast('Say what to change first'); return; }
       decide(false, e.target);
     });
+    $('#reviewTodo')?.addEventListener('click', (e) => returnReview(active.project_id, active.item_id, $('#reviewNote').value, e.currentTarget));
     ['startAgent', 'startMode'].forEach((id) => $('#' + id)?.addEventListener('change', (e) => {
       pickChanged($('#startAgent'), $('#startMode'), e);
       if (e.target.id === 'startAgent') {
@@ -2669,8 +2785,11 @@ function markInsert(index) {
 function dropTarget(e) {
   const el = document.elementFromPoint(e.clientX, e.clientY);
   const col = el?.closest('.col[data-col]');
-  // A card waiting in Review can only be dragged to Done (D44): a mistake, or no longer needed.
-  if (drag.item?.status === 'Review' && columnOf(drag.item) === 'Review' && col?.dataset.col !== 'Done') return null;
+  if (drag.item?.status === 'Review' && columnOf(drag.item) === 'Review') {
+    // Dropping in To do opens the review note form. The card stays put until confirmed.
+    if (col?.dataset.col === 'Ready') return { kind: 'col', el: col };
+    if (col?.dataset.col !== 'Done') return null;
+  }
   // Running and Review are reached only through an agent (Start, its handoff): a card dropped
   // there by hand would claim a run that doesn't exist (D42, D44). They show red while hovered.
   if (AGENT_COLUMNS.includes(col?.dataset.col) && !(col.dataset.col === 'Review' && drag.item?.status === 'Done' && !state.selected?.external)) return null;
@@ -2729,16 +2848,16 @@ function endDrag(cancel = false) {
   drag = cancel ? null : drag;
 }
 
-/** A plain Review card (status Review, no squad ticket) may be dragged to Done (D44). */
-function reviewDraggable(li) {
-  const item = itemByKey(li.dataset.key);
-  return !!item && item.status === 'Review' && !ticketFor(squadOf(state.selected), item) && !state.selected?.external;
+/** Review cards with unmerged squad work use the ticket's review controls. */
+function reviewDraggable(item) {
+  const stage = item && ticketFor(squadOf(state.selected), item)?.stage;
+  return item?.status === 'Review' && !['running', 'review'].includes(stage) && !state.selected?.external;
 }
 
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || e.target.closest('button, input, textarea, select, a')) return;
   const li = e.target.closest('li[data-key], li[data-qi]');
-  if (li && (!li.classList.contains('inreview') || reviewDraggable(li))) {
+  if (li && (!li.classList.contains('inreview') || reviewDraggable(itemByKey(li.dataset.key)))) {
     drag = { li, x: e.clientX, y: e.clientY, started: false };
     // D77: a finger scrolls; only a press-and-hold (without moving) picks the card up.
     if (e.pointerType === 'touch') {
@@ -2801,6 +2920,7 @@ document.addEventListener('pointermove', (e) => {
     wrap.className = `${li.parentElement.className} ghost`;
     wrap.style.width = `${r.width}px`;
     wrap.appendChild(li.cloneNode(true));
+    if (drag.item && state.msel.size > 1 && state.msel.has(li.dataset.key)) { drag.group = true; wrap.dataset.count = state.msel.size; }
     document.body.appendChild(wrap);
     drag.ghost = wrap;
     // A different tilt each grab (D41): ±1–3°, never flat.
@@ -2833,9 +2953,15 @@ document.addEventListener('pointerup', (e) => {
   }
   if (drag.touch) { clearTimeout(drag.timer); drag.li.classList.remove('lifted'); }
   const t = dropTarget(e);
-  const { item, qi } = drag;
+  const { item, qi, group } = drag;
   endDrag(true);
   if (!t) return;
+  if (group) { // D123: the whole selection goes to the column under the drop (or the queue)
+    if (t.kind === 'card' || t.kind === 'col') groupCmd(t.kind === 'card' ? t.col : t.el.dataset.col);
+    else if (t.kind === 'queue') groupCmd('Queued');
+    else toast('Drop the group on a column');
+    return;
+  }
   const q = state.console.queue;
   if (t.kind === 'card') toColumn(item, t.col, { target: t.item, after: t.col === 'Done' ? !t.below : t.below });
   else if (t.kind === 'col') toColumn(item, t.el.dataset.col);
@@ -3136,17 +3262,19 @@ const clock = (sec) => new Date(sec * 1000).toLocaleString([], { weekday: sec - 
 function limitSummary(agent) {
   const L = state.limits;
   if (!L) return '';
-  const held = L.holds.filter((h) => !agent || h.agent === agent).map((h) => `${AGENT_NAMES[h.agent] ?? h.agent} ${h.window === 'five_hour' ? '5-hour' : 'weekly'} at ${Math.round(h.used)}%: paused until ${clock(h.until)} (in ${untilText(h.until)})`);
+  const held = L.holds.filter((h) => h.until > Date.now() / 1000 && (!agent || h.agent === agent)).map((h) => `${AGENT_NAMES[h.agent] ?? h.agent} ${h.window === 'five_hour' ? '5-hour' : 'weekly'} at ${Math.round(h.used)}%: paused until ${clock(h.until)} (in ${untilText(h.until)})`);
   const paused = !agent || agent === 'claude' ? L.paused : [];
   const n = paused.length;
-  return [...held, n ? `${n} session${n === 1 ? '' : 's'} waiting to resume${paused[0] ? ` (next at ${clock(paused[0].until)})` : ''}` : ''].filter(Boolean).join('\n');
+  const next = Math.min(...paused.map(p => p.until));
+  const when = next > Date.now() / 1000 ? 'next reset at ' + clock(next) : 'reset passed, checking for a live session';
+  return [...held, n ? `${n} session${n === 1 ? '' : 's'} waiting to resume (${when})` : ''].filter(Boolean).join('\n');
 }
 
 function limitPanelHtml() {
   const L = state.limits;
   if (!L) return '';
   const g = L.guard;
-  const busy = L.holds.length || L.paused.length;
+  const busy = !!limitSummary();
   const kinds = { paused: 'paused', hit: 'hit the limit', override: 'you took over', resumed: 'resumed', dropped: 'not resumed' };
   const sess = (id) => { const s = state.sessions?.find((x) => x.session_id === id); return s ? (workingIn(s) ?? s.name ?? id.slice(0, 8)) : id.slice(0, 8); };
   const ev = L.events.slice(0, 4).map((e) => `<li>${esc(since(new Date(e.at * 1000).toISOString()))} · ${esc(sess(e.session_id))} ${esc(kinds[e.kind] ?? e.kind)}${e.note ? ` <span class="dim">(${esc(e.note)})</span>` : ''}</li>`).join('');
@@ -3297,7 +3425,7 @@ async function dispatchQueue() {
     // H2: same-project runs may overlap when they all share this item's parallel group, nothing
     // earlier in the queue belongs to another group, and no usage hold is active.
     const mineRuns = [active, ...snapshot.also].filter((a, i) => a?.run && a.project_id === ref.project_id && !snapshot.handed_off.includes(i));
-    const overlap = !!ref.par && !limits.holds.length && mineRuns.length > 0 && mineRuns.every((a) => a.par === ref.par) &&
+    const overlap = !!ref.par && !limits.holds.some(h => h.until > ctx.now) && mineRuns.length > 0 && mineRuns.every((a) => a.par === ref.par) &&
       !queue.slice(0, index).some((r) => r.project_id === ref.project_id && !r.run && r.par !== ref.par);
     const waiting = !card || ref.squad || questions.has(ref.project_id) || retryAfter.has(prefKey(ref.project_id, ref.item_id)) ||
       (!pick.pinned && projectBusy && !overlap && !(quiet && active.project_id === ref.project_id && !names.has(card.name)));
@@ -3316,8 +3444,7 @@ async function dispatchQueue() {
       // Manual routing names its assigned agent even while that agent is busy elsewhere.
       if (!settings.auto_route && !plan.agent && !plan.full) plan = selection(pref, card.settings, settings, fallback);
     }
-    // D110: no agent for it while the limit guard holds one: say so, with the reset.
-    const lim = !waiting && !pick.full && !pick.agent && limits.holds.length ? limits.holds.reduce((a, h) => h.until < a.until ? h : a) : null;
+    const lim = !waiting && pick.hold;
     const limText = lim ? `limit guard: ${AGENT_NAMES[lim.agent] ?? lim.agent} held until ${clock(lim.until)}` : '';
     const hold = why ? why.hold : pick.full ? 'Agent cap reached'
       : lim ? `Held by the limit guard until ${clock(lim.until)}`
@@ -3410,11 +3537,12 @@ function serviceBarsHtml(interactive = false) {
     const w = usage?.five_hour;
     const pace = usage?.pace?.five_hour;
     const lim = interactive ? limitSummary(key) : '';
+    const held = lim && state.limits.holds.some(h => h.agent === key && h.until > Date.now() / 1000);
     const measure = connection ? `<span class="${connection.tone}">${connection.label}</span>`
       : meterHtml(w, '5H', 'hp', pace);
     const title = [activity.summary || 'No active sessions', connection ? connection.detail : resetText('five_hour', w),
       pace && paceText(pace), lim].filter(Boolean).join('\n');
-    const content = `<span class="service-name">${name}</span>${activityHtml(activity)}${measure}${lim ? '<span class="warn" aria-label="Limit guard paused">⏸</span>' : ''}`;
+    const content = `<span class="service-name">${name}</span>${activityHtml(activity)}${measure}${held ? '<span class="warn" aria-label="Limit guard paused">⏸</span>' : ''}`;
     const control = interactive
       ? `<button type="button" class="service-content" data-service="${key}" aria-controls="usagePanel" aria-expanded="${usageAnchor === key}">${content}</button>`
       : `<div class="service-content">${content}</div>`;
@@ -4592,7 +4720,8 @@ function renderSettings() {
       <label><input type="checkbox" id="soundBox" ${state.settings.sound ? 'checked' : ''}> Click sound when a cartridge lands</label><br>
       <label><input type="checkbox" id="doneSoundBox" ${state.settings.done_sound !== false ? 'checked' : ''}> Chime when a run finishes and waits for review</label> <button class="small" id="doneSoundTry">Play</button><br>
       <label><input type="checkbox" id="fpsBox" ${localStorage.getItem('hotswap.fps') === '1' ? 'checked' : ''}> Show the FPS readout</label><br>
-      <label>Groups <select id="groupStyle" class="small">${[['racks', 'Racks'], ['zones', 'Floor areas']].map(([v, l]) => `<option value="${v}" ${board.groupStyle === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <label>Groups <select id="groupStyle" class="small">${board.groupStyle === 'none' ? '<option disabled selected>Hidden</option>' : ''}${storageStyles.map(([v, l]) => `<option value="${v}" ${(board.groupStyle === 'racks' ? board.racks.model : board.groupStyle) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <div class="dim small">Changing the 3D storage model clears board undo and redo. Use Tidy to repack the table.</div>
       <h3>Default camera angle</h3>
       <div class="row camdef" title="Where Reset view (Home, double middle-click) goes">
         ${[['camAz', 'Rotation', defaultView().az], ['camEl', 'Tilt', defaultView().el]].map(([id, label, v]) => `<span class="small">${label}</span>
@@ -4925,7 +5054,13 @@ function renderSettings() {
   $('#camBuiltin')?.addEventListener('click', () => setDefaultView(null));
   $('#doneSoundBox')?.addEventListener('change', (e) => { state.settings.done_sound = e.target.checked; saveSettings(); });
   $('#doneSoundTry')?.addEventListener('click', () => { const on = state.settings.done_sound; state.settings.done_sound = true; doneChime(); state.settings.done_sound = on; });
-  $('#groupStyle')?.addEventListener('change', (e) => { localStorage.setItem('hotswap.groupStyle', e.target.value); localStorage.setItem('hotswap.groupsHidden', '0'); board.setGroupStyle(e.target.value); });
+  $('#groupStyle')?.addEventListener('change', (e) => {
+    const value = e.target.value, style = value === 'zones' ? 'zones' : 'racks';
+    localStorage.setItem('hotswap.groupStyle', style);
+    localStorage.setItem('hotswap.groupsHidden', '0');
+    if (style === 'racks') localStorage.setItem('hotswap.groupModel', value);
+    board.setGroupStyle(style, style === 'racks' ? value : board.racks.model);
+  });
   $('#fpsBox')?.addEventListener('change', (e) => { localStorage.setItem('hotswap.fps', e.target.checked ? '1' : '0'); $('#fps').hidden = !e.target.checked; });
   el.querySelectorAll('[data-bind]').forEach((b) => { b.onclick = () => { capturing = capturing === b.dataset.bind ? null : b.dataset.bind; renderSettings(); }; });
   el.querySelectorAll('[data-unbind-reset]').forEach((b) => {
@@ -4995,6 +5130,13 @@ const goHome = () => {
 };
 $('#bar h1').addEventListener('click', goHome);
 $('#bar h1').addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); goHome(); } });
+$('#sandboxBtn').addEventListener('click', async () => {
+  try {
+    let box = [...state.cards.values()].find((c) => c.case);
+    if (!box) { await guard(api.ensureSandbox()); await loadBoard(); box = [...state.cards.values()].find((c) => c.case); }
+    if (box) openSandbox(box.name);
+  } catch { /* guard showed it */ }
+});
 $('#backBtn').addEventListener('click', () => { openSandbox(null); $('#stage').focus(); });
 $('#search').addEventListener('input', (e) => { board.setFilter({ query: e.target.value }); renderMobile(); });
 // Only projects active in the last X (D27), remembered.
@@ -5105,7 +5247,7 @@ document.addEventListener('keydown', (e) => {
       localStorage.setItem('hotswap.groupStyle', st);
       localStorage.setItem('hotswap.groupsHidden', '0');
       board.setGroupStyle(st);
-      toast(flat ? 'Groups: flat boxes' : 'Groups: shelves');
+      toast(flat ? 'Groups: flat boxes' : 'Groups: ' + storageStyles.find(([v]) => v === board.racks.model)[1]);
       break;
     }
     case 'rescan': loadBoard().then(() => toast('Rescanned')); break;

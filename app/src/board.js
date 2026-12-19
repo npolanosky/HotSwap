@@ -525,9 +525,15 @@ export class Board {
 
   /** How groups are drawn: `racks` (3D racks the carts stand in), `zones` (floor areas) or
    *  `none` (not at all: every cart is loose and Tidy ignores groups). */
-  setGroupStyle(style) {
-    if (this.groupStyle === style) return;
+  setGroupStyle(style, model = this.racks.model) {
+    if (this.groupStyle === style && this.racks.model === model) return;
     this.iso.leave();
+    const previous = this.racks.model;
+    this.racks.setModel(model);
+    if (previous !== this.racks.model && !this.sandbox) {
+      // History contains absolute slot poses, invalid on a differently sized rack.
+      this.undoStack = []; this.redoStack = []; this.rest = null;
+    }
     this.groupStyle = style;
     this.zones.root.visible = style === 'zones';
     for (const it of this.zones.items.values()) it.sig = ''; // carts moved while they were away
@@ -637,7 +643,7 @@ export class Board {
       this.placeBody(cart, new THREE.Vector3(card.pos[0], REST, card.pos[1]), FLAT);
       cart.hasPos = true;
     }
-    cart.saved = this.poseKey(cart);
+    cart.saved = this.poseKey(cart, card.racked);
     this.updateCart(cart, card);
     return cart;
   }
@@ -797,9 +803,9 @@ export class Board {
     this.pendingSave = this.pendingSave || 1e-6;
   }
 
-  poseKey(c) {
+  poseKey(c, racked = c.racked) {
     const p = c.pbody.position, q = c.pbody.quaternion;
-    return [p.x, p.y, p.z, q.x, q.y, q.z, q.w].map((v) => v.toFixed(2)).join(',');
+    return [p.x, p.y, p.z, q.x, q.y, q.z, q.w].map((v) => v.toFixed(2)).join(',') + (racked ? ':slot' : '');
   }
 
   /** Poses that changed since the last save, for onMoved. */
@@ -811,7 +817,7 @@ export class Board {
       if (key === c.saved) continue;
       c.saved = key;
       const p = c.pbody.position, q = c.pbody.quaternion;
-      out.push({ id: c.card.id, x: p.x, z: p.z, pose: [p.x, p.y, p.z, q.x, q.y, q.z, q.w] });
+      out.push({ id: c.card.id, x: p.x, z: p.z, racked: !!c.racked, pose: [p.x, p.y, p.z, q.x, q.y, q.z, q.w] });
     }
     out.push(...this.racks.changedPoses());
     return out;

@@ -1,5 +1,66 @@
 # Progress
 
+## 2026-12-19 D121 Attach files from the card description editor
+
+- Finding: attachments (G10) worked only from the project window's Assets tab; the card's Description dialog (right-click › Description & agent) had no way in, so paste/drop/attach there did nothing. Now that dialog has an Attach files… button (plus From host PC… in a browser), paste and drop onto the description box, and a list of the card's files with remove. Files upload at once to that card (not on Save). New app/src/cardattach.js reusing assets.js helpers; small hooks in main.js and style.css.
+- 82 JS tests and the Vite build pass. Not driven in a browser; the upload path is the Assets tab's existing one. The inline card editor (title box) and the card's history view have no attach yet.
+- Handoff for Review. Uncommitted.
+
+## 2026-12-19 D122 Sandbox button on the main board
+
+- Added a Sandbox button to the top bar. It opens the Sandbox case; if the projects folder has none, a new `ensure_sandbox` command (core `create::ensure_sandbox`) makes `Sandbox` first. The button hides inside the sandbox (← Projects takes over) and on the phone, which already lists Sandbox under Tasks.
+- 145 Rust core tests (one new), 82 JS tests, web and Vite builds pass. The endpoint was exercised on a fixture server (empty root gets `Sandbox`). The click itself was not driven in a browser, and the desktop build was not run.
+- Handoff for Review. Uncommitted.
+
+## 2026-12-19 D123 Multi-select cards in kanban columns
+
+- Drag a box over empty column space, Ctrl/Cmd/Shift-click cards, or Ctrl+A to select several cards. A bar offers To do, Queue, Done, Delete and Clear; right-click inside the selection gives the same; dragging one selected card carries the group (count badge) to a column or the console queue. Esc or a click on empty space clears it. New module app/src/multisel.js, small hooks in main.js and style.css, tests in app/test/multisel.test.js.
+- Group moves skip cards that are running, in Review, or already in the target column, and say how many. Done cards are not queued. Review is not a drop target for groups, as for single cards. Group drops land at the end of the column rather than between cards. Phase-tab drops are refused for groups.
+- A first Chromium run queued the Done cards too; fixed. Verified in Chromium on a fixture: box select, Ctrl-click toggle, group drag to Done, Ctrl+A, bar Queue. 82 JS tests pass; production build passes. Rust untouched. Touch devices and the phone layout were not covered (box select ignores touch).
+- Handoff for Review. Uncommitted.
+
+## 2026-12-19 D120 History and card search
+
+- Added a search box in the project window (Board and History tabs). Every word must match, any case. Board: cards match on id, title, note, phase, or any of their own history entries, across all phases (Decisions stay). History: entries match on time, actor, item, tried, outcome, next. Logic in app/src/cardsearch.js (tests in app/test/cardsearch.test.js); small hooks in main.js and style.css. The plan-log column is not filtered.
+- 76 JS tests and the Vite build passed. Not checked in a browser or on the phone layout.
+- Handoff for Review. Uncommitted.
+
+## 2026-12-19 D119 Workflow flow charts
+
+- Added docs/workflow.md with six Mermaid charts: card life cycle (To do, Queued, Running, Review, Done, including ask, pause and Back to To do), queue dispatch and routing, inside a run, review, squad, and project chat. Linked from the README. Built from the README, D118 and H17 notes, and the Hot Swap skill protocol.
+- Mermaid syntax was not rendered here (no mermaid tooling installed, no network check made), so the charts are unverified in a viewer.
+- Handoff for Review. Docs only, uncommitted.
+
+## 2026-12-19 D118 Return a review card to To do
+
+- Added Back to To do in desktop and phone review, plus a desktop kanban drop and menu entry. The move accepts an optional note, removes the card from the queue and review slots, and keeps the note in card history and on the To do card.
+- The next start includes the full return note and previous handoffs. Card history follows a change of item ID. Existing start records no longer crowd handoffs out of the prompt.
+- Fixed a regression where renumbering a card with no history created an unnecessary history file. The first browser run hit the sandbox loopback restriction. Isolated Chromium retries adjusted for the kanban animation and click suppression after a drag.
+- Verified 150 Rust tests passed with one ignored, 72 JavaScript tests passed, and the web and Vite builds passed with the existing Vite chunk warning. Chromium verified the desktop drop and phone inbox action against a fixture server, including persisted notes and an empty queue. The Rust regression test verified restart context and card renumbering.
+- Handoff for Review. Changes are local and undeployed. Native desktop and a live agent restart were outside verification.
+
+## 2026-12-19 C6 Three alternate cartridge storage models
+
+- Added Travel cases, Console docks and Arcade cabinets in Settings → Appearance → Groups. Racks remain the default. See [model notes and Chromium previews](decisions/0004-racks.md). Two agents researched and built the case and arcade. I built the dock, shared geometry, picker, physics integration and persistence.
+- Midpoint review found an obscured subgroup tag and incomplete grid restoration. Added dock divider space, checked label visibility and used saved grid cells in the preliminary footprint. Final review reproduced incompatible undo poses and a rear seat lost across models. Model changes now clear board undo/redo with a Settings notice. Saved poses carry a backward-compatible seated flag. The hidden selector has its own placeholder.
+- Initial Chromium launch failed in the sandbox. Retried with approval and corrected the fixture to open Appearance. The first bounds test mutated its shared half-extents, fixed by cloning them. Final checks passed with 149 Rust tests (core/web, one ignored), 72 JS tests, Vite build (chunk warning) and git diff --check.
+- Chromium fixture checks passed for the selector, model swaps, cart seating, Tidy, saves, undo/redo, collision and toppling on all three models. Replayed seven seated case poses in a shallower dock, including one beyond its footprint. Used fixture data and software WebGL. No live board or native desktop run.
+- Handoff for review. Changes are local and undeployed. Switching models can move overlapping groups to make room.
+
+## 2026-12-19 H18 Limit guard after reset
+
+- Local history showed a Claude resume 83 seconds after reset (60 seconds of grace plus polling), a missing session dropped over two hours later and a Codex reading of 0% eight seconds after reset. No current paused records or evidence of a live session stuck through a normal reset.
+- The queue attributed any failed pick to the earliest hold anywhere. It now ignores expired holds and reports the last blocking window for an eligible provider. The provider pause icon clears separately from pending session recovery.
+- The watchdog ignored Resume now when rechecking usage. It now respects the override and checks for missing or already working sessions before extending a pause for another window. The two-hour recovery period remains for missing sessions.
+- Verified 145 core Rust tests passed, one ignored, 67 JS tests passed, Vite build passed with a chunk size warning. Used simulated reset boundaries and session states. No live reset or browser exercise.
+- Handoff for review. Changes are local and undeployed.
+
+## 2026-12-19 Deploy of 5fd4210 (side task)
+
+- Committed the accepted D117 work (squad setup, failure visibility, discoverability; README/app/core) plus the plan updates as 5fd4210 after checks passed: 148 Rust tests, 66 JS tests, front-end build.
+- Published via tools/web/publish.sh as release 0.7.5+20261219223840.5fd4210 (clean tree); auto-update switched the server's `current` symlink to it and latest.json/release.json confirm the commit.
+- Rollback: switch to the previous release (0.7.5+20261219091858.c025f07) in Settings › About › Server. This log entry is uncommitted.
+
 ## 2026-12-19 Deploy of c025f07 (side task)
 
 - Committed the D116 work as c025f07 (Herd fleet totals from /fleet/status in the service status page), after checking that its indented block in models.rs compiled and reading the diff; tidy fix of the block's indentation before committing. Checks passed: 148 Rust tests, 66 JS tests, front-end build.

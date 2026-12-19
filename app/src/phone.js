@@ -323,7 +323,7 @@ function reviewCard(r) {
     <div class="ptitle2">${esc(short(label, 160))}</div>
     ${details}
     <form class="preply"><textarea rows="2" data-k="${esc(k)}" placeholder="Note (needed to send back)" aria-label="Review note"></textarea>
-      <div class="prow">${btn('accept', 'Accept', o, 'primary')}${btn('sendback', 'Send back', o)}${r.session ? btn('agent', 'Agent', { sid: r.session.session_id }) : ''}</div></form>
+      <div class="prow">${btn('accept', 'Accept', o, 'primary')}${btn('sendback', 'Send back', o)}${!r.card?.external && o.key && !r.ref?.squad ? btn('returnreview', 'Back to To do', o) : ''}${r.session ? btn('agent', 'Agent', { sid: r.session.session_id }) : ''}</div></form>
   </article>`;
 }
 
@@ -625,10 +625,12 @@ function itemSheet(pid, key) {
   if (!ext && !run) entries.push(['delete', ui.armed === key ? 'Tap again to delete' : 'Delete card', o, ui.armed === key ? 'danger' : '']);
   const creator = d.attribution?.[key];
   const pref = S().itemPrefs?.[`${pid}|${key}`];
+  const reviewNote = i.status === 'Ready' && M.returnedReviewNote(d.history, key);
   const reviewBox = col === 'Review' && !ext ? reviewCard(run ? { kind: S().console.active && M.sameRef(S().console.active, run) ? 'run' : 'also', ref: run, card, item: i, session: s } : { kind: 'item', card, item: i }) : '';
   openSheet(`<div class="psheethead"><b>${esc(M.itemLabel(i))}</b><small>${esc(base(card.name))} · ${esc(M.COLUMNS.find(([k]) => k === col)[1])} · ${esc(i.source)}:${i.line}${i.phase ? ` · ${esc(short(i.phase, 40))}` : ''}</small></div>
     ${creator ? `<div class="small dim">By ${esc(creatorLabel(creator))}</div>` : ''}
     ${pref?.detail ? `<details class="pdetail"><summary>Description</summary>${md(pref.detail)}</details>` : ''}
+    ${reviewNote ? `<details class="pdetail"><summary>Review note</summary>${md(reviewNote)}</details>` : ''}
     ${qs.map(questionCard).join('')}${reviewBox}
     <div class="pmenu">${entries.map(([a, l, oo = {}, cls = '']) => btn(a, l, oo, cls)).join('')}</div>`);
   sheetEl.dataset.item = `${pid}|${key}`;
@@ -756,6 +758,17 @@ async function act(a, o, b) {
       return;
 
     case 'accept': case 'sendback': return review(a === 'accept', o, b);
+    case 'returnreview': return writeCard(o.p, b, async () => {
+      const msg = await api.returnReview(o.p, o.key, draft(o.for));
+      clearDraft(o.for);
+      ui.snaps.delete(`${o.p}|${o.key}`);
+      if (M.sameRef(S().console.active, { project_id: o.p, item_id: o.key })) B.resetReview();
+      S().console = await api.getConsole();
+      B.promoteRun();
+      closeSheet();
+      toast(msg);
+      await changed(o.p);
+    });
 
     // Queue
     case 'qup': { const i = +o.i; if (i > 0) { [con.queue[i - 1], con.queue[i]] = [con.queue[i], con.queue[i - 1]]; await busy(b, () => B.saveConsole()); redraw(); } return; }

@@ -48,7 +48,7 @@ test('five tiers, escalation from details, and equivalent models on a busy provi
 
 test('wait on a pin, keep it across resets and never alter user preferences', () => {
   const c = context(), pref = Object.freeze({ agent: 'claude', model: 'special' });
-  c.limits.holds.push({ agent: 'claude' });
+  c.limits.holds.push({ agent: 'claude', until: 2000 });
   assert.equal(pick('fix typo', c, pref).agent, undefined);
   c.limits.holds = [];
   assert.equal(pick('fix typo', c, pref, { agent: 'codex' }).model, 'special');
@@ -174,7 +174,7 @@ test('ordinary queue uses the card, compatible project and per-provider defaults
   assert.equal(pick({}).model, 'opus');
   assert.equal(pick({ agent: 'claude', model: 'sonnet' }).model, 'sonnet');
   assert.equal(assigned({}, {}, settings, 'codex', c).model, 'gpt-5');
-  c.limits.holds.push({ agent: 'claude' });
+  c.limits.holds.push({ agent: 'claude', until: 2000 });
   assert.equal(pick({}).agent, undefined);
   assert.equal(pick({ agent: 'codex' }).agent, 'codex');
   assert.equal(pick({ agent: 'ollama', model: 'missing' }).agent, undefined);
@@ -322,4 +322,20 @@ test('H10: a warm weaker model never beats the best cold one, and a busy provide
   assert.equal(route(ref, null, null, c2).agent, 'codex');
   c2.warm = warmSessions([{ warm: { agent: 'claude', model: 'sonnet', mode: 'default', project_id: 'p' } }]);
   assert.deepEqual([route(ref, null, null, c2).agent, route(ref, null, null, c2).model, route(ref, null, null, c2).warm], ['claude', 'sonnet', true]);
+});
+
+test('H18: only an eligible provider can explain a wait, until its last reset', () => {
+  const c = context(), pref = { agent: 'claude' };
+  const weekly = { agent: 'claude', until: 3000 };
+  c.limits.holds = [{ agent: 'codex', until: 5000 }, weekly, { agent: 'claude', until: 2000 }];
+  for (const resolve of [() => assigned(pref, {}, {}, 'codex', c), () => pick('fix typo', c, pref)]) {
+    c.now = 1000;
+    assert.equal(resolve().hold, weekly);
+    c.now = 3000;
+    assert.equal(resolve().agent, 'claude');
+    c.busy.add('claude');
+    assert.equal(resolve().agent, undefined);
+    assert.equal(resolve().hold, undefined);
+    c.busy.clear();
+  }
 });

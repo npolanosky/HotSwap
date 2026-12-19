@@ -3,8 +3,8 @@
 // stand in its slots (static, posed like a planted cart) in name order unless pulled out:
 // a pulled-out member is an ordinary free cart until it's dropped back over its rack.
 //
-// No extra state is stored: a racked cart's saved pose is its slot, so on load a member whose
-// pose is over its rack's footprint is racked and one elsewhere is loose. The rack's place is
+// A seated cart carries a racked flag across browsers with different model preferences.
+// Older poses use the footprint to infer membership. The rack's place is
 // the group card's own `pos` (saved with `pose: null`, which also tells a placed rack from
 // the spot the folder had as a project, see create).
 //
@@ -12,7 +12,12 @@
 import * as THREE from 'three';
 import * as CANNON from 'cannon-es';
 import { Rack } from './rack.js';
+import { Dock } from './dock.js';
+import { Arcade } from './arcade.js';
+import { GameCase } from './case.js';
 import { groupTree, roundedRect, frameShape } from './groups.js';
+
+const models = new Map([['racks', Rack], ['dock', Dock], ['arcade', Arcade], ['case', GameCase]]);
 
 const MARGIN = 0.4;    // a cart this close to a rack's footprint counts as over it
 const MAT = 0.5;       // the mat's border around a rack
@@ -49,6 +54,8 @@ export class GroupRacks {
     this.nodes = new Map();
     this.items = new Map();  // top-level group key → { node, rack, holder, mat, body, pos, goal, lift, ... }
     this.on = true;
+    this.model = 'racks';
+    this.firstLayout = true;
     this.theme = { table: '#1b1f26', accent: '#6fd3c4' };
     this.needSync = false;
   }
@@ -66,6 +73,36 @@ export class GroupRacks {
   setTheme({ table, accent }) {
     this.theme = { table, accent };
     this.needSync = true;
+  }
+
+  // Keep membership when changing furniture. Only move groups whose new
+  // footprints intersect, without imparting impact velocity to their carts.
+  setModel(model) {
+    if (!models.has(model) || model === this.model) return;
+    this.model = model;
+    if (!this.active()) return;
+    this.sync({ instant: true });
+    this.makeRoom();
+  }
+
+  makeRoom() {
+    const fixed = [];
+    for (const it of this.items.values()) {
+      let x = it.goal.x, z = it.goal.z;
+      for (let pass = 0; pass < 12; pass++) {
+        const hit = fixed.map(other => this.sat(other, this.obb(it, x, z))).find(Boolean);
+        if (!hit) break;
+        x += hit.nx * (hit.depth + 0.01);
+        z += hit.nz * (hit.depth + 0.01);
+        if (pass === 11) {
+          // Trapped between neighbours. Clear the rightmost edge.
+          x += Math.max(...fixed.map(o => o.cx + Math.hypot(o.hx, o.hz))) - this.rect(it, x, z).x0 + 1;
+        }
+      }
+      if (x !== it.goal.x || z !== it.goal.z) this.placeAt(it, x, z, true);
+      fixed.push(this.obb(it, x, z));
+    }
+    for (const it of this.items.values()) this.clear(it);
   }
 
   /** Switch the racks style on (every member goes into its rack) or off (racked carts are
@@ -87,6 +124,7 @@ export class GroupRacks {
       }
     }
     this.sync();
+    if (on) this.makeRoom();
   }
 
   /** The top-level group a card is in, if it's a group on this board. */
@@ -138,6 +176,10 @@ export class GroupRacks {
     }
     if (on) {
       for (const n of this.nodes.values()) if (!n.parent && this.shown(n)) this.syncOne(n, carts, instant);
+      if (this.firstLayout && this.items.size) {
+        this.firstLayout = false;
+        this.makeRoom();
+      }
     }
     // Members of a hidden group are judged when it's shown again.
     for (const c of carts) if (!this.memberOf(c.card)) c.rackNew = false;
@@ -157,8 +199,8 @@ export class GroupRacks {
     const pending = all.filter((c) => c.rackNew);
     if (pending.length) {
       // As if every member were in (hidden ones too: their slots may have been shown when saved).
-      if (!it.rack) this.build(it, tiers, keys.map((k) => all.filter((c) => c.card.parent === k).length), cols);
-      for (const c of pending) c.racked = it.fresh || !c.hasPos || this.inside(it, c.pbody.position.x, c.pbody.position.z);
+      if (!it.rack) this.build(it, tiers, tiers.map(t => this.cellsFor(t, all.filter(c => c.card.parent === t.key), cols).length), cols);
+      for (const c of pending) c.racked = it.fresh || !c.hasPos || (!it.fall && c.card.racked) || this.inside(it, c.pbody.position.x, c.pbody.position.z);
     }
     // Each tier's cells, row by row: the saved order (D22) or name order, with empty cells.
     const rows = tiers.map((t, i) => this.cellsFor(t, mem.filter((c) => c.racked && c.card.parent === keys[i]), cols));
@@ -233,12 +275,13 @@ export class GroupRacks {
   build(it, tiers, counts, cols = 0) {
     const zones = this.b.zones;
     const spec = tiers.map((t, i) => ({ key: t.key, label: t.key.split('/').pop(), count: counts[i], color: zones.colorOf(t) }));
-    const sig = JSON.stringify([spec.map((s) => [s.key, s.count, s.color.getHex()]), this.theme, cols]);
+    const sig = JSON.stringify([this.model, spec.map((s) => [s.key, s.count, s.color.getHex()]), this.theme, cols]);
     if (sig === it.sig) return;
     const grew = it.rack && (counts.some((c, i) => c > (it.counts?.[i] ?? 0)) || tiers.length > it.counts.length);
     const { W, D, H } = this.b.dims();
     if (it.rack) { it.rack.object.removeFromParent(); it.rack.dispose(); }
-    const rack = new Rack({ tiers: spec, dims: { W, D, H }, theme: { ...this.theme, ink: '#16181c' }, cols });
+    const Model = models.get(this.model);
+    const rack = new Model({ tiers: spec, dims: { W, D, H }, theme: { ...this.theme, ink: '#16181c' }, cols });
     rack.object.userData.rackKey = it.key;
     it.tiltG.add(rack.object);
     it.rack = rack; it.sig = sig; it.counts = counts;
@@ -254,7 +297,9 @@ export class GroupRacks {
     // A solid plinth under the whole footprint: thin boards alone let a hard throw tunnel
     // into the rack. Racked carts overlap it, but static bodies don't collide with each other.
     const { w, d } = rack.size;
-    body.addShape(new CANNON.Box(new CANNON.Vec3(w / 2, PLINTH / 2, d / 2)), new CANNON.Vec3(0, PLINTH / 2, -d / 2));
+    const { front, back } = rack.plinth ?? { front: 0, back: -d };
+    body.addShape(new CANNON.Box(new CANNON.Vec3(w / 2, PLINTH / 2, (front - back) / 2)),
+      new CANNON.Vec3(0, PLINTH / 2, (front + back) / 2));
     this.b.world.addBody(body);
     this.apply(it);
     if (grew && it.placed) this.clear(it);

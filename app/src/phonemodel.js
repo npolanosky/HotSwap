@@ -172,6 +172,10 @@ export function hotProjects({ cards, console: con, questions, sessions }, max = 
   return [...ids].filter((id) => cards.has(id));
 }
 
+export function returnedReviewNote(history, key) {
+  return history?.findLast((h) => h.item_id === key && h.actor === 'me' && h.tried.startsWith('Returned to To do: '))?.outcome;
+}
+
 /** The projects list: real projects (not groups or the Sandbox case), filtered by `query`,
  *  those with something going on first, then by last activity. */
 export function projectList(cards, { query = '', busy = new Set(), hidden = false, sandbox = null } = {}) {

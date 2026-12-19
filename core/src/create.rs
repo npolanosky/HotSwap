@@ -39,6 +39,20 @@ pub fn create(root: &Path, p: &NewProject) -> Result<(String, PathBuf), String> 
     create_in(root, p, &crate::scan::groups())
 }
 
+/// The Sandbox case folder (`<root>/Sandbox`), made on first use. Returns its board name.
+pub fn ensure_sandbox(root: &Path) -> Result<String, String> {
+    if let Ok(rd) = fs::read_dir(root) {
+        for e in rd.flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if crate::scan::is_sandbox(&n) && e.path().is_dir() {
+                return Ok(n);
+            }
+        }
+    }
+    fs::create_dir(root.join("Sandbox")).map_err(|e| format!("couldn't create the Sandbox folder: {e}"))?;
+    Ok("Sandbox".into())
+}
+
 /// `create` with the groups given rather than the process-wide ones.
 pub fn create_in(root: &Path, p: &NewProject, groups: &std::collections::BTreeSet<String>) -> Result<(String, PathBuf), String> {
     let name = check_name(p.name)?;
@@ -325,5 +339,15 @@ mod tests {
         }
         assert!(create(&root, &np("toy", Some("Other"))).is_err());
         assert!(create(&root, &np("toy", Some("Sandbox"))).is_err()); // no case folder here
+    }
+
+    #[test]
+    fn ensure_sandbox_makes_it_once() {
+        let root = std::env::temp_dir().join(format!("hs-ensure-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        assert_eq!(ensure_sandbox(&root).unwrap(), "Sandbox");
+        assert_eq!(ensure_sandbox(&root).unwrap(), "Sandbox");
+        fs::remove_dir_all(&root).unwrap();
     }
 }

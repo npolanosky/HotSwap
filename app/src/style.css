@@ -709,7 +709,7 @@ body.mobile #layout { grid-template-columns: 1fr; }
 body.mobile #bar { gap: 6px; padding: 0 8px; }
 body.mobile #bar h1 { font-size: 12px; margin-right: 2px; }
 body.mobile #activeFilter { max-width: 7.5em; }
-body.mobile #serviceBars, body.mobile #newBtn, body.mobile #count, body.mobile #usagePanel { display: none; }
+body.mobile #serviceBars, body.mobile #newBtn, body.mobile #sandboxBtn, body.mobile #count, body.mobile #usagePanel { display: none; }
 body.mobile #search { flex: 1; width: auto; min-width: 0; }
 body.mobile #bar button { min-height: 44px; }
 body.mobile #mlist .mrow, body.mobile #mlist .mghead { display: grid; grid-template-columns: 14px 1fr auto; gap: 2px 10px; align-items: center; width: 100%; text-align: left; padding: 11px 10px; min-height: 48px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin: 0 0 6px; color: var(--ink); font: inherit; }
@@ -1097,3 +1097,15 @@ ul.assets { list-style: none; margin: 0; padding: 0; display: grid; grid-templat
 .assetbox { max-width: min(90vw, 900px); }
 .assetbox img { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto 10px; }
 .assetbox pre { max-height: 60vh; overflow: auto; white-space: pre-wrap; }
+.msearch { margin-left: auto; order: 9; min-width: 180px; font-size: 14px; }
+
+/* Multi-select in the kanban (D123) */
+li.card.msel { border-color: var(--accent) !important; box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent); }
+.marquee { position: fixed; z-index: 70; pointer-events: none; border: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.ghost[data-count]::after { content: attr(data-count); position: absolute; top: -8px; right: -8px; min-width: 20px; padding: 1px 6px; border-radius: 10px; background: var(--accent); color: #000; font-size: 12px; font-weight: 700; text-align: center; }
+.msbar { position: sticky; bottom: 0; align-self: center; display: flex; gap: 6px; align-items: center; margin: 0 auto 10px; padding: 6px 10px; border: 1px solid var(--accent); border-radius: 8px; background: var(--panel2); box-shadow: 0 6px 20px #000a; z-index: 5; width: max-content; }
+.msbar span { color: var(--accent); font-weight: 600; margin-right: 4px; }
+.kanban { user-select: none; }
+.cattachbox { margin-bottom: 8px; }
+.cattach { list-style: none; margin: 6px 0 0; padding: 0; }
+.cattach li { display: flex; gap: 6px; align-items: center; }

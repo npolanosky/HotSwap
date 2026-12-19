@@ -67,6 +67,7 @@ export const api = {
   setNextStep: (id, text) => invoke('set_next_step', { id, text }),
   setHidden: (id, hidden) => invoke('set_hidden', { id, hidden }),
   createProject: (req) => invoke('create_project', { req }),
+  ensureSandbox: () => invoke('ensure_sandbox'),
   /** `action`: promote · demote · rename (with `name`). Agents working there are told the new path. */
   moveProject: (id, action, name = null) => invoke('move_project', { id, action, name }),
   setColor: (ids, color) => invoke('set_color', { ids, color }),
@@ -90,6 +91,7 @@ export const api = {
   startSide: (req) => invoke('start_side', { req }),
   setItemTitle: (change) => invoke('set_item_title', { change }),
   reviewItem: (r) => invoke('review_item', { r }),
+  returnReview: (project_id, item_key, note) => invoke('return_review', { r: { project_id, item_key, note } }),
   setActivePhase: (change) => invoke('set_active_phase', { change }),
   editPhase: (action, change) => invoke('edit_phase', { action, change }),
   /** A terminal on an agent's tmux window (D38). `onEvent` gets output as a Uint8Array, or `{ end: true }`. */

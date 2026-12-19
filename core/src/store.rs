@@ -32,6 +32,9 @@ pub struct ProjectMeta {
     pub pos: Option<[f32; 2]>,
     /// Full resting pose `[x, y, z, qx, qy, qz, qw]` (stacked or fallen carts); wins over `pos`.
     pub pose: Option<[f32; 7]>,
+    /// Seated in the parent group, even if another browser uses a shallower model.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub racked: bool,
     /// A group: its subfolders are listed as the projects (see `scan`). Only for top-level
     /// folders and the direct subfolders of a group.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -241,6 +244,13 @@ pub struct HistoryEntry {
     pub link: Option<String>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct HistoryMove {
+    project_id: String,
+    from_item: String,
+    to_item: String,
+}
+
 /// A folder typed or pasted as text, cleaned up (D29): surrounding spaces and one pair of quotes
 /// (`"/my projects"`, as a shell or a file manager shows it) go, and `\ ` (a shell-escaped space)
 /// becomes a space. Spaces inside the name are fine and kept.
@@ -436,6 +446,14 @@ impl Store {
         writeln!(f, "{line}")
     }
 
+    /// Attach existing history to the card's new key without rewriting concurrent CLI logs.
+    pub fn move_item_history(&self, project_id: &str, from: &str, to: &str) -> io::Result<()> {
+        if !self.history().iter().any(|entry| entry.project_id == project_id && entry.item_id.as_deref() == Some(from)) {
+            return Ok(());
+        }
+        self.append_line("history.jsonl", &HistoryMove { project_id: project_id.into(), from_item: from.into(), to_item: to.into() })
+    }
+
     fn append_line(&self, file: &str, value: &impl Serialize) -> io::Result<()> {
         let line = serde_json::to_string(value).map_err(io::Error::other)?;
         let mut f = OpenOptions::new().create(true).append(true).open(self.dir.join(file))?;
@@ -498,7 +516,19 @@ impl Store {
         let Ok(text) = fs::read_to_string(self.history_path()) else {
             return Vec::new();
         };
-        text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
+        let mut entries: Vec<HistoryEntry> = Vec::new();
+        for line in text.lines() {
+            if let Ok(entry) = serde_json::from_str::<HistoryEntry>(line) {
+                entries.push(entry);
+            } else if let Ok(moved) = serde_json::from_str::<HistoryMove>(line) {
+                for entry in &mut entries {
+                    if entry.project_id == moved.project_id && entry.item_id.as_ref() == Some(&moved.from_item) {
+                        entry.item_id = Some(moved.to_item.clone());
+                    }
+                }
+            }
+        }
+        entries
     }
 }
 

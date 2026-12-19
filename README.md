@@ -64,6 +64,8 @@ To install Hot Swap as a web app, open its HTTPS address and sign in. Use **Inst
 
 ## Plan format
 
+[The workflow charts](docs/workflow.md) show how a card moves from To do to Done.
+
 [The plan template](docs/plan-template.md) describes the `plan/` layout Hot Swap reads and writes (`PLAN.md` with phases and items, `PROGRESS.md`, `decisions/`). Other checklist files work too.
 
 ## Build from source

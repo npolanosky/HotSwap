@@ -35,10 +35,15 @@ export function classify(ref, pref) {
 // Relative costs in percentage points of a five-hour window. Reserve more for
 // long runs. Weekly budgets cover more work but can independently veto a start.
 const cost = [0.5, 1, 3, 8, 15];
+// The snapshot can cross a reset during dispatch. Both windows must clear.
+function providerHold(agent, ctx) {
+  return ctx.limits.holds.reduce((last, h) =>
+    h.agent === agent && h.until > ctx.now && (!last || h.until > last.until) ? h : last, null);
+}
+
 function pressure(agent, tier, ctx) {
   if (agent === 'ollama') return 0;
   const { limits, usage, now } = ctx;
-  if (limits.holds.some(h => h.agent === agent)) return Infinity;
   const guard = limits.guard;
   const cap = guard.enabled && !(guard.resume_until > now) ? guard.threshold : 100;
   const u = usage?.[agent];
@@ -130,8 +135,10 @@ export function assigned(pref, project, settings, fallback, ctx) {
   const pick = selection(pref, project, settings, fallback);
   const { agent, model } = pick;
   if (full(ctx, agent)) return { full: true };
-  if (!ctx.available.has(agent) || ctx.limits.holds.some(h => h.agent === agent) ||
+  if (!ctx.available.has(agent) ||
       occupiedModel(ctx, agent, model) || ctx.failed.has(agent + '/' + model)) return {};
+  const hold = providerHold(agent, ctx);
+  if (hold) return { hold };
   if (ctx.pausedRuns?.size && !Number.isFinite(pressure(agent, 0, ctx))) return {};
   if (agent === 'ollama' && !ctx.models.ollama.some(m => !model || m.id === model)) return {};
   return pick;
@@ -154,7 +161,7 @@ export function route(ref, pref, project, ctx) {
   if (full(ctx)) return { tier: tiers[tier], pinned: (pref?.agent || pref?.model ? pref : project)?.agent || null, full: true };
   const pin = pref?.agent || pref?.model ? pref : project;
   const choices = [];
-  let atCap = false;
+  let atCap = false, hold = null;
   // D85: the owner's hierarchy for this tier. A pinned agent is used wherever it sits.
   const row = levels(ctx.hierarchy, tiers[tier]);
   for (const agent of AGENTS) {
@@ -173,6 +180,11 @@ export function route(ref, pref, project, ctx) {
       const warm = warmIds.has(model);
       // A warm hand-over is checked like a pinned model: it adds no session, only its own work.
       if (occupiedModel(ctx, agent, pin?.model ?? (warm ? model : undefined))) continue;
+      const blocked = providerHold(agent, ctx);
+      if (blocked) {
+        if (!hold || blocked.until < hold.until) hold = blocked;
+        continue;
+      }
       let score = pressure(agent, tier, ctx) + (paced(agent, tier, ctx) ? 0 : Infinity);
       // D102: keep a project's run of tasks on the provider that did its last one (a warm
       // session already says so).
@@ -189,7 +201,7 @@ export function route(ref, pref, project, ctx) {
   const best = choices.sort((a, b) => a.level - b.level || a.score - b.score)[0];
   if (best) delete best.level;
   if (best && !best.warm) delete best.warm;
-  return { tier: tiers[tier], ...best, ...(!best && atCap ? { full: true } : {}), pinned: pin?.agent || pin?.model || null };
+  return { tier: tiers[tier], ...best, ...(!best && atCap ? { full: true } : !best && hold ? { hold } : {}), pinned: pin?.agent || pin?.model || null };
 }
 
 // H10: per project, the agent/model of each finished session the backend says could take a task

@@ -199,6 +199,12 @@ fn create_project(app: State<'_, App>, req: CreateReq) -> Res<String> {
     hotswap_core::create::create(&app.root, &p).map(|(key, _)| key)
 }
 
+/// The Sandbox case, made if the projects folder has none (the top bar's Sandbox button).
+#[tauri::command]
+fn ensure_sandbox(app: State<'_, App>) -> Res<String> {
+    hotswap_core::create::ensure_sandbox(&app.root)
+}
+
 #[derive(Serialize)]
 struct Moved {
     /// The project's new board name.
@@ -381,6 +387,8 @@ struct Pos {
     z: f32,
     /// `[x, y, z, qx, qy, qz, qw]` when the cart is stacked or tipped.
     pose: Option<[f32; 7]>,
+    #[serde(default)]
+    racked: bool,
 }
 
 #[tauri::command]
@@ -390,6 +398,7 @@ fn save_layout(app: State<'_, App>, positions: Vec<Pos>) -> Res<()> {
         if let Some((_, meta)) = store.by_id_mut(&p.id) {
             meta.pos = Some([p.x, p.z]);
             meta.pose = p.pose;
+            meta.racked = p.racked;
         }
     }
     store.save().map_err(err)
@@ -747,7 +756,16 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         }
         let (name, meta) = store.by_id(&active.project_id).ok_or("unknown project")?;
         let agent = req.agent.key();
-        let earlier = active.item_id.as_ref().map(|i| earlier_work(&store.history(), &active.project_id, i)).unwrap_or_default();
+        let history = store.history();
+        let mut earlier = active.item_id.as_ref().map(|i| earlier_work(&history, &active.project_id, i, true)).unwrap_or_default();
+        if let Some(batch) = &active.squad {
+            for key in batch.items.iter().filter_map(|i| i.item_id.as_deref()).filter(|key| Some(*key) != active.item_id.as_deref()) {
+                let work = earlier_work(&history, &active.project_id, key, true);
+                if !work.is_empty() {
+                    earlier.push_str(&format!("\n\nContext for squad item {key}:\n{work}"));
+                }
+            }
+        }
         let detail = active.item_id.as_ref().and_then(|i| store.state.item_prefs.get(&format!("{}|{i}", active.project_id))).and_then(|p| p.detail.clone());
         let detail = match (detail, earlier.is_empty()) {
             (d, true) => d,
@@ -1726,19 +1744,38 @@ fn set_model_excluded(app: State<'_, App>, agent: String, model: String, exclude
     Ok(())
 }
 
+const RETURNED_TO_TODO: &str = "Returned to To do: ";
+
+fn start_entry(h: &HistoryEntry) -> bool {
+    h.actor == "me" && h.link.as_deref().is_some_and(|link| link.starts_with("tmux "))
+}
+
 /// What was logged on a card before (its handoffs, sent-backs, reopenings), newest last, so a
 /// run on a reopened card starts with the earlier context (D19). Empty if there is none.
-fn earlier_work(history: &[HistoryEntry], project_id: &str, item_key: &str) -> String {
+fn earlier_work(history: &[HistoryEntry], project_id: &str, item_key: &str, full_review_note: bool) -> String {
     let cut = |s: &str| -> String { let t: String = s.chars().take(400).collect(); if t.len() < s.len() { format!("{t}…") } else { t } };
-    let mine: Vec<&HistoryEntry> = history.iter().filter(|h| h.project_id == project_id && h.item_id.as_deref() == Some(item_key)).collect();
+    let same_item = |h: &&HistoryEntry| h.project_id == project_id && h.item_id.as_deref() == Some(item_key);
+    let newest_note = history.iter().filter(same_item).rev()
+        .find(|h| start_entry(h) || (h.actor == "me" && h.tried.starts_with(RETURNED_TO_TODO)))
+        .filter(|h| full_review_note && !start_entry(h) && !h.outcome.is_empty());
+    let mine: Vec<&HistoryEntry> = history.iter().filter(same_item).filter(|h| !start_entry(h)).collect();
     let skip = mine.len().saturating_sub(6);
-    let lines: Vec<String> = mine[skip..].iter().map(|h| {
+    let last_handoff = mine.iter().rposition(|h| h.actor != "me");
+    let lines: Vec<String> = mine.iter().enumerate().filter(|(i, _)| *i >= skip || Some(*i) == last_handoff).map(|(_, h)| {
         let mut l = format!("- {}: {}", h.at.get(..10).unwrap_or(&h.at), cut(&h.tried));
-        if !h.outcome.is_empty() { l.push_str(&format!(" → {}", cut(&h.outcome))); }
+        if !h.outcome.is_empty() && !newest_note.is_some_and(|note| std::ptr::eq(note, *h)) { l.push_str(&format!(" → {}", cut(&h.outcome))); }
         if !h.next.is_empty() { l.push_str(&format!(" (next: {})", cut(&h.next))); }
+        if let Some(link) = &h.link { l.push_str(&format!(" [{}]", cut(link))); }
         l
     }).collect();
-    if lines.is_empty() { String::new() } else { format!("Earlier work on this card (Hot Swap's log, oldest first; the plan/ files have the detail):\n{}", lines.join("\n")) }
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut context = format!("Earlier work on this card (Hot Swap's log, oldest first):\n{}", lines.join("\n"));
+    if let Some(note) = newest_note {
+        context.push_str(&format!("\n\nReview note for the next run:\n{}", note.outcome));
+    }
+    context
 }
 
 /// The earlier cards a card follows (D87), nearest first, each with its last few log lines, so
@@ -1756,7 +1793,7 @@ fn linked_work(store: &Store, dir: &std::path::Path, project_id: &str, item_key:
             Some(i) => format!("- {k}: {} ({:?})", i.title, i.status),
             None => format!("- {k} (no longer in the plan)"),
         };
-        let log = earlier_work(&history, project_id, k);
+        let log = earlier_work(&history, project_id, k, false);
         let log: Vec<&str> = log.lines().skip(1).collect(); // drop its heading
         let tail = log[log.len().saturating_sub(3)..].iter().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n");
         if tail.is_empty() { head } else { format!("{head}\n{tail}") }
@@ -1964,6 +2001,7 @@ fn follow_id(store: &mut hotswap_core::Store, project_id: &str, source: &str, ol
     let (from, to) = (format!("{source}#{old}"), format!("{source}#{new}"));
     hotswap_core::links::rename(store.dir(), project_id, &from, &to, &now_utc()).map_err(err)?;
     hotswap_core::attach::rename_item(store.dir(), project_id, &from, &to, &now_utc()).map_err(err)?;
+    store.move_item_history(project_id, &from, &to).map_err(err)?;
     let st = &mut store.state;
     let mut hit = false;
     let new_key = format!("{project_id}|{to}");
@@ -2259,6 +2297,111 @@ struct ItemReview {
     session_id: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct ReturnReview {
+    project_id: String,
+    item_key: String,
+    note: String,
+}
+
+/// Set aside a reviewed card until the owner chooses to start it again.
+#[tauri::command]
+fn return_review(app: State<'_, App>, r: ReturnReview) -> Res<String> {
+    let mut store = app.store.lock().map_err(err)?;
+    if STARTING.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("Start in progress, try again".into());
+    }
+    return_review_item(&mut store, &app.root, &r)
+}
+
+fn return_review_item(store: &mut Store, root: &std::path::Path, r: &ReturnReview) -> Res<String> {
+    let (name, meta) = store.by_id(&r.project_id).ok_or("unknown project")?;
+    if meta.external {
+        return Err(format!("{name} is marked external: Hot Swap won't write to it"));
+    }
+    let (source, id) = r.item_key.split_once('#').ok_or("select a plan item in Review")?;
+    let dir = root.join(name);
+    let item = records::read(&dir).items.into_iter()
+        .find(|i| i.source == source && i.id == id).ok_or("card no longer found in the plan")?;
+    let matches = |a: &QueueRef| a.project_id == r.project_id && a.item_id.as_deref() == Some(r.item_key.as_str());
+    let matches_single = |a: &QueueRef| matches(a) && a.squad.is_none();
+    let st = &store.state;
+    let run = st.active.iter().chain(&st.also).filter(|a| matches_single(a)).find_map(|a| a.run.as_ref());
+    let history = store.history();
+    let handed_off = run.is_some_and(|run| {
+        let since = run.sent_back_at.as_ref().unwrap_or(&run.started_at);
+        history.iter().any(|h| h.project_id == r.project_id && h.item_id.as_deref() == Some(r.item_key.as_str()) && h.actor != "me" && &h.at >= since)
+    });
+    let ended = !handed_off && run.is_some_and(|run| {
+        let since = run.sent_back_at.as_ref().unwrap_or(&run.started_at);
+        let age = hotswap_core::store::parse_utc(&now_utc()).unwrap_or_default()
+            - hotswap_core::store::parse_utc(since).unwrap_or_default();
+        age >= 60 && run.pane.as_ref().is_none_or(|pane| {
+            !hotswap_core::sessions::list(root, 0).iter().any(|s| s.pane.as_ref().is_some_and(|p| &p.id == pane))
+        })
+    });
+    if !match item.status {
+        records::Status::Review => run.is_none() || handed_off || ended,
+        records::Status::InProgress => handed_off || ended,
+        _ => false,
+    } {
+        return Err("The card is no longer waiting for review".into());
+    }
+    let squad = hotswap_core::squad::Squad::new(store.dir(), &r.project_id, &dir);
+    if squad.tickets().iter().any(|t| matches!(t.stage.as_str(), "running" | "review")
+        && t.item_id.as_deref().is_some_and(|key| key == r.item_key || key == id))
+    {
+        return Err("Resolve the card's squad ticket first".into());
+    }
+    let link = store.reviews().iter().rev()
+        .find(|s| s.project_id == r.project_id && s.item == r.item_key)
+        .and_then(|s| s.review.base.as_ref().zip(s.review.head.as_ref()))
+        .filter(|(base, head)| base != head)
+        .map(|(base, head)| format!("{base}..{head}"));
+    let entry = HistoryEntry {
+        at: now_utc(), actor: "me".into(), project_id: r.project_id.clone(), item_id: Some(r.item_key.clone()),
+        tried: format!("{RETURNED_TO_TODO}{}", item.title), outcome: r.note.trim().into(), next: String::new(), link,
+    };
+    let previous = store.state.clone();
+    let st = &mut store.state;
+    if st.active.as_ref().is_some_and(matches_single) { st.active = None; }
+    st.also.retain(|a| !matches_single(a));
+    st.queue.retain_mut(|a| {
+        if a.project_id != r.project_id { return true; }
+        let Some(batch) = &mut a.squad else { return !matches(a); };
+        let before = batch.items.len();
+        batch.items.retain(|i| i.item_id.as_deref() != Some(r.item_key.as_str()));
+        if batch.items.len() == before { return true; }
+        let Some(first) = batch.items.first() else { return false; };
+        if a.item_id.as_deref() == Some(r.item_key.as_str()) {
+            a.item_id = first.item_id.clone();
+            a.label = first.label.clone();
+        }
+        true
+    });
+    if st.undo.as_ref().is_some_and(|(a, _)| matches_single(a)) { st.undo = None; }
+    if let Err(e) = store.save() {
+        store.state = previous;
+        return Err(err(e));
+    }
+    let change = records::set_status(&dir, source, id, item.line, records::Status::Ready, None);
+    if let Err(e) = change {
+        store.state = previous;
+        store.save().map_err(|rollback| format!("{e}; couldn't restore the console: {rollback}"))?;
+        return Err(err(e));
+    }
+    if let Err(e) = store.append_history(&entry) {
+        store.state = previous;
+        let console = store.save();
+        let plan = records::set_status(&dir, source, id, item.line, item.status, None);
+        if let Err(rollback) = console { return Err(format!("{e}; couldn't restore the console: {rollback}")); }
+        if let Err(rollback) = plan { return Err(format!("{e}; couldn't restore the plan: {rollback}")); }
+        return Err(err(e));
+    }
+    hotswap_core::chat::event(store.dir(), &r.project_id, "hotswap", &format!("Returned {id} to To do"), false);
+    Ok(format!("{id} moved to To do{}", if entry.outcome.is_empty() { "." } else { " with your note." }))
+}
+
 /// Review a plan item in Review that has no run of its own (a squad item the lead merged):
 /// Accept ticks it Done and commits that line (D19); Send back puts it In progress and gives
 /// the note to the session. Both are logged.
@@ -2368,6 +2511,59 @@ fn add_history(app: State<'_, App>, entry: NewEntry) -> Res<HistoryEntry> {
 #[cfg(test)]
 mod routing_tests {
     use super::*;
+
+    #[test]
+    fn returned_review_keeps_its_note_and_handoff_when_started_later() {
+        let dir = std::env::temp_dir().join(format!("hotswap-return-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join("plan")).unwrap();
+        let plan = repo.join("plan/PLAN.md");
+        std::fs::write(&plan, "## A\n- [ ] (review) A1 Reviewed\n- [ ] (review) A2 Plan only\n## B\n- [ ] B1 Other\n").unwrap();
+        let mut store = Store::open(&dir.join("data")).unwrap();
+        store.sync_projects(["repo"]);
+        let id = store.state.projects["repo"].id.clone();
+        let key = "plan/PLAN.md#A1";
+        let reviewed: QueueRef = serde_json::from_value(serde_json::json!({
+            "project_id":id, "item_id":key, "run":{
+                "agent":"codex", "mode":"default", "target":"test", "started_at":"2026-12-18T10:00:00Z"
+            }
+        })).unwrap();
+        let other = QueueRef { item_id: Some("plan/PLAN.md#B1".into()), ..reviewed.clone() };
+        store.state.active = Some(other.clone());
+        store.state.also.push(reviewed.clone());
+        store.state.queue.push(QueueRef { run: None, ..reviewed });
+        store.append_history(&HistoryEntry {
+            at: "2026-12-18T10:00:01Z".into(), project_id: id.clone(), item_id: Some(key.into()),
+            actor: "codex".into(), tried: "Fixed the cache".into(), outcome: "Tests passed".into(),
+            next: "Try with a cold cache".into(), link: Some("abc123..def456".into()),
+        }).unwrap();
+        let note = format!("{}\nVerify with a cold cache.", "Context ".repeat(60));
+        let request = ReturnReview { project_id: id.clone(), item_key: key.into(), note: note.clone() };
+        return_review_item(&mut store, &dir, &request).unwrap();
+        assert!(return_review_item(&mut store, &dir, &request).is_err());
+        let mut store = Store::open(store.dir()).unwrap();
+        assert_eq!(store.state.active, Some(other));
+        assert!(store.state.also.is_empty() && store.state.queue.is_empty());
+        assert!(std::fs::read_to_string(&plan).unwrap().contains("- [ ] A1 Reviewed\n"));
+        let history = store.history();
+        assert_eq!(history.len(), 2);
+        let context = earlier_work(&history, &id, key, true);
+        assert!(context.contains("Fixed the cache → Tests passed (next: Try with a cold cache) [abc123..def456]"));
+        assert!(context.contains(&note));
+        assert!(earlier_work(&history, "other-project", key, true).is_empty());
+
+        // Renumbering a card must carry its note and its older handoff together.
+        follow_id(&mut store, &id, "plan/PLAN.md", "A1", "B2").unwrap();
+        assert_eq!(earlier_work(&store.history(), &id, "plan/PLAN.md#B2", true), context);
+        assert!(earlier_work(&store.history(), &id, key, true).is_empty());
+
+        let plan_only = ReturnReview { project_id: id, item_key: "plan/PLAN.md#A2".into(), note: String::new() };
+        return_review_item(&mut store, &dir, &plan_only).unwrap();
+        assert!(std::fs::read_to_string(&plan).unwrap().contains("- [ ] A2 Plan only\n"));
+        assert!(store.history().last().unwrap().outcome.is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn follow_up_prompt_carries_the_linked_cards_work() {

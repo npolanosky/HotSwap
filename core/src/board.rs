@@ -39,6 +39,7 @@ pub struct Card {
     pub external: bool,
     pub pos: Option<[f32; 2]>,
     pub pose: Option<[f32; 7]>,
+    pub racked: bool,
     pub last_handoff: Option<HistoryEntry>,
     /// The Sandbox case (opens the sandbox board).
     pub case: bool,
@@ -134,6 +135,7 @@ pub fn build(store: &mut Store, root: &Path) -> io::Result<Vec<Card>> {
                     external: meta.external,
                     pos: meta.pos,
                     pose: meta.pose,
+                    racked: meta.racked,
                     name: e.name,
                     path: e.path,
                     shell: override_shell.unwrap_or(e.shell),
