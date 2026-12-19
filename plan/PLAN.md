@@ -218,4 +218,4 @@ Done when:
 Done when:
 
 - [x] I1 confirm standalone mac/linux build still work
-- [ ] (review) I2 set up github CI or look into compiling locally if that is allowed
+- [ ] I2 set up github CI or look into compiling locally if that is allowed

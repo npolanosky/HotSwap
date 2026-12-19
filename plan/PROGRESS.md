@@ -1,5 +1,17 @@
 # Progress
 
+## 2026-12-19 D120 Broad search (sent back)
+
+- Search is now strict first (every word), then broad when fewer than 3 cards or entries match, or when "More results" is pressed beside the box: any word counts, a word may start or be started by a text word (racks/rack) or be one edit off (swaped/swapped), best matches first. A dim "any word" note shows while broad. Logic in app/src/cardsearch.js (`search`, `score`), which now also feeds the History list.
+- 85 JS tests (new broad and fallback cases) and the Vite build pass. Not driven in a browser.
+- Handoff for Review. Uncommitted.
+
+## 2026-12-19 Deploy of c1db89e (side task)
+
+- Committed the accepted-but-uncommitted work (D118 review returns, D119 workflow docs, D120 card search, D121 card attachments, D122 Sandbox button, D123 multi-select, C6 storage models, H18 limit guard) as c1db89e after checks passed: 145 Rust core tests (one ignored), 82 JS tests, Vite build.
+- Published via tools/web/publish.sh as release 0.7.5+20261219232824.c1db89e (clean tree); auto-update switched the server's `current` symlink to it and latest.json/release.json confirm the commit.
+- Rollback: switch to the previous release (0.7.5+20261219223840.5fd4210) in Settings › About › Server. This log entry is uncommitted.
+
 ## 2026-12-19 D121 Attach files from the card description editor
 
 - Finding: attachments (G10) worked only from the project window's Assets tab; the card's Description dialog (right-click › Description & agent) had no way in, so paste/drop/attach there did nothing. Now that dialog has an Attach files… button (plus From host PC… in a browser), paste and drop onto the description box, and a list of the card's files with remove. Files upload at once to that card (not on Save). New app/src/cardattach.js reusing assets.js helpers; small hooks in main.js and style.css.

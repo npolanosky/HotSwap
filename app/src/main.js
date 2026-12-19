@@ -25,7 +25,7 @@ import { mountCardAttach } from './cardattach.js';
 import { mcpSettingsHtml, wireMcpSettings, mountMcpProject } from './mcp.js';
 import { mountTerms, focusedTerm, sweepTerms, onViewEnd, resetPane } from './term.js';
 import { Board, SHELL_COLORS, DEFAULT_VIEW, TILT } from './board.js';
-import { cardMatches, historyMatches } from './cardsearch.js';
+import { search, cardText, historyText } from './cardsearch.js';
 import { mountMultiSelect, paintSelection, cardKeys, inOrder } from './multisel.js';
 import { THEMES, themeById, applyTheme } from './themes.js';
 import { ACTIONS, MOUSE, combo, bindings, keymap, overridesFrom, pretty } from './keys.js';
@@ -81,6 +81,7 @@ const state = {
   noteOpen: false,      // kanban History tab: notes form shown
   unfolded: new Set(),  // agent thread messages whose fold was toggled (session|at|length)
   modalQuery: '',       // D120: search in the project window (cards and history)
+  modalMore: false,     // D120: "More results": any word counts, not all
   msel: new Set(),      // kanban cards picked together (D123): item keys
   mselProject: null,    // the project those keys belong to
   modalTab: 'board',    // kanban window tab: board | history | assets | agents
@@ -1223,6 +1224,7 @@ function editNext() {
 function openModal() {
   if (!state.selected) return;
   state.modalQuery = '';
+  state.modalMore = false;
   state.shellPanes = {}; // ask again: a shell you exited is gone, and its window may have moved
   state.modal = true;
   $('#modal').classList.add('open');
@@ -1287,7 +1289,11 @@ function renderModalNow() {
   // leaves its waiting session a standalone card instead of hiding the prompt.
   const mq = state.modalQuery;
   // Searching looks across every phase; Decisions stay visible as always.
-  const shown = all.filter((i) => columnOf(i, ticketFor(squad, i)) === 'Decisions' || (mq ? cardMatches(i, itemKey(i), d?.history, mq) : filter === 'all' || i.phase === (filter === 'active' ? p.name : filter)));
+  const cs = search(all, (i) => cardText(i, itemKey(i), d?.history), mq, state.modalMore);
+  const hs = search([...(d?.history ?? [])].reverse(), historyText, mq, state.modalMore);
+  const hits = new Set(cs.hits);
+  const shown = all.filter((i) => columnOf(i, ticketFor(squad, i)) === 'Decisions' || (mq ? hits.has(i) : filter === 'all' || i.phase === (filter === 'active' ? p.name : filter)));
+  const live = state.modalTab === 'history' ? hs : cs;
   const locked = card.external;
   const phases = r?.phases ?? [];
   const target = addTarget(r, filter, p);
@@ -1338,7 +1344,7 @@ function renderModalNow() {
         <button data-mtab="history" class="${state.modalTab === 'history' ? 'on' : ''}">History</button>
         <button data-mtab="assets" class="${state.modalTab === 'assets' ? 'on' : ''}" title="Files and images attached to cards, for reference">Assets</button>
         <button data-mtab="agents" id="modalAgentsTab" class="${state.modalTab === 'agents' ? 'on' : ''}">Terminal</button>
-        ${state.modalTab === 'board' || state.modalTab === 'history' ? `<input type="search" id="mSearch" class="msearch" placeholder="Search cards and history" value="${esc(mq)}" autocomplete="off" aria-label="Search cards and history">` : ''}
+        ${state.modalTab === 'board' || state.modalTab === 'history' ? `<input type="search" id="mSearch" class="msearch" placeholder="Search cards and history" value="${esc(mq)}" autocomplete="off" aria-label="Search cards and history">${mq && live.broad ? `<span class="msearchnote small dim" title="Nothing or little matched every word, so cards with any of them are shown, best first">${live.hits.length ? 'any word' : 'no matches'}</span>` : ''}${mq && live.canMore ? '<button type="button" class="small" id="mMore" title="Also show cards that match only some of the words">More results</button>' : ''}` : ''}
         ${card.settings?.commit_button ? '<button class="act" data-act="commit" title="An agent commits all the uncommitted work, following the hotswap-commit-all skill (never pushes)">Commit all</button>' : ''}${card.settings?.deploy_button ? deployBtn(deploy.run) : ''}${locked ? '' : '<button class="act" data-qall title="Queue every To do item, then a lightweight agent orders them so tasks do not step on each other: what must run in sequence and what can run in parallel">Add all to queue</button>'}
       </nav>
       <button class="icon" id="mClose" title="Close (Esc)">✕</button>
@@ -1371,7 +1377,7 @@ function renderModalNow() {
             <button type="submit">Log</button>
           </div>
         </form>
-        ${d?.history.length ? `<ul class="log">${[...d.history].reverse().filter((h) => historyMatches(h, mq)).map((h) => {
+        ${d?.history.length ? `<ul class="log">${hs.hits.map((h) => {
           const failed = /^(fail|didn.?t|broke|no luck)/i.test(h.outcome);
           const hl = state.histFocus && h.item_id && (h.item_id === state.histFocus || h.item_id.endsWith(`#${state.histFocus.split('#').pop()}`)); // D115
           return `<li${hl ? ' class="histhl"' : ''}><div class="when">${esc(h.at.replace('T', ' ').slice(0, 16))} · ${esc(h.actor)}</div><div>${esc(h.tried)}</div>
@@ -1548,10 +1554,12 @@ function renderModalNow() {
   const ms = $('#mSearch');
   if (ms) ms.oninput = () => {
     state.modalQuery = ms.value;
+    state.modalMore = false;
     renderModal();
     const n = $('#mSearch'); // the window was redrawn: keep typing in the new box
     if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); }
   };
+  $('#mMore')?.addEventListener('click', () => { state.modalMore = true; renderModal(); });
   m.querySelectorAll('[data-mtab]').forEach((b) => { b.onclick = () => { state.modalTab = b.dataset.mtab; renderModal(); }; });
   m.querySelectorAll('[data-pf]').forEach((b) => { b.onclick = () => { state.phaseFilter = b.dataset.pf; renderModal(); }; });
   // Right-click a phase tab to set it active, edit it, archive it or delete it.
