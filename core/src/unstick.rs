@@ -22,6 +22,8 @@ const FINISHED: i64 = 10 * 60;
 /// ...but one whose card still waits for your review keeps its session this long (a send-back
 /// types into it; with the session gone, Start again carries the note instead).
 const REVIEW_HOLD: i64 = 60 * 60;
+/// A session that just went idle may still be writing its handoff: [`make_room`] waits this long.
+const SETTLE: i64 = 60;
 /// A session the limit guard paused for a reset further off than this (a weekly window) is not
 /// worth keeping open: it is reported so the owner can switch its card to another provider.
 const LONG_PAUSE: i64 = 3 * 60 * 60;
@@ -84,10 +86,12 @@ fn secs(updated: &Option<String>) -> Option<i64> {
 }
 
 /// Started by Hot Swap: its runs are named `Hot Swap: D82 name or rename the terminal` (Claude,
-/// D82) or open with `[Hot Swap]` (Codex).
+/// D82) or open with `[Hot Swap]` (Codex, which retitles the thread later: H9).
 fn ours(s: &Session) -> bool {
-    let n = s.name.as_deref().unwrap_or("").trim_start().to_lowercase();
-    n.starts_with("hot swap") || n.starts_with("[hot swap]")
+    [&s.name, &s.opening].into_iter().flatten().any(|n| {
+        let n = n.trim_start().to_lowercase();
+        n.starts_with("hot swap") || n.starts_with("[hot swap]")
+    })
 }
 
 fn name(s: &Session) -> String {
@@ -144,6 +148,9 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[(String, i64)], 
         } else if let (Some(p), true) = (&pane, s.status == "idle" && s.kind == "interactive" && ours(s) && !open_run
             && idle_for.is_some_and(|t| t > if in_review { REVIEW_HOLD } else { FINISHED }) && !s.messages.iter().any(|m| m.delivered_at.is_none())) {
             Finding { auto: true, ..find(s, "idle", "finished: handed off and idle, closing its pane", Plan::Close(p.clone())) }
+        } else if ours(s) && pane.is_some() && s.status == "idle" && s.kind == "interactive" && !open_run && idle_for.is_some_and(|t| t > IDLE) {
+            // Held for a send-back: say so, and that a start at the agent limit takes its place.
+            find(s, "idle", "handed off, held for your review (closes after an hour, or sooner when a start needs its place)", Plan::None)
         } else if s.status == "idle" && s.kind == "interactive" && idle_for.is_some_and(|t| t > IDLE) {
             let plan = match (&pane, open_run) {
                 (Some(p), true) => Plan::Nudge(p.clone()),
@@ -176,6 +183,29 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[(String, i64)], 
         out.push(Finding { project: Some(r.project.clone()), label: r.label.clone(), state: "orphaned", note, plan, done: None, pane: r.pane.clone(), session_id: None, auto: false, model: None, agent: None });
     }
     out
+}
+
+/// A start that finds its project at the agent limit (H9): close up to `need` of Hot Swap's own
+/// sessions there whose card is handed off and that are idle, longest idle first, skipping the
+/// review hold. Never one with an open card, a waiting message, running subagents or someone
+/// looking at it. Returns how many were closed.
+pub fn make_room(sessions: &[Session], runs: &[RunView], project: &str, need: usize, now: i64) -> usize {
+    spare(sessions, runs, project, now).iter().filter(|p| close_pane(p).is_ok()).take(need).count()
+}
+
+/// The panes [`make_room`] may close, longest idle first.
+fn spare(sessions: &[Session], runs: &[RunView], project: &str, now: i64) -> Vec<String> {
+    let mut spare: Vec<(i64, String)> = sessions.iter().filter_map(|s| {
+        let p = s.pane.as_ref()?.id.clone();
+        let idle_for = now - secs(&s.updated)?;
+        let here = s.working_in.as_deref().or(s.project.as_deref()) == Some(project);
+        let open = runs.iter().any(|r| !r.finished && r.pane.as_ref() == Some(&p));
+        (here && ours(s) && s.status == "idle" && s.kind == "interactive" && idle_for > SETTLE && !open
+            && !s.subagents.is_running() && !s.messages.iter().any(|m| m.delivered_at.is_none()))
+            .then_some((idle_for, p))
+    }).collect();
+    spare.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
+    spare.into_iter().map(|(_, p)| p).collect()
 }
 
 /// The cards with a run, as the checks need them (shared by the button and the periodic pass).
@@ -294,7 +324,7 @@ mod tests {
             status: status.into(), cwd: "/x".into(), project: Some("p".into()), working_in: None, touched: vec![],
             started_at: Some(1_000_000), pid: None,
             pane: pane.map(|i| Pane { id: i.into(), target: "h:1.1".into(), label: "1.1".into() }),
-            updated: Some(updated.into()), needs: None, suggested_reply: None, feed: vec![], messages: vec![], subagents: Default::default(), model: Some("claude-opus-5-5".into()),
+            updated: Some(updated.into()), needs: None, suggested_reply: None, feed: vec![], messages: vec![], subagents: Default::default(), model: Some("claude-opus-5-5".into()), opening: None,
         }
     }
 
@@ -370,6 +400,38 @@ mod tests {
         let mut held = session("s", "idle", Some("%25"), soon);
         held.name = Some("Hot Swap: p".into());
         assert_eq!(assess(&[held], &[run("%25", true)], &[], now)[0].plan, Plan::None);
+    }
+
+    #[test]
+    fn codex_retitled_run_is_still_ours_and_makes_room() {
+        let now = crate::store::parse_utc("2026-01-01T12:00:00Z").unwrap();
+        let mut cx = session("c", "idle", Some("%30"), "2026-01-01T11:40:00Z");
+        cx.agent = "codex";
+        cx.name = Some("Consolidate D112 service status bars".into());
+        cx.opening = Some("[Hot Swap] D112 status bars".into());
+        let f = assess(&[cx.clone()], &[], &[], now);
+        assert_eq!((&f[0].plan, f[0].auto), (&Plan::Close("%30".into()), true));
+        // Held for review: not closed by the pass, but a start at the limit may take its place.
+        let review = RunView { project: "p".into(), label: "D112".into(), pane: Some("%30".into()), started: now - 7200, finished: true };
+        let f = assess(&[cx.clone()], &[review.clone()], &[], now);
+        assert_eq!(f[0].plan, Plan::None);
+        assert!(f[0].note.contains("review"));
+        let mut fresh = cx.clone();
+        fresh.pane = Some(Pane { id: "%31".into(), target: "h:2.1".into(), label: "2.1".into() });
+        fresh.updated = Some("2026-01-01T11:59:30Z".into()); // just went idle: may still be writing
+        let mut theirs = cx.clone();
+        theirs.pane = Some(Pane { id: "%32".into(), target: "h:3.1".into(), label: "3.1".into() });
+        theirs.name = Some("my own codex".into());
+        theirs.opening = Some("look at this".into());
+        let mut open = cx.clone();
+        open.pane = Some(Pane { id: "%33".into(), target: "h:4.1".into(), label: "4.1".into() });
+        let mut older = cx.clone();
+        older.pane = Some(Pane { id: "%34".into(), target: "h:5.1".into(), label: "5.1".into() });
+        older.updated = Some("2026-01-01T10:00:00Z".into());
+        let mut elsewhere = older.clone();
+        elsewhere.project = Some("q".into());
+        let runs = [review, RunView { project: "p".into(), label: "D9".into(), pane: Some("%33".into()), started: now - 600, finished: false }];
+        assert_eq!(spare(&[cx, fresh, theirs, open, older, elsewhere], &runs, "p", now), ["%34", "%30"]);
     }
 
     #[test]

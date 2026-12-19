@@ -285,6 +285,7 @@ fn session(root: &Path, id: &str, cwd: PathBuf, kind: &str, status: &str) -> Ses
         messages: Vec::new(),
         subagents: Default::default(),
         model: None,
+        opening: None,
     }
 }
 
@@ -358,6 +359,7 @@ pub fn list(root: &Path, feed_lines: usize) -> Vec<Session> {
         s.pid = pid;
         s.ollama = t["modelProvider"].as_str() == Some("ollama");
         s.name = t["name"].as_str().or_else(|| t["preview"].as_str()).map(one_line).filter(|n| !n.is_empty());
+        s.opening = t["preview"].as_str().map(|p| p.chars().take(40).collect());
         if status == "blocked" {
             let approval = flags.iter().any(|f| f == "waitingOnApproval");
             s.needs = Some(if approval { "for your approval" } else { "for your input" }.into());

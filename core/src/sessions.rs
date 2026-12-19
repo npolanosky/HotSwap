@@ -82,6 +82,9 @@ pub struct Session {
     pub subagents: Subagents,
     /// The model it is running (H7): the newest one its transcript names; empty when unknown.
     pub model: Option<String>,
+    /// How the conversation opened, when the agent reports it apart from the name (H9: Codex
+    /// retitles its threads, so a run Hot Swap started is known by its `[Hot Swap]` first prompt).
+    pub opening: Option<String>,
 }
 
 /// A subagent that wrote nothing for this long isn't running, though it never finished.
@@ -445,6 +448,7 @@ pub fn parse_agents(json: &str, root: &Path) -> Vec<Session> {
                 messages: Vec::new(),
                 subagents: Subagents::default(),
                 model: None,
+                opening: None,
                 needs: None,
                 suggested_reply: None,
                 feed: Vec::new(),

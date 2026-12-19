@@ -818,36 +818,47 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
                     (s.working_in.as_deref() == Some(&n) || s.project.as_deref() == Some(&n)))
                 .collect::<Vec<_>>()
         }).await.map_err(err)?;
-        let store = app.store.lock().map_err(err)?;
-        let history = store.history();
-        let mut reusable = Vec::new();
-        let mut unfinished = Vec::new();
-        let mut pending = 0;
         let now = hotswap_core::store::parse_utc(&now_utc()).unwrap_or_default();
-        for a in store.state.active.iter().chain(&store.state.also).filter(|a| a.project_id == active.project_id) {
-            let Some(run) = &a.run else { continue };
-            let since = run.sent_back_at.as_ref().unwrap_or(&run.started_at);
-            let finished = history.iter().rev().any(|h| h.actor != "me" && h.project_id == a.project_id && h.item_id == a.item_id && &h.at >= since);
-            let pane = run.pane.as_deref();
-            let Some(started) = hotswap_core::store::parse_utc(&run.started_at) else { continue };
-            if !finished {
-                unfinished.push(pane);
-                // Account for a cold start before the harness has registered its session.
-                if now - started < 60 && !sessions.iter().any(|s| pane.is_some() && s.pane.as_ref().map(|p| p.id.as_str()) == pane) {
-                    pending += 1;
+        let (runs, short) = {
+            let store = app.store.lock().map_err(err)?;
+            let history = store.history();
+            let mut reusable = Vec::new();
+            let mut unfinished = Vec::new();
+            let mut pending = 0;
+            for a in store.state.active.iter().chain(&store.state.also).filter(|a| a.project_id == active.project_id) {
+                let Some(run) = &a.run else { continue };
+                let since = run.sent_back_at.as_ref().unwrap_or(&run.started_at);
+                let finished = history.iter().rev().any(|h| h.actor != "me" && h.project_id == a.project_id && h.item_id == a.item_id && &h.at >= since);
+                let pane = run.pane.as_deref();
+                let Some(started) = hotswap_core::store::parse_utc(&run.started_at) else { continue };
+                if !finished {
+                    unfinished.push(pane);
+                    // Account for a cold start before the harness has registered its session.
+                    if now - started < 60 && !sessions.iter().any(|s| pane.is_some() && s.pane.as_ref().map(|p| p.id.as_str()) == pane) {
+                        pending += 1;
+                    }
+                } else if a.squad.is_none() && run.agent == req.agent && run.mode == req.mode && run.model == model && pane.is_some() {
+                    reusable.push((pane, started));
                 }
-            } else if a.squad.is_none() && run.agent == req.agent && run.mode == req.mode && run.model == model && pane.is_some() {
-                reusable.push((pane, started));
             }
-        }
-        if sessions.len() + pending >= max as usize {
-            found = sessions.into_iter().find(|s| {
-                let pane = s.pane.as_ref().map(|p| p.id.as_str());
-                idle_for_card(s) && s.agent == req.agent.harness() && !unfinished.contains(&pane) &&
-                    s.project.as_deref() == Some(&name) && s.working_in.as_deref().is_none_or(|n| n == name) &&
-                    reusable.iter().any(|(p, started)| *p == pane && s.started_at.is_some_and(|ms| (ms / 1000 - started).abs() < 60))
-            });
-            if found.is_none() {
+            if sessions.len() + pending >= max as usize {
+                found = sessions.iter().cloned().find(|s| {
+                    let pane = s.pane.as_ref().map(|p| p.id.as_str());
+                    idle_for_card(s) && s.agent == req.agent.harness() && !unfinished.contains(&pane) &&
+                        s.project.as_deref() == Some(&name) && s.working_in.as_deref().is_none_or(|n| n == name) &&
+                        reusable.iter().any(|(p, started)| *p == pane && s.started_at.is_some_and(|ms| (ms / 1000 - started).abs() < 60))
+                });
+            }
+            let short = if found.is_none() { (sessions.len() + pending + 1).saturating_sub(max as usize) } else { 0 };
+            (hotswap_core::unstick::runs_of(&store), short)
+        };
+        if short > 0 {
+            // H9: finished Hot Swap sessions of another agent or model give up their places.
+            let n = name.clone();
+            let freed = tauri::async_runtime::spawn_blocking(move || {
+                hotswap_core::unstick::make_room(&sessions, &runs, &n, short, now)
+            }).await.map_err(err)?;
+            if freed < short {
                 return Err(format!("{name} at agent limit {max}, waiting for a compatible session"));
             }
         }
@@ -898,11 +909,16 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         (None, _) => {
             if let Some(max) = project.max_agents.filter(|_| req.route.is_none()) {
                 let (root, n) = (app.root.clone(), name.clone());
+                let runs = hotswap_core::unstick::runs_of(&*app.store.lock().map_err(err)?);
                 let running = tauri::async_runtime::spawn_blocking(move || {
-                    hotswap_core::sessions::list(&root, 0)
+                    let live: Vec<_> = hotswap_core::sessions::list(&root, 0)
                         .into_iter()
                         .filter(|s| ["busy", "idle", "blocked"].contains(&s.status.as_str()) && (s.working_in.as_deref() == Some(n.as_str()) || s.project.as_deref() == Some(n.as_str())))
-                        .count()
+                        .collect();
+                    // H9: finished Hot Swap sessions give up their places before the limit refuses.
+                    let now = hotswap_core::store::parse_utc(&hotswap_core::store::now_utc()).unwrap_or_default();
+                    let need = (live.len() + 1).saturating_sub(max as usize);
+                    live.len() - hotswap_core::unstick::make_room(&live, &runs, &n, need, now)
                 }).await.map_err(err)?;
                 if running >= max as usize {
                     return Err(format!("{name} already has {running} agent{} running (limit {max}, Project settings): finish one first", if running == 1 { "" } else { "s" }));

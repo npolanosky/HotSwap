@@ -4,7 +4,7 @@ the owner's fork of Seglectic/HotSwap (`origin` = npolanosky/HotSwap, `upstream`
 run as a website on <machine> at <server-url>. Fork-only files: `plan/`, `CLAUDE.md`
 (leave them out of upstream PRs). Working branch: `web-server`.
 
-Active phase: **General Functional Changes**
+Active phase: **scheduler**
 Objective: racks feel finished, the desktop build is proven, and the fork's work is in upstreamable PRs
 
 ## Phase A: Web server (archived)
@@ -146,6 +146,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D111 regular deploy failed, herd showing as unavailable for some reason. manually deploy current progress.
 - [x] D112 status bars - consolidate usage and working indicators for each service, and add ollama/herd connection status and working status in the same style.
 - [x] D113 check why ollama wasn't working earlier. it was giving a 502 even though the test in settings said it was working.
+- [x] D114 when writing a card, pressing tab should switch from entering title to the add description/model screen
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
@@ -197,3 +198,8 @@ Done when:
 - [x] H6 When a task is manually started using the *send to X* function in the queue, make sure it is not possible for it to step on a task which is running or has subagents running. Only ones which are truly idle.
 - [x] H7 indicate active model on unstick screen
 - [x] H8 improve scheduling and unstick when one provider is nearly out or out of usage so it doesn't hold sessions open for the whole reset window
+- [x] H9 Stuck/idle detection and agent close-out still not working well and holding many sessions, preventing other work.
+- [ ] H10 as extension of H9, scheduler should be better about seeing the idle sessions ready for the next item and loading next matching queue items into them, especially if this would save some tokens and context length vs killing a session and reloading cold.
+- [ ] H11 Add a queue option for "deploy after complete" for a given card, so once it's work wraps up I can trigger the deploy automatically
+- [ ] H12 Few review and decision items making it into the decisions or review columns; Check on why
+- [ ] H13 figure out how to set ollama to auto permissions/always allow the actions needed for commit and deploy

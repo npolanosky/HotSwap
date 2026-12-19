@@ -1,5 +1,19 @@
 # Progress
 
+## 2026-12-19 D114 Tab in the new-card box opens the description/model dialog
+
+- `main.js`: in the add-card title box, Tab (with a non-empty title) saves the card, then opens its Description & agent dialog (`editItemPref`). An empty title keeps normal Tab; Enter and Escape are unchanged.
+- Tests: JS 60 pass, front end builds. Not checked in a browser.
+- Handoff for Review. Not committed.
+
+## 2026-12-19 H9 Finished sessions close out again
+
+- Cause of the idle Codex sessions: the periodic close (D68, on here) only closes Hot Swap's own sessions, recognised by a name starting "Hot Swap"/"[Hot Swap]". Codex retitles its threads ("Consolidate D112 service status bars"), so none matched and they sat as "idle (no unfinished card, left alone)" for good. `Session.opening` (new) carries the Codex thread's preview (its first prompt); `unstick::ours` checks it too.
+- Agent limit: idle sessions count toward a project's limit, so a start (scheduled or not) at the limit now first closes Hot Swap's own handed-off idle sessions in that project (`unstick::make_room`, longest idle first, review hold skipped, never one with an open card, waiting message, running subagents, someone looking at it, or idle under 60 s) before refusing. A scheduled start still reuses a compatible finished session first.
+- Unstick report: a handed-off session held for review now says so instead of "left alone".
+- The Claude finished sessions seen on the card were inside their 10 min / 1 h holds; no bug found there.
+- Tests: new core test (retitled Codex run closes; review hold; make_room's picks); core 137 + web 5 + JS 60 pass, web builds. Dry run on the live Codex sessions (read-only, nothing closed): all six now plan an automatic close. Not checked: an actual close on the live server (needs a release) or a start at the limit. Not committed.
+
 ## 2026-12-19 Deploy of H7+H8 (side task)
 
 - Committed the uncommitted H7+H8 work (model shown on the unstick screen; long usage-reset pauses reported instead of held open) after checks passed: production build, core 136 + web 5 Rust tests, JS tests all pass.

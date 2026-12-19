@@ -1376,7 +1376,11 @@ function renderModalNow() {
     input.value = state.addDraft ?? '';
     input.focus();
     input.oninput = () => { state.addDraft = input.value; };
-    input.onkeydown = (e) => { if (e.key === 'Escape') { e.preventDefault(); closeAdder(); } };
+    // D114: Tab saves the title and goes on to the description/agent/model dialog.
+    input.onkeydown = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); closeAdder(); }
+      else if (e.key === 'Tab' && !e.shiftKey && input.value.trim()) { e.preventDefault(); addCard(state.adding, input.value, target, all, true); }
+    };
     adder.onsubmit = (e) => { e.preventDefault(); addCard(state.adding, input.value, target, all); };
     adder.querySelector('[data-unfollow]')?.addEventListener('click', () => { state.addFollows = null; renderModal(); });
   }
@@ -1754,20 +1758,22 @@ function addTarget(r, filter, p) {
 function openAdder(status, follows = null) { state.adding = status; state.addDraft = ''; state.addFollows = follows; renderModal(); }
 function closeAdder() { if (!state.adding) return; state.adding = null; state.addDraft = ''; state.addFollows = null; renderModal(); }
 
-async function addCard(status, title, target, all) {
+async function addCard(status, title, target, all, thenDetails = false) {
   const card = state.selected;
   title = title.trim();
   if (!card || !target || !title) return;
   const expect = all.filter((i) => i.source === target.source && (i.phase ?? null) === target.phase).length;
+  let item;
   try {
     const follows = status === 'Ready' ? state.addFollows : null;
-    const item = await api.addItem({ project_id: card.id, source: target.source, phase: target.phase, title, status, expect_items: expect, follows, creator: cardIdentity() });
+    item = await api.addItem({ project_id: card.id, source: target.source, phase: target.phase, title, status, expect_items: expect, follows, creator: cardIdentity() });
     state.adding = null; state.addDraft = ''; state.addFollows = null;
     state.focusKey = itemKey(item);
     toast(`Added ${short(item.title, 50)}  (${item.source})`);
   } catch (err) { toast(String(err)); await loadDetail(); return; }
   await loadDetail();
   loadBoard();
+  if (thenDetails) { const made = itemByKey(itemKey(item)); if (made) editItemPref(made); }
 }
 
 async function changeStatus(item, status) {
