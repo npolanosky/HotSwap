@@ -114,7 +114,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D77 Mobile view: cards try to drag (and get stuck) when trying to scroll board columns or slide between rows. Require a press and hold to pick up card and move it. Single press should open the right click context menu. Double tap should edit title. Scrolling should not do anything but scroll.
 - [x] D79 add a button so that I can review the agent irc chat
 - [x] D80 if a task fails because a usage limit is hit, but another provider has usage available, automatically switch it over and resume work. Add a note to the prompt that it is working progress from another agent.
-- [ ] D81 Allow installation as a PWA
+- [x] D81 Allow installation as a PWA
 - [x] D82 name or rename the terminal sessions to match the item they are working on. Use a short summary and the task number
 - [x] D83 Commit and deploy
 - [x] D86 allow items to have title edited if they are moved out of the queue and back to todo
