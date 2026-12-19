@@ -187,6 +187,9 @@ Done when:
 - [x] G12 current terminal view is not formatted well, looks better in the regular one you get when you enable typing. Since we removed tmux splitting just use the standard terminal with typing enabled as the standard.
 - [x] G13 Where did sandbox access end up? Need to make sure it's accessible as it was in the original repository.
 - [x] G14 promote webserver branch to main and commit to github
+- [x] G15 allow deleting phases - optionally (with confirmation) delete to-do cards inside. If not deleted then cards just go to another phase
+- [x] G16 allow setting an active phase even if it has no cards in todo
+- [x] G17 cards are slow to respond to status updates; the review task will show in the console far sooner than it ends up in the review column.
 
 ## scheduler
 

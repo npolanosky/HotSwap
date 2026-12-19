@@ -57,7 +57,7 @@ export const api = {
   setOwnerTitle: (id, todo, title) => invoke('set_owner_title', { id, todo, title }),
   removeOwnerTodo: (id, todo) => invoke('remove_owner_todo', { id, todo }),
   setOwnerDone: (id, todo, done) => invoke('set_owner_done', { id, todo, done }),
-  detail: (id) => invoke('project_detail', { id }),
+  detail: (id, knownRecords = null) => invoke('project_detail', { id, knownRecords }),
   setGroupLayout: (id, layout) => invoke('set_group_layout', { id, layout }),
   browseDir: (path, hidden = false) => invoke('browse_dir', { path, hidden }),
   addProject: (path) => invoke('add_project', { path }),

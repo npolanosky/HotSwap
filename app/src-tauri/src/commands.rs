@@ -43,6 +43,7 @@ struct Detail {
     owner_todos: Vec<hotswap_core::owner::Todo>,
     owner_error: Option<String>,
     records: Records,
+    records_revision: String,
     attribution: std::collections::BTreeMap<String, Attribution>,
     history: Vec<HistoryEntry>,
     /// When each Done item was ticked (`source#id` → Unix seconds), for the Done column's order.
@@ -52,14 +53,22 @@ struct Detail {
 }
 
 #[tauri::command]
-async fn project_detail(app: State<'_, App>, id: String) -> Res<Detail> {
+async fn project_detail(app: State<'_, App>, id: String, known_records: Option<String>) -> Res<Option<Detail>> {
+    use std::hash::{Hash, Hasher};
     let store = app.store.lock().map_err(err)?;
     let (name, _) = store.by_id(&id).ok_or("unknown project")?;
     let dir = app.root.join(name);
+    let records = records::read(&dir);
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    serde_json::to_vec(&records).map_err(err)?.hash(&mut hash);
+    let records_revision = format!("{:016x}", hash.finish());
+    // The open kanban checks for plan changes more often than it reloads history and Git blame.
+    if known_records.as_deref() == Some(&records_revision) {
+        return Ok(None);
+    }
     let owners = hotswap_core::owner::read(store.dir(), &id);
     let owner_error = owners.as_ref().err().map(err);
     let history = store.history().into_iter().filter(|h| h.project_id == id).collect();
-    let records = records::read(&dir);
     let attribution = records.items.iter().chain(&records.archived_items).filter_map(|item| {
         let key = format!("{}#{}", item.source, item.id);
         Some((key.clone(), store.state.attribution.get(&format!("{id}|{key}"))?.clone()))
@@ -69,7 +78,7 @@ async fn project_detail(app: State<'_, App>, id: String) -> Res<Detail> {
     let mut owner_todos = owners.unwrap_or_default();
     hotswap_core::owner::resolve(&mut owner_todos, &records);
     let work_commit_at = records::work_commit_time(&dir);
-    Ok(Detail { records, attribution, history, done_at, work_commit_at, owner_todos, owner_error })
+    Ok(Some(Detail { records, records_revision, attribution, history, done_at, work_commit_at, owner_todos, owner_error }))
 }
 
 #[tauri::command]
@@ -2145,10 +2154,17 @@ struct PhaseEdit {
     /// add/rename: the new name.
     #[serde(default)]
     name: String,
+    deletion: Option<PhaseDelete>,
 }
 
-/// Right-click a phase tab › Add / Rename / Remove or Archive (D34). Card ids never change.
-/// Returns what happened: added, renamed, removed or archived.
+#[derive(Deserialize)]
+struct PhaseDelete {
+    keep_cards: bool,
+    cards: Vec<String>,
+    owner_todos: Vec<String>,
+}
+
+/// Add, rename, archive or delete a phase. Kept cards retain their IDs.
 #[tauri::command]
 async fn edit_phase(app: State<'_, App>, action: String, change: PhaseEdit) -> Res<String> {
     let store = app.store.lock().map_err(err)?;
@@ -2167,6 +2183,28 @@ async fn edit_phase(app: State<'_, App>, action: String, change: PhaseEdit) -> R
             return Ok("renamed".into());
         }
         ("remove", Some(p)) => records::remove_phase(&dir, &change.source, p).map(|r| if r == records::Removed::Archived { "archived" } else { "removed" }.into()),
+        ("delete", Some(p)) => {
+            let deletion = change.deletion.ok_or("missing phase deletion choice")?;
+            let records = records::read(&dir);
+            if !records.phases.iter().chain(&records.archived).any(|phase| phase.name == p && phase.source == change.source) {
+                return Err("Phase changed. Reopen the board and try again".into());
+            }
+            if !deletion.keep_cards {
+                let state = &store.state;
+                if state.queue.iter().chain(state.active.iter()).chain(state.also.iter()).any(|r| {
+                    r.project_id == change.project_id && r.item_id.as_deref().is_some_and(|key| {
+                        key.rsplit_once('#').is_some_and(|(source, id)| source == change.source && deletion.cards.iter().any(|card| card == id))
+                    })
+                }) {
+                    return Err("This phase contains cards in the console. Keep the cards or clear those console entries first".into());
+                }
+            }
+            let destination = hotswap_core::owner::delete_phase(
+                store.dir(), &change.project_id, &records, &change.source, p, &deletion.owner_todos, deletion.keep_cards,
+                |has_owner_todos| records::delete_phase(&dir, &change.source, p, &deletion.cards, deletion.keep_cards, has_owner_todos),
+            ).map_err(err)?;
+            return Ok(destination.unwrap_or_default());
+        }
         _ => return Err("unknown phase edit".into()),
     }
     .map_err(err)

@@ -38,11 +38,64 @@ pub fn resolve(todos: &mut [Todo], records: &Records) {
             if let Some(card) = records
                 .items
                 .iter()
+                .chain(&records.archived_items)
                 .find(|i| i.id == id && i.source == source)
             {
                 todo.phase = card.phase.clone();
             }
         }
+    }
+}
+
+pub fn delete_phase(
+    data: &Path,
+    project: &str,
+    records: &Records,
+    source: &str,
+    phase: &str,
+    expected: &[String],
+    keep: bool,
+    prepare: impl FnOnce(bool) -> Result<crate::records::PhaseDeletion, crate::records::WriteError>,
+) -> io::Result<Option<String>> {
+    let shared_name = records.phases.iter().chain(&records.archived)
+        .any(|p| p.name == phase && p.source != source);
+    let mut applied = None;
+    let result = update(data, project, |todos| {
+        let belongs = |t: &Todo| {
+            if let Some(card) = t.item.as_deref().and_then(|key| {
+                let (src, id) = key.rsplit_once('#')?;
+                records.items.iter().chain(&records.archived_items).find(|i| i.source == src && i.id == id)
+            }) {
+                return card.source == source && card.phase.as_deref() == Some(phase);
+            }
+            !shared_name && t.phase.as_deref() == Some(phase)
+        };
+        let mut actual: Vec<_> = todos.iter().filter(|t| belongs(t)).map(|t| t.id.clone()).collect();
+        let mut expected = expected.to_vec();
+        actual.sort();
+        expected.sort();
+        if actual != expected {
+            return Err(io::Error::other("Owner to-dos changed. Reopen Delete phase and try again"));
+        }
+        let edit = prepare(!actual.is_empty()).map_err(|e| io::Error::other(e.to_string()))?;
+        if keep {
+            for t in todos.iter_mut().filter(|t| belongs(t)) {
+                t.phase.clone_from(&edit.destination);
+            }
+        } else {
+            todos.retain(|t| !belongs(t));
+        }
+        edit.apply().map_err(|e| io::Error::other(e.to_string()))?;
+        let destination = edit.destination.clone();
+        applied = Some(edit);
+        Ok(destination)
+    });
+    match (result, applied) {
+        (Err(e), Some(edit)) => {
+            edit.undo().map_err(|undo| io::Error::other(format!("Owner to-dos could not be saved ({e}) and the plan edit could not be undone ({undo})")))?;
+            Err(e)
+        }
+        (result, _) => result,
     }
 }
 

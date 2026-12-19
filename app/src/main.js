@@ -289,7 +289,12 @@ async function loadBoard() {
  *  shown, so the next poll (or the blur below) redraws it. */
 const typing = () => { const e = document.activeElement; return !!e && (e.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select, [contenteditable]') ?? false); };
 const uiBusy = () => !!drag || typing();
-document.addEventListener('focusout', () => setTimeout(() => { if (!uiBusy()) pollSessions(); }, 250));
+const detailBusy = () => uiBusy() || state.editing || state.adding || state.phaseEdit;
+document.addEventListener('focusout', () => setTimeout(() => {
+  if (uiBusy()) return;
+  refreshOpenPlan();
+  pollSessions();
+}, 250));
 
 /** Background refresh (D19): commits, plan edits and new folders made outside Hot Swap. Only
  *  the cartridges whose data changed are redrawn; a folder added or removed reloads the board. */
@@ -313,20 +318,36 @@ async function refreshBoard() {
   }
 }
 
+function refreshOpenPlan() {
+  if (state.modal && state.modalTab === 'board' && !document.hidden && !state.touring && !detailBusy()) {
+    loadDetail(true, true);
+  }
+}
+
+let detailRead = null;
 /** Read the selected project's plan and history. `quiet`: a background refresh that keeps the
  *  current view until the new data is in (no "Loading…" flash, nothing redrawn if unchanged). */
-async function loadDetail(quiet = false) {
+async function loadDetail(quiet = false, onlyChangedRecords = false) {
   const card = state.selected;
   if (!card) return;
   if (card.id.startsWith('tour:')) { state.detail = tourDetail(); renderAll(); return; } // sample project, nothing on disk
-  const [detail, links] = await Promise.all([quiet ? api.detail(card.id).catch(() => null) : guard(api.detail(card.id)), api.getLinks().catch(() => state.links)]);
-  if (!detail || state.selected?.id !== card.id) return;
-  const sameLinks = JSON.stringify(links) === JSON.stringify(state.links);
-  state.links = links ?? [];
-  if (quiet && sameLinks && JSON.stringify(detail) === JSON.stringify(state.detail)) return;
-  if (quiet && (uiBusy() || state.editing || state.adding || state.phaseEdit)) return;
-  state.detail = detail;
-  renderAll();
+  if (quiet && detailRead?.id === card.id) return;
+  const request = detailRead = { id: card.id };
+  try {
+    const read = api.detail(card.id, onlyChangedRecords ? state.detail?.records_revision : null);
+    const [detail, links] = await Promise.all([
+      quiet ? read.catch(() => null) : guard(read),
+      onlyChangedRecords ? null : api.getLinks().catch(() => state.links),
+    ]);
+    if (!detail || detailRead !== request || state.selected?.id !== card.id || (quiet && detailBusy())) return;
+    const sameLinks = links === null || JSON.stringify(links) === JSON.stringify(state.links);
+    if (quiet && sameLinks && JSON.stringify(detail) === JSON.stringify(state.detail)) return;
+    if (links !== null) state.links = links;
+    state.detail = detail;
+    renderAll();
+  } finally {
+    if (detailRead === request) detailRead = null;
+  }
 }
 
 function renderAll() {
@@ -1197,6 +1218,7 @@ function openModal() {
   $('#modal').setAttribute('aria-hidden', 'false');
   $('#tip').hidden = true;
   renderModal();
+  refreshOpenPlan();
   notePage();
 }
 
@@ -1500,10 +1522,9 @@ function renderModalNow() {
   $('#mClose').onclick = closeModal;
   m.querySelectorAll('[data-mtab]').forEach((b) => { b.onclick = () => { state.modalTab = b.dataset.mtab; renderModal(); }; });
   m.querySelectorAll('[data-pf]').forEach((b) => { b.onclick = () => { state.phaseFilter = b.dataset.pf; renderModal(); }; });
-  // Right-click a phase tab: make it the active phase (D18; a complete one hands over to the
-  // next), rename it, add one after it, or remove it while it has no cards (D34).
+  // Right-click a phase tab to set it active, edit it, archive it or delete it.
   if (!locked) m.querySelectorAll('.ptab[data-phase]').forEach((b) => {
-    const x = phases.find((ph) => ph.name === b.dataset.phase);
+    const x = phases.find((ph) => ph.name === b.dataset.phase && ph.source === b.dataset.source);
     if (!x) return;
     b.oncontextmenu = (e) => {
       e.preventDefault();
@@ -1511,10 +1532,11 @@ function renderModalNow() {
       const entries = [];
       if (x !== p) entries.push(['active', 'Set as active phase']);
       entries.push(['rename', 'Rename…'], ['add', 'Add phase after…']);
-      // All done: archived (hidden, kept in the file); empty: removed.
-      if (x.open === 0) entries.push(['remove', x.done ? 'Archive phase' : 'Remove phase']);
+      if (x.open === 0 && x.done) entries.push(['remove', 'Archive phase']);
+      entries.push(['delete', 'Delete phase…']);
       openMenu(short(x.name, 40), entries, e.clientX || r.left, e.clientY || r.bottom, async (cmd) => {
         if (cmd === 'rename' || cmd === 'add') { state.phaseEdit = { mode: cmd, phase: x.name, source: x.source }; renderModal(); return; }
+        if (cmd === 'delete') { confirmPhaseDeletion(card, d, x); return; }
         if (cmd === 'remove') {
           const how = await guard(api.editPhase('remove', { project_id: card.id, source: x.source, phase: x.name }));
           if (state.phaseFilter === x.name) state.phaseFilter = 'active';
@@ -1524,10 +1546,16 @@ function renderModalNow() {
         }
         await guard(api.setActivePhase({ project_id: card.id, source: x.source, phase: x.name }));
         if (state.phaseFilter === x.name) state.phaseFilter = 'active';
-        toast(x.open ? `${short(x.name, 40)} is the active phase` : `${short(x.name, 40)} is complete: the next phase with open cards is active`);
+        toast(x.open || !x.done ? `${short(x.name, 40)} is the active phase` : `${short(x.name, 40)} is complete: the next phase with open cards is active`);
         await loadDetail();
         loadBoard();
       });
+    };
+  });
+  m.querySelectorAll('[data-delete-phase]').forEach((b) => {
+    b.onclick = () => {
+      const phase = archived.find(x => x.name === b.dataset.deletePhase && x.source === b.dataset.source);
+      if (phase) confirmPhaseDeletion(card, d, phase);
     };
   });
   m.querySelectorAll('[data-restore]').forEach((b) => {
@@ -1585,6 +1613,57 @@ function renderModalNow() {
     await loadDetail();
     toast('Logged');
   };
+}
+
+function confirmPhaseDeletion(project, detail, phase) {
+  const { records, owner_todos: todos } = detail;
+  if (detail.owner_error) { toast(detail.owner_error); return; }
+  const items = [...records.items, ...records.archived_items];
+  const cards = items.filter(i => i.phase === phase.name && i.source === phase.source);
+  const sharedName = [...records.phases, ...records.archived].some(p => p.name === phase.name && p.source !== phase.source);
+  const owners = todos.filter(t => {
+    const linked = t.item && items.find(i => itemKey(i) === t.item);
+    return linked ? cards.includes(linked) : !sharedName && t.phase === phase.name;
+  });
+  const count = cards.length + owners.length;
+  const label = `${count} card${count === 1 ? '' : 's'}`;
+  const dlg = document.createElement('dialog');
+  dlg.className = 'prefdlg';
+  dlg.innerHTML = `<form method="dialog">
+    <h3>Delete ${esc(phase.name)}?</h3>
+    ${count ? `<label><input type="radio" name="cards" value="keep" checked> Keep ${label} and move to another phase</label>
+      <label><input type="radio" name="cards" value="delete"> Permanently delete ${label}</label>` : ''}
+    <div class="row"><button value="cancel" autofocus>Cancel</button><button value="delete">Delete phase</button></div>
+    </form>`;
+  document.body.append(dlg);
+  const submit = dlg.querySelector('button[value="delete"]');
+  dlg.onchange = () => {
+    submit.textContent = dlg.querySelector('input:checked')?.value === 'delete' ? 'Delete phase and cards' : 'Delete phase';
+  };
+  dlg.onclose = async () => {
+    const keepCards = dlg.querySelector('input:checked')?.value !== 'delete';
+    const confirmed = dlg.returnValue === 'delete';
+    dlg.remove();
+    if (!confirmed || state.selected?.id !== project.id) return;
+    try {
+      const destination = await api.editPhase('delete', {
+        project_id: project.id, source: phase.source, phase: phase.name,
+        deletion: { keep_cards: keepCards, cards: cards.map(i => i.id), owner_todos: owners.map(t => t.id) },
+      });
+      if (state.selected?.id === project.id) {
+        if (state.phaseFilter === phase.name || state.phaseFilter === 'archived') {
+          state.phaseFilter = keepCards && destination ? destination : 'active';
+        }
+        await loadDetail();
+      }
+      loadBoard();
+      toast(keepCards && count && destination ? `Moved ${label} to ${destination}` : `Deleted ${phase.name}`);
+    } catch (err) {
+      toast(String(err));
+      if (state.selected?.id === project.id) await loadDetail();
+    }
+  };
+  dlg.showModal();
 }
 
 // ---------- Reviewing a card in Review (a squad item the lead merged) ----------
@@ -1785,7 +1864,7 @@ function phaseTabs(phases, active, filter, elsewhere, locked, archived = 0, owne
     const { num, label } = phaseParts(x.name);
     const value = x === active ? 'active' : x.name;
     const on = filter === value || (filter === x.name);
-    return `<button class="ptab drop ${on ? 'on' : ''}" data-pf="${esc(value)}" data-phase="${esc(x.name)}" title="${esc(x.name)}${x.done_when ? `\nDone when: ${esc(x.done_when)}` : ''}">
+    return `<button class="ptab drop ${on ? 'on' : ''}" data-pf="${esc(value)}" data-phase="${esc(x.name)}" data-source="${esc(x.source)}" title="${esc(x.name)}${x.done_when ? `\nDone when: ${esc(x.done_when)}` : ''}">
       ${x === active ? '<span class="cur">●</span>' : ''}${num ? `<span class="num">${esc(num)}</span>` : ''}<span class="lbl">${esc(short(label, 28))}</span><span class="n">${x.open + owners.filter(t => !t.done && t.phase === x.name).length}</span></button>`;
   };
   const last = phases[phases.length - 1];
@@ -1800,7 +1879,8 @@ function archivedView(r, locked) {
   return `<div class="archived">${r.archived.map((x) => {
     const cards = r.archived_items.filter((i) => i.phase === x.name && i.source === x.source);
     return `<section><h3>${esc(x.name.replace(/\s*\(archived\)\s*$/i, ''))} <span class="n">${cards.length}</span>
-      ${locked ? '' : `<button class="small" data-restore="${esc(x.name)}" data-source="${esc(x.source)}">Restore</button>`}</h3>
+      ${locked ? '' : `<button class="small" data-restore="${esc(x.name)}" data-source="${esc(x.source)}">Restore</button>
+      <button class="small" data-delete-phase="${esc(x.name)}" data-source="${esc(x.source)}">Delete phase…</button>`}</h3>
       <ul class="plain small">${cards.map((i) => `<li><span class="dim">${esc(isHashId(i.id) ? '' : i.id)}</span> ${esc(i.title.replace(/^\S+\s+/, (m) => (m.trim() === i.id ? '' : m)))}</li>`).join('')}</ul></section>`;
   }).join('')}</div>`;
 }
@@ -3206,6 +3286,8 @@ async function dispatchQueue() {
     }
     state.console = structuredClone(snapshot);
     state.consoleStale = true;
+    const runs = [snapshot.active, ...snapshot.also];
+    if (snapshot.handed_off.some(i => runs[i]?.project_id === state.selected?.id)) refreshOpenPlan();
   }
   if (state.consoleStale && !uiBusy()) { state.consoleStale = false; renderConsole(); }
   const { active, queue } = snapshot;
@@ -5199,9 +5281,12 @@ window.addEventListener('mouseup', (e) => {
   renderServiceBars();
   pollOllama();
   setInterval(pollOllama, 30_000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) pollOllama(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) { pollOllama(); refreshOpenPlan(); }
+  });
   await Promise.all([pollSessions(), pollUsage()]);
   setInterval(pollSessions, 4000);
+  setInterval(refreshOpenPlan, 4000);
   setInterval(refreshBoard, 20000);
   window.addEventListener('focus', refreshBoard);
   setInterval(pollUsage, 4000);

@@ -237,9 +237,10 @@ pub fn read(dir: &Path) -> Records {
             n.starts_with(&w) || w.starts_with(&n)
         })
     });
-    // A named phase that's complete hands over to the next phase with open items after it.
-    let named = named.map(|i| match rec.phases[i].open {
-        0 => rec.phases[i + 1..].iter().position(|p| p.open > 0).map_or(i, |k| i + 1 + k),
+    // A named phase that's complete hands over to the next phase with open items after it. One with
+    // no cards at all (G16: just added, to be filled) stays: it was chosen on purpose.
+    let named = named.map(|i| match (rec.phases[i].open, rec.phases[i].done) {
+        (0, 1..) => rec.phases[i + 1..].iter().position(|p| p.open > 0).map_or(i, |k| i + 1 + k),
         _ => i,
     });
     let idx = named.or_else(|| rec.phases.iter().position(|p| p.open > 0));
@@ -1050,12 +1051,16 @@ fn phase_name(name: &str, hs: &[(usize, String)]) -> Result<String, WriteError> 
 }
 
 fn write_lines(path: &Path, text: &str, lines: &[String]) -> Result<(), WriteError> {
+    write_atomic(path, &join_lines(text, lines))
+}
+
+fn join_lines(text: &str, lines: &[String]) -> String {
     let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut out = lines.join(nl);
     if text.ends_with('\n') {
         out.push_str(nl);
     }
-    write_atomic(path, &out)
+    out
 }
 
 /// Index of the phase the `Active phase:` line names (matched as `read` does), if any.
@@ -1172,6 +1177,118 @@ pub fn remove_phase(dir: &Path, source: &str, phase: &str) -> Result<Removed, Wr
     }
     write_lines(&path, &text, &lines)?;
     Ok(Removed::Removed)
+}
+
+pub struct PhaseDeletion {
+    path: PathBuf,
+    before: String,
+    after: String,
+    pub destination: Option<String>,
+}
+
+impl PhaseDeletion {
+    pub fn apply(&self) -> Result<(), WriteError> {
+        self.replace(&self.before, &self.after)
+    }
+
+    pub fn undo(&self) -> Result<(), WriteError> {
+        self.replace(&self.after, &self.before)
+    }
+
+    fn replace(&self, expected: &str, text: &str) -> Result<(), WriteError> {
+        if read_small(&self.path).as_deref() != Some(expected) {
+            return Err(WriteError::Changed);
+        }
+        write_atomic(&self.path, text)
+    }
+}
+
+/// Plan the whole edit before writing. Keep card lines verbatim so their references survive.
+pub fn delete_phase(
+    dir: &Path, source: &str, phase: &str, expected_cards: &[String], keep: bool, has_owner_todos: bool,
+) -> Result<PhaseDeletion, WriteError> {
+    let path = find_ci(dir, source).ok_or(WriteError::NotFound)?;
+    let text = read_small(&path).ok_or(WriteError::NotFound)?;
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    let hs = headings(&lines);
+    let mut matches = hs.iter().enumerate().filter(|(_, (_, name))| name == phase);
+    let (k, (start, _)) = matches.next().ok_or(WriteError::NotFound)?;
+    if matches.next().is_some() {
+        return Err(invalid("rename the duplicate phase headings before deleting this phase"));
+    }
+    let start = *start;
+    let end = hs.get(k + 1).map_or(lines.len(), |h| h.0);
+    let parsed = parse_checklist(&text, source);
+    if !parsed.phases.iter().any(|p| p.name == phase) {
+        return Err(WriteError::NotFound);
+    }
+    let cards: Vec<_> = parsed.items.iter().filter(|i| i.phase.as_deref() == Some(phase)).map(|i| i.id.clone()).collect();
+    if cards != expected_cards {
+        return Err(WriteError::Changed);
+    }
+    let is_destination = |(_, name): &&(usize, String)| {
+        !is_archived(name) && parsed.phases.iter().any(|p| p.name == *name)
+            && hs.iter().filter(|(_, n)| n == name).count() == 1
+    };
+    let neighbor = hs[k + 1..].iter().find(is_destination)
+        .or_else(|| hs[..k].iter().rev().find(is_destination));
+    let mut destination = neighbor.map(|(_, name)| name.clone());
+    let body: Vec<_> = lines.drain(start..end).skip(1).collect();
+    if keep {
+        // Keep phase notes too, excluding its completion criterion outside code blocks.
+        let mut in_code = false;
+        let body: Vec<_> = body.into_iter().filter(|line| {
+            let t = line.trim_start();
+            if t.starts_with("```") { in_code = !in_code; }
+            in_code || !t.to_lowercase().starts_with("done when:")
+        }).collect();
+        let first = body.iter().position(|l| !l.trim().is_empty()).unwrap_or(body.len());
+        let last = body.iter().rposition(|l| !l.trim().is_empty()).map_or(first, |i| i + 1);
+        let body = body[first..last].iter().cloned();
+        match neighbor {
+            Some((at, _)) if first < last => {
+                let at = if *at > start {
+                    at - (end - start) + 1
+                } else {
+                    hs.iter().find(|(next, _)| next > at).map_or(start, |h| h.0)
+                };
+                lines.splice(at..at, std::iter::once(String::new()).chain(body).chain([String::new()]));
+            }
+            None if has_owner_todos || first < last => {
+                let name = (1..).map(|n| if n == 1 { "Backlog".into() } else { format!("Backlog {n}") })
+                    .find(|name: &String| !hs.iter().any(|(_, heading)| heading.eq_ignore_ascii_case(name))).unwrap();
+                lines.splice(start..start, [format!("## {name}"), String::new(), "Done when:".into(), String::new()]
+                    .into_iter().chain(body));
+                destination = Some(name);
+            }
+            _ => {}
+        }
+    }
+    if named_active(&text, &parsed.phases).is_some_and(|i| parsed.phases[i].name == phase) {
+        if let Some(i) = lines.iter().take(start.min(60)).position(|l| find_key(l, ACTIVE_KEYS).is_some()) {
+            if let Some(name) = &destination {
+                lines[i] = format!("Active phase: **{name}**");
+            } else {
+                lines.remove(i);
+            }
+        }
+    }
+    let after = join_lines(&text, &lines);
+    // Duplicate explicit or title-derived IDs receive suffixes in file order. Refuse an
+    // edit if it would make a surviving card's ID refer to a different card.
+    let signature = |items: Vec<WorkItem>, original: bool| {
+        let mut result: Vec<_> = items.into_iter().filter_map(|i| {
+            let here = original && i.phase.as_deref() == Some(phase);
+            if here && !keep { return None; }
+            Some((i.id, (i.title, i.status, i.note, if here { destination.clone() } else { i.phase })))
+        }).collect();
+        result.sort_by(|a, b| a.0.cmp(&b.0));
+        result
+    };
+    if signature(parsed.items, true) != signature(parse_checklist(&after, source).items, false) {
+        return Err(invalid("this edit would change surviving cards' IDs or contents"));
+    }
+    Ok(PhaseDeletion { path, before: text, after, destination })
 }
 
 /// Edit a card's text (double-click in the kanban): the title after its id is replaced, and the
@@ -1673,6 +1790,10 @@ mod tests {
         // Phase 2 is complete: the next phase with open items is active.
         assert_eq!(read(&dir).active_phase.as_deref(), Some("Phase 3"));
         assert!(matches!(set_active_phase(&dir, "plan/PLAN.md", "Nope").unwrap_err(), WriteError::NotFound));
+        // G16: a phase with no cards at all can be made active (it is not handed over).
+        fs::write(&path, "# P\n\n## Phase 1\n\n- [ ] A1 a\n\n## Empty\n\nDone when:\n").unwrap();
+        set_active_phase(&dir, "plan/PLAN.md", "Empty").unwrap();
+        assert_eq!(read(&dir).active_phase.as_deref(), Some("Empty"));
         // No line yet: one goes before the first heading.
         fs::write(dir.join("TASKS.md"), "# T\n\n## A\n\n- [ ] x\n").unwrap();
         set_active_phase(&dir, "TASKS.md", "A").unwrap();
@@ -1730,6 +1851,27 @@ mod tests {
         // Its letter stays taken: a new phase's first card doesn't reuse A.
         add_phase(&dir, src, None, "Next").unwrap();
         assert_eq!(add_item(&dir, src, Some("Next"), "n", Status::Ready, None, 0).unwrap().id, "C1");
+    }
+
+    #[test]
+    fn phase_deletion_preserves_surviving_card_identity() {
+        let dir = tmp("delete-phase");
+        let path = dir.join("TASKS.md");
+        let text = "## First\r\n- [ ] A1 first\r\n\r\n## Second\r\nDone when: done\r\n- [ ] A1 second\r\n";
+        fs::write(&path, text).unwrap();
+        // Removing the first occurrence would give its ID to the second card.
+        assert!(delete_phase(&dir, "TASKS.md", "First", &["A1".into()], false, false).is_err());
+        let keep = delete_phase(&dir, "TASKS.md", "Second", &["A1~2".into()], true, false).unwrap();
+        assert_eq!(keep.destination.as_deref(), Some("First"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        keep.apply().unwrap();
+        let merged = fs::read_to_string(&path).unwrap();
+        assert!(!merged.replace("\r\n", "").contains('\n'));
+        assert_eq!(read(&dir).items.iter().map(|i| (i.id.as_str(), i.phase.as_deref())).collect::<Vec<_>>(),
+            [("A1", Some("First")), ("A1~2", Some("First"))]);
+        assert!(matches!(keep.apply(), Err(WriteError::Changed)));
+        keep.undo().unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
     }
 
     #[test]

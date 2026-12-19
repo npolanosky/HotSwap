@@ -1,5 +1,23 @@
 # Progress
 
+## 2026-12-19 G17 Faster kanban status updates
+
+- The open kanban checked the plan on the 20-second board refresh. It now checks every four seconds and checks when the console picks up a handoff for the selected project. The conditional detail request skips history and Git blame when plan records are unchanged. Background reads defer during editing and dragging, and an older response cannot overwrite a newer one.
+- Rust tests, all 68 JS tests, and the frontend and web builds passed. The sandbox blocked the first loopback attempt. In the isolated browser run with loopback access, a CLI handoff appeared in both views within 191 ms and an external status edit appeared in 4.3 seconds. An unchanged plan returned no detail payload, and a focused draft survived a status change until editing ended.
+- Handoff for Review. The browser fixture covered the open kanban. The desktop runtime and installed server were outside the verification.
+
+## 2026-12-19 G15 Delete phases
+
+- Added Delete phase to the phase menu and Archived view. The confirmation defaults to keeping plan cards and owner to-dos. It moves them to the next phase in the same file, the previous one if needed, or a new Backlog phase if there is no destination. Kept cards retain their IDs, statuses, and nested notes. Deleting the cards requires choosing that option and confirming. The server checks for changes to the card list and protects cards still in the console.
+- Rust tests passed (142 core unit tests, one fixture test, and four web tests, with one pre-existing ignored core test). All 68 JS tests passed and both builds succeeded. The first browser fixture attempt was blocked by the sandbox's loopback restriction. The fixture passed with loopback access, including Cancel, keep, delete, stale confirmation, archived phase deletion, and Backlog creation.
+- Handoff for Review. Verified on the web fixture. Desktop runtime and the installed server were outside this verification.
+
+## 2026-12-19 Deploy of 1d2e3aa (side task)
+
+- Committed C5 + H16 as 1d2e3aa after checks passed: core + web Rust tests, 68 JS tests, front-end build.
+- Published via tools/web/publish.sh as release 0.7.5+20261219080812.1d2e3aa; auto-update switched the server's `current` symlink to it (latest.json points at the same release).
+- Rollback: switch to the previous release (0.7.5+20261219075819.2d44c86) in Settings › About › Server.
+
 ## 2026-12-19 C5 Empty groups drag and tidy
 
 - Floor-area mode: an empty group's area (it is drawn at its own `card.pos`) had no carts to grab, so a press only selected it, and `tidyLayout` never placed it, so Tidy left it where it was, over other groups. Now a press-drag on an empty group's area or tab moves `card.pos` (saved through `onMoved` like a rack's spot; a click still selects). `tidyLayout` gives empty groups a block of their own (`lay.empty`: key → centre), packed with the rest, and `Board.tidy` writes those to `card.pos` and saves them.
@@ -925,3 +943,16 @@ Handoff: next is Phase D in PLAN.md. Install the racks release and try it on the
 - Cause: `strayAgents` (main.js) accounts for a project's live agents by count (the `(doing)` cards, console panes and running tickets each cover one session; the rest are strays). A run that has handed off moves its card to Review and leaves the console slot, so its session (idle at the prompt, kept up to 60 min for send-back, or indefinitely when "Tidy up automatically" is off, its default) no longer matched anything and appeared as "no plan card" in Running. The count also pairs by order, so a stray can displace a real run's slot.
 - Fix: `phonemodel.handedOff(s, items)`: an idle session named `Hot Swap: <id> …` whose card is in Review or Done is excluded from the strays. Test in `phone.test.js`. JS 68 pass, front end builds.
 - Not done: the idle panes still linger until Unstick or Tidy closes them (Tidy is off by default); side tasks and codex sessions named differently still count by number. Not checked in a browser or against live sessions. Not committed.
+
+## 2026-12-19 G16 Set an empty phase as active
+
+- Cause: `records::read` handed a named active phase over to the next phase with open items whenever it had 0 open cards, so an empty phase (just added, to be filled) snapped back. Now only a phase with 0 open and at least 1 done is handed over; one with no cards stays active. The toast in `main.js` matches.
+- Tests: `active_phase_set_and_traversed` extended; core 142 pass, front end builds. Not checked in a browser.
+- Deliberately kept: a fully completed phase still hands over when set active (otherwise finishing a phase's last card would never advance). Say if you want that overridable too. Not committed.
+
+## 2026-12-19 G14 Promote web-server to main on GitHub
+
+- `origin/main` was an ancestor of `web-server`, so it was a fast-forward: `git push origin web-server` (38 unpushed commits) then `git push origin web-server:main` (1175d47..1d2e3aa); the pre-push hook passed. Local `main` was moved to the same commit and now tracks `origin/main`. GitHub's default branch is `main`.
+- Only committed history went up. The working tree still holds uncommitted G15/G16 work (commands.rs, main.js, owner.rs, records.rs, plan/), left for review.
+- `upstream/main` is untouched; the "main tracks upstream" lines in CLAUDE.md and CLAUDE.local.md are now out of date (upstream PRs, E1-E3, should branch from `upstream/main`).
+- Send-back verification: GitHub reports `main` as the default and both fork branches at `1d2e3aa`. Direct lookup needed loopback-independent network access after the sandbox DNS lookup failed. Git confirms the old `main` commit `1175d47` is still in the new history and the two local branches have identical trees. The G15/G16 edits are still in the worktree, and the project's Hot Swap chat and owner to-do list are readable. No pre-promotion data snapshot was available for a full comparison. Handoff for Review.
