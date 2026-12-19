@@ -36,5 +36,6 @@ export function chooseNext(cands, mode, { usage, queue = [] } = {}) {
     for (const r of queue) if (!seen.includes(cat(r))) seen.push(cat(r));
     key = (c) => seen.indexOf(cat(c.ref));
   }
-  return cands.reduce((best, c) => (key(c) < key(best) ? c : best));
+  // H10: on a tie, a task an idle session can take warm goes first.
+  return cands.reduce((best, c) => (key(c) < key(best) || (key(c) === key(best) && c.warm && !best.warm) ? c : best));
 }

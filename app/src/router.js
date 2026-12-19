@@ -158,21 +158,46 @@ export function route(ref, pref, project, ctx) {
     if (pin?.agent && pin.agent !== agent) continue;
     const level = pin?.agent ? 0 : rank(row, agent);
     if (level < 0) continue;
-    if (!ctx.available.has(agent) || occupiedModel(ctx, agent, pin?.model)) continue;
-    const ids = modelChoices(agent, ctx.models[agent] ?? [], tier, pin, pref?.model, ctx.excludedAutoModels);
-    const model = ids.find(id => !ctx.failed.has(agent + '/' + id));
-    if (model === undefined) continue;
-    let score = pressure(agent, tier, ctx) + (paced(agent, tier, ctx) ? 0 : Infinity);
-    // D102: keep a project's run of tasks on the provider that did its last one.
-    if (ctx.affinity?.get(ref.project_id) === agent) score -= 5;
-    if (tier === 4 && !/fable|astra|6[.-]3/i.test(model)) score += 25;
-    if (agent !== 'ollama' && tier < 2) score += 50;
-    if (Number.isFinite(score)) choices.push({ agent, model, score, level });
+    if (!ctx.available.has(agent)) continue;
+    const ids = modelChoices(agent, ctx.models[agent] ?? [], tier, pin, pref?.model, ctx.excludedAutoModels)
+      .filter(id => !ctx.failed.has(agent + '/' + id));
+    // H10: a finished session of this project launched with one of these models can take the
+    // task warm (it knows the project already). It competes beside the tier's first choice, so a
+    // warm but weaker model never pushes the agent's best one out of the running.
+    const warmIds = new Set((ctx.warm?.get(ref.project_id) ?? []).filter(w => w.agent === agent).map(w => w.model));
+    const models = [...new Set([ids[0], ids.find(id => warmIds.has(id))])].filter(id => id !== undefined);
+    for (const model of models) {
+      const warm = warmIds.has(model);
+      // A warm hand-over is checked like a pinned model: it adds no session, only its own work.
+      if (occupiedModel(ctx, agent, pin?.model ?? (warm ? model : undefined))) continue;
+      let score = pressure(agent, tier, ctx) + (paced(agent, tier, ctx) ? 0 : Infinity);
+      // D102: keep a project's run of tasks on the provider that did its last one (a warm
+      // session already says so).
+      if (warm) score -= 10;
+      else if (ctx.affinity?.get(ref.project_id) === agent) score -= 5;
+      if (tier === 4 && !/fable|astra|6[.-]3/i.test(model)) score += 25;
+      if (agent !== 'ollama' && tier < 2) score += 50;
+      if (Number.isFinite(score)) choices.push({ agent, model, score, level, warm });
+    }
   }
   // An earlier level wins whenever one of its agents can start; quota balances within it.
   const best = choices.sort((a, b) => a.level - b.level || a.score - b.score)[0];
   if (best) delete best.level;
+  if (best && !best.warm) delete best.warm;
   return { tier: tiers[tier], ...best, pinned: pin?.agent || pin?.model || null };
+}
+
+// H10: per project, the agent/model of each finished session the backend says could take a task
+// (`session.warm`, its launch record), when it was launched with the agent's current mode.
+export function warmSessions(sessions, modes = {}) {
+  const warm = new Map();
+  for (const s of sessions) {
+    const w = s.warm;
+    if (!w || w.mode !== (modes[w.agent] ?? 'default')) continue;
+    if (!warm.has(w.project_id)) warm.set(w.project_id, []);
+    warm.get(w.project_id).push({ agent: w.agent, model: w.model ?? '' });
+  }
+  return warm;
 }
 
 // One launch per poll. A cold start reserves the provider until its session

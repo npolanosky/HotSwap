@@ -85,6 +85,12 @@ pub struct Session {
     /// How the conversation opened, when the agent reports it apart from the name (H9: Codex
     /// retitles its threads, so a run Hot Swap started is known by its `[Hot Swap]` first prompt).
     pub opening: Option<String>,
+    /// H10: tokens in its context at the last turn, and the window when the log says (Codex).
+    pub context: Option<u64>,
+    pub context_window: Option<u64>,
+    /// H10, set by the app: how Hot Swap launched it, while it is free to take a matching task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warm: Option<crate::warm::Launch>,
 }
 
 /// A subagent that wrote nothing for this long isn't running, though it never finished.
@@ -335,6 +341,9 @@ pub struct Tail {
     pub busy: bool,
     /// The newest model the log names.
     pub model: Option<String>,
+    /// H10: tokens in context at the newest turn that reports usage, and the window if known.
+    pub context: Option<u64>,
+    pub context_window: Option<u64>,
 }
 
 /// How many recent tool calls decide where a session is working.
@@ -347,6 +356,7 @@ pub fn parse_feed(text: &str, keep: usize, root: Option<&Path>) -> Tail {
     let mut updated = None;
     let mut tool_projects: Vec<Vec<String>> = Vec::new();
     let mut model = None;
+    let mut context = None;
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
@@ -363,6 +373,11 @@ pub fn parse_feed(text: &str, keep: usize, root: Option<&Path>) -> Tail {
         // Claude writes `<synthetic>` for its own notices: not a model.
         if let Some(m) = v.pointer("/message/model").and_then(Value::as_str).filter(|m| !m.starts_with('<')) {
             model = Some(m.to_string());
+        }
+        // Everything the turn sent plus what it wrote: the context the next turn starts from.
+        if let Some(u) = v.pointer("/message/usage").filter(|_| kind == "assistant") {
+            let n = |k: &str| u.get(k).and_then(Value::as_u64).unwrap_or(0);
+            context = Some(n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens") + n("output_tokens"));
         }
         let content = v.pointer("/message/content");
         let mut push = |who, text: String| {
@@ -395,7 +410,7 @@ pub fn parse_feed(text: &str, keep: usize, root: Option<&Path>) -> Tail {
         }
     }
     let skip = out.len().saturating_sub(keep);
-    Tail { feed: out.split_off(skip), updated, touched: rank_projects(&tool_projects), busy: false, model }
+    Tail { feed: out.split_off(skip), updated, touched: rank_projects(&tool_projects), busy: false, model, context, context_window: None }
 }
 
 /// Projects by how many of the recent tool calls touched them.
@@ -449,6 +464,9 @@ pub fn parse_agents(json: &str, root: &Path) -> Vec<Session> {
                 subagents: Subagents::default(),
                 model: None,
                 opening: None,
+                context: None,
+                context_window: None,
+                warm: None,
                 needs: None,
                 suggested_reply: None,
                 feed: Vec::new(),
@@ -564,6 +582,7 @@ fn claude_list(root: &Path, feed_lines: usize) -> Vec<Session> {
             s.feed = t.feed;
             s.updated = t.updated;
             s.model = t.model;
+            (s.context, s.context_window) = (t.context, t.context_window);
             // Only folders that exist on the board count (paths can name files or old folders).
             s.touched = t.touched.into_iter().filter(|(n, _)| root.join(n).is_dir()).collect();
             if let Some((top, _)) = s.touched.first() {
@@ -727,6 +746,10 @@ mod tests {
 {"type":"assistant","timestamp":"t2","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"b"}]}}
 {"type":"assistant","timestamp":"t3","message":{"model":"<synthetic>","content":[{"type":"text","text":"c"}]}}"#;
         assert_eq!(parse_feed(log, 10, None).model.as_deref(), Some("claude-opus-5-5"));
+        // H10: the newest main-chain turn's usage is the context; a subagent's doesn't count.
+        let usage = r#"{"type":"assistant","timestamp":"t1","message":{"usage":{"input_tokens":2,"cache_creation_input_tokens":20,"cache_read_input_tokens":300,"output_tokens":4},"content":[]}}
+{"type":"assistant","isSidechain":true,"timestamp":"t2","message":{"usage":{"input_tokens":9999},"content":[]}}"#;
+        assert_eq!(parse_feed(usage, 10, None).context, Some(326));
     }
 
     #[test]

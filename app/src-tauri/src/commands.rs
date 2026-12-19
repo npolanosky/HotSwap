@@ -480,15 +480,28 @@ fn data_dir(app: &State<'_, App>) -> Res<PathBuf> {
 async fn get_sessions(app: State<'_, App>) -> Res<Vec<hotswap_core::sessions::Session>> {
     let root = app.root.clone();
     let data = data_dir(&app)?;
-    tauri::async_runtime::spawn_blocking(move || {
+    let (mut list, paused) = tauri::async_runtime::spawn_blocking(move || {
         let mut list = hotswap_core::sessions::list(&root, 12);
         for s in &mut list {
             s.messages = hotswap_core::inbox::status(&data, &s.session_id, 5);
         }
-        list
+        (list, hotswap_core::limits::list_paused(&data).into_iter().map(|p| p.session_id).collect::<Vec<_>>())
     })
     .await
-    .map_err(err)
+    .map_err(err)?;
+    // H10: say which sessions a routed task could be typed into, so the scheduler can favour them.
+    let store = app.store.lock().map_err(err)?;
+    let (open, now) = (occupied_panes(&store), hotswap_core::store::parse_utc(&now_utc()).unwrap_or_default());
+    for s in &mut list {
+        s.warm = hotswap_core::warm::launch_of(s, &store.state.launches)
+            .filter(|l| hotswap_core::warm::eligible(s, &open, &paused, now)
+                // The same harness start_run will match (Ollama's can change in Settings).
+                && serde_json::from_value::<hotswap_core::start::Agent>(serde_json::json!(l.agent)).is_ok_and(|a| a.harness() == s.agent)
+                && !s.pane.as_ref().is_some_and(|p| hotswap_core::unstick::pane_watched(&p.id))
+                && store.by_id(&l.project_id).is_some_and(|(n, _)| s.project.as_ref() == Some(n) && s.working_in.as_ref().is_none_or(|w| w == n)))
+            .cloned();
+    }
+    Ok(list)
 }
 
 #[derive(Serialize)]
@@ -509,8 +522,20 @@ fn deliver(root: &std::path::Path, data: &std::path::Path, session_id: &str, age
 // Ordinary messages may steer an active turn. A new card must begin in an idle
 // session, never in a tool result or a prompt waiting for the owner's answer.
 fn idle_for_card(s: &hotswap_core::sessions::Session) -> bool {
-    s.kind == "interactive" && s.status == "idle" && s.pane.is_some() && s.needs.is_none()
-        && !s.subagents.is_running() && s.subagents.idle == 0
+    hotswap_core::warm::ready(s)
+}
+
+fn mode_key(mode: hotswap_core::start::Mode) -> String {
+    serde_json::to_value(mode).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default()
+}
+
+/// The card whose unfinished run is in `pane`, if any.
+fn pane_owner(store: &Store, pane: &str) -> Option<(String, Option<String>)> {
+    let history = store.history();
+    store.state.active.iter().chain(&store.state.also).find(|a| a.run.as_ref().is_some_and(|r| {
+        let since = r.sent_back_at.as_ref().unwrap_or(&r.started_at);
+        r.pane.as_deref() == Some(pane) && !history.iter().any(|h| h.actor != "me" && h.project_id == a.project_id && h.item_id == a.item_id && &h.at >= since)
+    })).map(|a| (a.project_id.clone(), a.item_id.clone()))
 }
 
 fn occupied_panes(store: &Store) -> Vec<String> {
@@ -586,6 +611,10 @@ struct Route {
     pref: Option<hotswap_core::ItemPref>,
     project: hotswap_core::ProjectSettings,
     host: Option<String>,
+    /// H10: routed for an idle session the board saw (its occupancy was checked as such): if it
+    /// can't take the task, retry rather than start cold beside the agent's other work.
+    #[serde(default)]
+    warm: bool,
 }
 
 #[derive(Deserialize)]
@@ -782,6 +811,7 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
             &format!("[Hot Swap] {prompt}"), model.as_deref(), host.as_deref())
             .map_err(|e| format!("Old pane ended. Reassign again to retry: {e}"))?;
         let run = hotswap_core::reassign::continue_review(old, run);
+        launched(&mut store, &active.project_id, &run, req.mode, model.as_deref());
         let how = format!("Reassigned from {} to", old.agent.key());
         return finish_start(&mut store, active, run, &how, false, model.as_deref());
     }
@@ -808,9 +838,33 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     })
     .await
     .map_err(err)??;
-    // At a project limit, only reuse a finished, idle session launched with
-    // this exact configuration. Unknown models cannot satisfy an explicit pin.
-    if let (Some(_), Some(max)) = (&req.route, project.max_agents) {
+    // H10: a routed task goes to a finished session of this project launched just like it, when
+    // one is idle and its context has room: it already knows the project, so it costs less than
+    // a cold start.
+    if req.route.is_some() {
+        let (root, d) = (app.root.clone(), data.clone());
+        let (sessions, paused) = tauri::async_runtime::spawn_blocking(move || {
+            (hotswap_core::sessions::list(&root, 0), hotswap_core::limits::list_paused(&d).into_iter().map(|p| p.session_id).collect::<Vec<_>>())
+        }).await.map_err(err)?;
+        let now = hotswap_core::store::parse_utc(&now_utc()).unwrap_or_default();
+        let store = app.store.lock().map_err(err)?;
+        let mode = mode_key(req.mode);
+        let want = hotswap_core::warm::Want { project_id: &active.project_id, project: &name, agent: req.agent.key(),
+            harness: req.agent.harness(), mode: &mode, model: model.as_deref() };
+        // Panes whose card waits in review: kept for a send-back, so taken only when nothing else fits.
+        let held: Vec<String> = hotswap_core::unstick::runs_of(&store).into_iter().filter(|r| r.finished).filter_map(|r| r.pane).collect();
+        found = hotswap_core::warm::pick(&sessions, &store.state.launches, &want, &occupied_panes(&store), &held, &paused, now).cloned();
+        drop(store);
+        // Never type into a pane someone is looking at (they may be mid-sentence in it).
+        if found.as_ref().and_then(|s| s.pane.as_ref()).is_some_and(|p| hotswap_core::unstick::pane_watched(&p.id)) {
+            found = None;
+        }
+        if found.is_none() && req.route.as_ref().is_some_and(|r| r.warm) {
+            return Err("Idle session changed before the hand-over".into());
+        }
+    }
+    // At a project limit with no warm session to take the task, finished sessions make room.
+    if let (Some(_), Some(max), None) = (&req.route, project.max_agents, &found) {
         let (root, n) = (app.root.clone(), name.clone());
         let sessions = tauri::async_runtime::spawn_blocking(move || {
             hotswap_core::sessions::list(&root, 0).into_iter()
@@ -822,8 +876,6 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         let (runs, short) = {
             let store = app.store.lock().map_err(err)?;
             let history = store.history();
-            let mut reusable = Vec::new();
-            let mut unfinished = Vec::new();
             let mut pending = 0;
             for a in store.state.active.iter().chain(&store.state.also).filter(|a| a.project_id == active.project_id) {
                 let Some(run) = &a.run else { continue };
@@ -832,24 +884,13 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
                 let pane = run.pane.as_deref();
                 let Some(started) = hotswap_core::store::parse_utc(&run.started_at) else { continue };
                 if !finished {
-                    unfinished.push(pane);
                     // Account for a cold start before the harness has registered its session.
                     if now - started < 60 && !sessions.iter().any(|s| pane.is_some() && s.pane.as_ref().map(|p| p.id.as_str()) == pane) {
                         pending += 1;
                     }
-                } else if a.squad.is_none() && run.agent == req.agent && run.mode == req.mode && run.model == model && pane.is_some() {
-                    reusable.push((pane, started));
                 }
             }
-            if sessions.len() + pending >= max as usize {
-                found = sessions.iter().cloned().find(|s| {
-                    let pane = s.pane.as_ref().map(|p| p.id.as_str());
-                    idle_for_card(s) && s.agent == req.agent.harness() && !unfinished.contains(&pane) &&
-                        s.project.as_deref() == Some(&name) && s.working_in.as_deref().is_none_or(|n| n == name) &&
-                        reusable.iter().any(|(p, started)| *p == pane && s.started_at.is_some_and(|ms| (ms / 1000 - started).abs() < 60))
-                });
-            }
-            let short = if found.is_none() { (sessions.len() + pending + 1).saturating_sub(max as usize) } else { 0 };
+            let short = (sessions.len() + pending + 1).saturating_sub(max as usize);
             (hotswap_core::unstick::runs_of(&store), short)
         };
         if short > 0 {
@@ -887,7 +928,8 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         }
         if let Some(pane) = found.as_ref().and_then(|s| s.pane.as_ref()) {
             if occupied_panes(&store).contains(&pane.id) {
-                return Err("That pane still owns an unfinished card. Wait for its handoff.".into());
+                return Err(if req.route.is_some() { "Idle session changed: its pane took another card".into() }
+                    else { "That pane still owns an unfinished card. Wait for its handoff.".into() });
             }
         }
         store.state.settings.ollama_host.clone()
@@ -896,9 +938,15 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         (Some(s), action) if action == Some("send") || req.route.is_some() => {
             let pane = s.pane.clone().expect("filtered on pane");
             let agent = if req.route.is_some() { req.agent } else if s.agent == "codex" { start::Agent::Codex } else { start::Agent::Claude };
-            let (sid, text, ag, root2) = (s.session_id.clone(), prompt.clone(), s.agent, app.root.clone());
+            // H10: a routed task typed into a finished session says the earlier one is closed.
+            let text = if req.route.is_some() { format!("{}{prompt}", hotswap_core::warm::PREFACE) } else { prompt.clone() };
+            let (sid, ag, root2) = (s.session_id.clone(), s.agent, app.root.clone());
             let expected_pane = pane.id.clone();
-            tauri::async_runtime::spawn_blocking(move || deliver_checked(&root2, &data, &sid, ag, &text, Some(&expected_pane))).await.map_err(err)??;
+            let routed = req.route.is_some();
+            tauri::async_runtime::spawn_blocking(move || deliver_checked(&root2, &data, &sid, ag, &text, Some(&expected_pane))).await.map_err(err)?
+                // A warm hand-over that lost its session retries the card (cold if need be), not the model.
+                .map_err(|e| if routed { format!("Idle session changed before the hand-over: {e}") } else { e })?;
+            hotswap_core::start::rename_window(&pane.id, &name, active.item_id.as_deref(), &active.label);
             let run = start::Run { scheduled: false, agent, model: if req.route.is_some() { model.clone() } else { None }, mode: req.mode, target: pane.target.clone(), pane: Some(pane.id), started_at: now_utc(), base: hotswap_core::check::head(&app.root.join(&name)), sent_back_at: None, dirty_at_start: hotswap_core::check::uncommitted_paths(&app.root.join(&name)) };
             (run, "Gave the task to the running")
         }
@@ -934,11 +982,40 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         }
     };
     let mut store = app.store.lock().map_err(err)?;
+    if let Some(pane) = run.pane.clone() {
+        if how == "Started" {
+            // A squad lead's session keeps its workers' context: never handed a single task.
+            if active.squad.is_none() {
+                launched(&mut store, &active.project_id, &run, req.mode, model.as_deref());
+            }
+        } else {
+            // H10: a handed-off run whose session took this task no longer owns it: a send-back
+            // must not type into another card's work (with no session, Start again carries the note).
+            // A run sent back meanwhile is open again and keeps its pane.
+            let open = occupied_panes(&store);
+            let st = &mut store.state;
+            let undo = st.undo.as_mut().map(|(a, _)| a);
+            for a in st.active.iter_mut().chain(st.also.iter_mut()).chain(undo) {
+                if let Some(r) = a.run.as_mut().filter(|r| r.pane.as_ref() == Some(&pane) && !open.contains(&pane)) {
+                    r.pane = None;
+                }
+            }
+        }
+    }
     // The card moves to Running (D44): an agent is on it now. Its handoff moves it to Review.
     if !external {
         mark_running(&app.root.join(&name), active.item_id.as_deref());
     }
     finish_start(&mut store, active, run, how, req.route.is_some(), model.as_deref())
+}
+
+/// H10: remember how a cold start was launched, so its session can take a later task.
+fn launched(store: &mut Store, project_id: &str, run: &hotswap_core::start::Run, mode: hotswap_core::start::Mode, model: Option<&str>) {
+    let (Some(pane), Some(started)) = (&run.pane, hotswap_core::store::parse_utc(&run.started_at)) else { return };
+    hotswap_core::warm::record(&mut store.state.launches, hotswap_core::warm::Launch {
+        pane: pane.clone(), project_id: project_id.to_string(), agent: run.agent.key().to_string(),
+        mode: mode_key(mode), model: model.map(str::to_owned), started,
+    });
 }
 
 fn finish_start(store: &mut Store, active: QueueRef, mut run: hotswap_core::start::Run, how: &str, queued: bool, model: Option<&str>) -> Res<Started> {
@@ -1286,8 +1363,21 @@ async fn decide_run(app: State<'_, App>, d: Decision) -> Res<String> {
             }
         }
     }
+    // H10: the session must still be in this run's pane and not working another card there (a
+    // finished session can take a queued task). Otherwise the note waits for Start again.
+    let session_id = match (d.session_id.clone(), run.pane.clone()) {
+        (Some(sid), Some(pane)) if !d.accept => {
+            let shared = { let store = app.store.lock().map_err(err)?; occupied_panes(&store).contains(&pane) && pane_owner(&store, &pane) != Some((active.project_id.clone(), active.item_id.clone())) };
+            let root = app.root.clone();
+            let (sid2, pane2) = (sid.clone(), pane.clone());
+            let here = tauri::async_runtime::spawn_blocking(move || hotswap_core::sessions::list(&root, 0).iter()
+                .any(|s| s.session_id == sid2 && s.pane.as_ref().is_some_and(|p| p.id == pane2))).await.map_err(err)?;
+            (here && !shared).then_some(sid)
+        }
+        _ => None,
+    };
     if !d.accept {
-        if let Some(sid) = &d.session_id {
+        if let Some(sid) = &session_id {
             let (root, data) = (app.root.clone(), data_dir(&app)?);
             let agent = run.agent.harness();
             // Name the card: a session may have worked on several.
@@ -1305,7 +1395,7 @@ async fn decide_run(app: State<'_, App>, d: Decision) -> Res<String> {
         if d.accept {
             store.state.undo = Some((a.clone(), marked));
             store.state.active = None;
-        } else if d.session_id.is_some() {
+        } else if session_id.is_some() {
             if let Some(r) = a.run.as_mut() {
                 r.sent_back_at = Some(now_utc());
             }

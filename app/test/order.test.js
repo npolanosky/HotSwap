@@ -27,3 +27,9 @@ test('auto goes simplest first only when a plan is nearly used', () => {
   assert.equal(chooseNext(cands, 'auto', { usage: { claude: { five_hour: { used_percentage: 10 } } } }).index, 0);
   assert.equal(chooseNext(cands, 'auto', { usage: { claude: { five_hour: { used_percentage: 75 } } } }).index, 1);
 });
+
+test('H10: on a tie, the task an idle session can take warm goes first; manual order holds', () => {
+  const tie = [mk(0, 'A1', 'Add a label', 'p'), { ...mk(1, 'A2', 'Add a label', 'q'), warm: true }];
+  assert.equal(chooseNext(tie, 'simple').index, 1);
+  assert.equal(chooseNext(tie, 'manual').index, 0);
+});

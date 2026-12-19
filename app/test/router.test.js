@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { route, preview, capacity, assigned, waitReason, classify, tiers } from '../src/router.js';
+import { route, preview, capacity, assigned, waitReason, classify, tiers, warmSessions } from '../src/router.js';
 
 const list = (...ids) => ids.map(id => ({ id }));
 const meter = (used_percentage, projected = 50, rate_per_hour = 1) => ({
@@ -259,4 +259,38 @@ test('H8: a provider within two points of the cap is skipped, not started and pa
   c.usage.claude = meter(95.5, 0, 0);
   c.usage.codex = meter(10);
   assert.equal(pick('fix typo', { ...c, models: { ...c.models, ollama: [] } }).agent, 'codex');
+});
+
+test('H10: a warm session of the project wins its equivalent model and ties on a level', () => {
+  const c = context();
+  const ref = { label: 'implement search', project_id: 'p' };
+  // Without one: sonnet, the first equivalent; quota decides the agent.
+  assert.equal(route(ref, null, null, c).model, 'sonnet');
+  const launch = (agent, model, mode = 'auto', project_id = 'p') => ({ warm: { agent, model, mode, project_id } });
+  c.warm = warmSessions([launch('claude', 'haiku'), launch('codex', 'gpt-5', 'default'), launch('claude', 'opus', 'auto', 'q'), {}], { claude: 'auto' });
+  assert.deepEqual([...c.warm.keys()], ['p', 'q']); // codex was launched in another mode: not warm
+  const r = route(ref, null, null, c);
+  assert.deepEqual([r.agent, r.model, r.warm], ['claude', 'haiku', true]);
+  // Another project's session doesn't count, and a model outside the tier's equivalents isn't taken.
+  assert.equal(route({ ...ref, project_id: 'x' }, null, null, c).warm, undefined);
+  c.warm = warmSessions([launch('claude', 'claude-fable-5-2')], { claude: 'auto' });
+  assert.equal(route(ref, null, null, c).model, 'sonnet');
+  // A pin still holds.
+  c.warm = warmSessions([launch('claude', 'haiku')], { claude: 'auto' });
+  assert.equal(route(ref, { agent: 'codex' }, null, c).agent, 'codex');
+});
+
+test('H10: a warm weaker model never beats the best cold one, and a busy provider still takes a warm task', () => {
+  const c = context();
+  const expert = { label: 'distributed architecture', project_id: 'p' };
+  c.warm = warmSessions([{ warm: { agent: 'claude', model: 'opus', mode: 'default', project_id: 'p' } }]);
+  assert.deepEqual([route(expert, null, null, c).agent, route(expert, null, null, c).model], ['claude', 'claude-fable-5-2']);
+  // Claude busy in another project on another model: the warm sonnet session still gets the task.
+  const c2 = context();
+  c2.busy.add('claude');
+  c2.runningModels = new Map([['claude', new Set(['opus'])]]);
+  const ref = { label: 'implement search', project_id: 'p' };
+  assert.equal(route(ref, null, null, c2).agent, 'codex');
+  c2.warm = warmSessions([{ warm: { agent: 'claude', model: 'sonnet', mode: 'default', project_id: 'p' } }]);
+  assert.deepEqual([route(ref, null, null, c2).agent, route(ref, null, null, c2).model, route(ref, null, null, c2).warm], ['claude', 'sonnet', true]);
 });

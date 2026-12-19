@@ -218,6 +218,7 @@ pub fn parse_feed(text: &str, keep: usize, root: Option<&Path>) -> Tail {
     let mut tools: Vec<Vec<String>> = Vec::new();
     let mut busy = false;
     let mut model = None;
+    let (mut context, mut window) = (None, None);
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         let p = &v["payload"];
@@ -233,6 +234,15 @@ pub fn parse_feed(text: &str, keep: usize, root: Option<&Path>) -> Tail {
                 }
             }
             ("event_msg", "task_started") => busy = true,
+            ("event_msg", "token_count") => {
+                // `last_token_usage` is the newest request: its input includes the cached part.
+                if let Some(t) = p.pointer("/info/last_token_usage/total_tokens").and_then(Value::as_u64) {
+                    context = Some(t);
+                }
+                if let Some(w) = p.pointer("/info/model_context_window").and_then(Value::as_u64) {
+                    window = Some(w);
+                }
+            }
             ("event_msg", "task_complete" | "turn_aborted") => busy = false,
             ("response_item", "message") => {
                 let who = match p["role"].as_str() {
@@ -259,7 +269,7 @@ pub fn parse_feed(text: &str, keep: usize, root: Option<&Path>) -> Tail {
         }
     }
     let skip = out.len().saturating_sub(keep);
-    Tail { feed: out.split_off(skip), updated, touched: rank_projects(&tools), busy, model }
+    Tail { feed: out.split_off(skip), updated, touched: rank_projects(&tools), busy, model, context, context_window: window }
 }
 
 fn session(root: &Path, id: &str, cwd: PathBuf, kind: &str, status: &str) -> Session {
@@ -286,6 +296,9 @@ fn session(root: &Path, id: &str, cwd: PathBuf, kind: &str, status: &str) -> Ses
         subagents: Default::default(),
         model: None,
         opening: None,
+        context: None,
+        context_window: None,
+        warm: None,
     }
 }
 
@@ -294,6 +307,7 @@ fn add_log(s: &mut Session, log: &Path, keep: usize, root: &Path) -> bool {
     s.feed = t.feed;
     s.updated = t.updated;
     s.model = t.model;
+    (s.context, s.context_window) = (t.context, t.context_window);
     s.touched = t.touched.into_iter().filter(|(n, _)| root.join(n).is_dir()).collect();
     if let Some((top, _)) = s.touched.first() {
         s.working_in = Some(top.clone());
@@ -423,6 +437,15 @@ pub fn queue(thread_id: &str, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn context_from_the_newest_token_count() {
+        let log = r#"{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":100},"model_context_window":258400}}}
+{"type":"event_msg","payload":{"type":"token_count","info":null}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"last_token_usage":{"total_tokens":12737}}}}"#;
+        let t = parse_feed(log, 5, None);
+        assert_eq!((t.context, t.context_window), (Some(12737), Some(258400)));
+    }
 
     #[test]
     fn frames_round_trip_and_fragments_join() {

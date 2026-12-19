@@ -7,7 +7,7 @@ import { chatView } from './chatview.js';
 import { findSimilar } from './similar.js';
 import { chooseNext, ORDERS } from './order.js';
 import { clean as cleanPage, same as samePage, mouseStep } from './nav.js';
-import { route, capacity, preview, selection, assigned, waitReason, DEFAULT_MAX_ACTIVE } from './router.js';
+import { route, capacity, preview, selection, assigned, waitReason, warmSessions, DEFAULT_MAX_ACTIVE } from './router.js';
 import { readyAdmin, deployActive, hierarchyHtml, readRow, levels, describe, ROWS } from './hierarchy.js';
 import { modelExclusionsHtml } from './model-exclusions.js';
 import { projectWaits, waitSignature } from './decisions.js';
@@ -3121,8 +3121,8 @@ function schedulerStatus(label, tone, detail = '') {
 
 // D80: the active run was cut off by (or paused for) its provider's usage limit and another
 // provider has usage: hand the task over, with a note that it is work in progress.
-async function failOver(settings, snapshot) {
-  const limits = await api.limitGuard();
+async function failOver(settings, snapshot, getLimits = () => api.limitGuard(), getUsage = () => api.usage()) {
+  const limits = await getLimits();
   const found = stranded(snapshot, state.sessions, limits);
   if (!found) return false;
   const { ref, session, paused } = found;
@@ -3132,7 +3132,7 @@ async function failOver(settings, snapshot) {
   const card = state.cards.get(ref.project_id);
   const pick = failoverTarget(found, prefOfRef(ref), card?.settings, { ...inventory, busy: new Set(), runningModels: new Map(), running: new Map(),
     hierarchy: settings.hierarchy, excludedAutoModels: settings.excluded_auto_models,
-    maxActive: settings.max_active, usage: await api.usage(), limits, failed: retryAfter, now: Date.now() / 1000 });
+    maxActive: settings.max_active, usage: await getUsage(), limits, failed: retryAfter, now: Date.now() / 1000 });
   if (!pick) return false;
   // One try per run: a failed switch must not close more panes or loop.
   retryAfter.set(key, Date.now() + 10 * 60000);
@@ -3182,14 +3182,17 @@ async function dispatchQueue() {
   }
   const paused = () => settings.auto_route !== state.settings.auto_route || state.touring || state.advancing || state.savingConsole ||
     state.reviewNote || state.reviewItem || queueSel().length > 1 || state.editing || drag || document.querySelector('dialog[open]:not(.paneView, .schedulerView)');
-  if (settings.auto_route && !paused() && await failOver(settings, snapshot)) return;
+  // One read of the limit guard and of usage per poll, shared with the fail-over check.
+  const once = (f) => { let p; return () => (p ??= f()); };
+  const getLimits = once(() => api.limitGuard()), getUsage = once(() => api.usage());
+  if (settings.auto_route && !paused() && await failOver(settings, snapshot, getLimits, getUsage)) return;
   if (!queue.length) return schedulerStatus('Idle', 'idle', 'Queue is empty');
   if (paused()) return schedulerStatus('Paused', 'wait', 'Waiting for the board to settle');
   const docked = active && (!active.run || active.squad) &&
     (active.squad ? 'A squad is in the active slot' : 'A task is docked for manual start');
   if (docked && !settings.auto_route) return schedulerStatus('Waiting', 'wait', docked);
   await loadInventory(settings);
-  const [prefs, limits, usage] = await Promise.all([api.getItemPrefs(), api.limitGuard(), settings.auto_route ? api.usage() : null]);
+  const [prefs, limits, usage] = await Promise.all([api.getItemPrefs(), getLimits(), settings.auto_route ? getUsage() : null]);
   state.itemPrefs = prefs;
   const { busy, occupied, names, runningModels, running } = capacity(snapshot, state.sessions, limits, Date.now());
   const affinity = new Map([active, ...snapshot.also].filter((a) => a?.run).map((a) => [a.project_id, a.run.agent]));
@@ -3198,7 +3201,12 @@ async function dispatchQueue() {
   const quiet = active && !settings.auto_route && quietFor(runState(active)) > STUCK_AFTER &&
     !limits.paused.some(p => p.session_id === runState(active).session?.session_id);
   for (const [key, until] of retryAfter) if (until <= Date.now()) retryAfter.delete(key);
-  const ctx = { ...inventory, busy, runningModels, running, affinity, hierarchy: settings.hierarchy,
+  // H10: finished sessions that can take a matching task warm.
+  const warm = warmSessions(state.sessions, settings.agent_modes);
+  // route() says so itself; a manually assigned pick is checked here.
+  const isWarm = (ref, p) => !!p.warm || (!settings.auto_route && !!p.agent &&
+    (warm.get(ref.project_id) ?? []).some((w) => w.agent === p.agent && w.model === (p.model || '')));
+  const ctx = { ...inventory, busy, runningModels, running, affinity, warm, hierarchy: settings.hierarchy,
     excludedAutoModels: settings.excluded_auto_models, maxActive: settings.max_active, usage, limits, failed: retryAfter, now: Date.now() / 1000 };
   const cands = [];
   const holds = new Set();
@@ -3246,7 +3254,7 @@ async function dispatchQueue() {
       ? `${AGENT_NAMES[plan.agent] ?? plan.agent} / ${plan.model || 'default'}` : '';
     const status = why ? why.text + (settings.auto_route ? '' : ` · plan: ${planned}`)
       : pick.full ? `waiting · ${running.size} agents running`
-      : !pick.agent ? limText || 'waiting for capacity' : settings.auto_route ? docked : planned;
+      : !pick.agent ? limText || 'waiting for capacity' : [settings.auto_route ? docked : planned, isWarm(ref, pick) && 'idle session ready'].filter(Boolean).join(' · ');
     hints.set(prefKey(ref.project_id, ref.item_id), {
       auto: settings.auto_route, pick: choice,
       text: [pick.tier, pick.pinned && 'pinned', status].filter(Boolean).join(' · '),
@@ -3254,13 +3262,13 @@ async function dispatchQueue() {
       title: limText ? 'Held while the limit guard waits for the usage limit to reset'
         : why ? `Waiting: ${why.long ?? why.text}. Planned pick when it starts: ${planned} (rechecked at start against usage and free agents).` : '',
     });
-    if (!waiting && pick.agent) cands.push({ index, ref, pick, pref, card });
+    if (!waiting && pick.agent) cands.push({ index, ref, pick, pref, card, warm: isWarm(ref, pick) });
   }
   if (changed() || settings.auto_route !== state.settings.auto_route) return schedulerStatus('Waiting', 'wait', 'Queue changed during the check');
   queueHints = hints;
   paintQueueHints();
   if (docked) return schedulerStatus('Waiting', 'wait', docked);
-  const next = chooseNext(cands, settings.queue_order, { usage: usage ?? (settings.queue_order === 'auto' ? await api.usage() : null), queue });
+  const next = chooseNext(cands, settings.queue_order, { usage: usage ?? (settings.queue_order === 'auto' ? await getUsage() : null), queue });
   if (paused()) return schedulerStatus('Paused', 'wait', 'Waiting for the board to settle');
   if (changed()) return schedulerStatus('Waiting', 'wait', 'Queue changed during the check');
   if (!next) return schedulerStatus(projectLimitDeferrals.size ? 'Deferred' : 'Waiting', 'wait', [...holds].join(' · '));
@@ -3269,7 +3277,7 @@ async function dispatchQueue() {
   if (!projectLimitDeferrals.has(card.id)) schedulerStatus('Starting', 'busy', queue[index].label);
   try {
     await api.routeRun(agent, settings.agent_modes[agent] ?? 'default', model,
-      { auto_route: settings.auto_route, console: snapshot, index, pref: pref ?? null, project: card.settings, host: inventory.host });
+      { auto_route: settings.auto_route, console: snapshot, index, pref: pref ?? null, project: card.settings, host: inventory.host, warm: !!next.warm });
     projectLimitDeferrals.delete(card.id);
     schedulerStatus('Dispatched', 'busy', queue[index].label);
     toast('Started · ' + agent + ' / ' + (model || 'default') + ' · ' + short(queue[index].label, 50));

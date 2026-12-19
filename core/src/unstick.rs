@@ -246,13 +246,26 @@ pub fn declutter(data: &Path, root: &Path) -> usize {
     if let Err(e) = crate::recovery::check(&store, &sessions, now, None) {
         eprintln!("Idle recovery: {e}");
     }
+    let queued: Vec<&str> = store.state.queue.iter().map(|q| q.project_id.as_str()).collect();
     let mut closed = 0;
-    for f in assess(&sessions, &runs_of(&store), &paused, now).iter().filter(|f| f.auto && matches!(f.plan, Plan::Close(_))) {
+    for f in assess(&sessions, &runs_of(&store), &paused, now).iter().filter(|f| f.auto && matches!(f.plan, Plan::Close(_)))
+        .filter(|f| !kept_warm(f, &sessions, &store.state.launches, &queued, now)) {
         if execute(data, root, f).is_some_and(|r| r == "pane closed") {
             closed += 1;
         }
     }
     closed
+}
+
+/// H10: a finished session that could take its project's next queued task (Hot Swap launched it
+/// there, its context has room) stays up to the review hold, so the scheduler can hand it the task
+/// warm instead of starting cold. A start at the agent limit can still take its place ([`make_room`]).
+/// `queued`: the project ids with queued tasks.
+fn kept_warm(f: &Finding, sessions: &[Session], launches: &[crate::warm::Launch], queued: &[&str], now: i64) -> bool {
+    sessions.iter().find(|s| Some(&s.session_id) == f.session_id.as_ref()).is_some_and(|s| {
+        crate::warm::launch_of(s, launches).is_some_and(|l| queued.contains(&l.project_id.as_str()))
+            && crate::warm::fits(s) && secs(&s.updated).is_some_and(|t| now - t < REVIEW_HOLD)
+    })
 }
 
 /// A thread that runs [`declutter`] every minute while the app is up.
@@ -296,16 +309,26 @@ pub fn execute(data: &Path, root: &Path, f: &Finding) -> Option<String> {
     }
 }
 
+/// Whether the pane is the one showing in an attached tmux client. Err: no such pane.
+fn watched(pane: &str) -> Result<bool, String> {
+    let out = std::process::Command::new("tmux").args(["list-panes", "-a", "-F", "#{pane_id} #{&&:#{session_attached},#{&&:#{window_active},#{pane_active}}}"]).output().map_err(|e| e.to_string())?;
+    let listing = String::from_utf8_lossy(&out.stdout);
+    let Some(line) = listing.lines().find(|l| l.split(' ').next() == Some(pane)) else { return Err("pane already gone".into()) };
+    Ok(line.ends_with(" 1"))
+}
+
+/// H10: someone may be typing in it (or tmux can't say): don't type a task into it.
+pub fn pane_watched(pane: &str) -> bool {
+    watched(pane).unwrap_or(true)
+}
+
 /// Close one tmux pane by its id, unless someone is looking at it. `kill-pane -t %N` ends the
 /// processes in that pane only; nothing is signalled by name or by process group.
 fn close_pane(pane: &str) -> Result<(), String> {
     if !pane.starts_with('%') || !pane[1..].chars().all(|c| c.is_ascii_digit()) {
         return Err(format!("{pane} is not a pane id"));
     }
-    let out = std::process::Command::new("tmux").args(["list-panes", "-a", "-F", "#{pane_id} #{&&:#{session_attached},#{&&:#{window_active},#{pane_active}}}"]).output().map_err(|e| e.to_string())?;
-    let listing = String::from_utf8_lossy(&out.stdout);
-    let Some(line) = listing.lines().find(|l| l.split(' ').next() == Some(pane)) else { return Err("pane already gone".into()) };
-    if line.ends_with(" 1") {
+    if watched(pane)? {
         return Err("someone is looking at it".into());
     }
     let k = std::process::Command::new("tmux").args(["kill-pane", "-t", pane]).output().map_err(|e| e.to_string())?;
@@ -324,7 +347,7 @@ mod tests {
             status: status.into(), cwd: "/x".into(), project: Some("p".into()), working_in: None, touched: vec![],
             started_at: Some(1_000_000), pid: None,
             pane: pane.map(|i| Pane { id: i.into(), target: "h:1.1".into(), label: "1.1".into() }),
-            updated: Some(updated.into()), needs: None, suggested_reply: None, feed: vec![], messages: vec![], subagents: Default::default(), model: Some("claude-opus-5-5".into()), opening: None,
+            updated: Some(updated.into()), needs: None, suggested_reply: None, feed: vec![], messages: vec![], subagents: Default::default(), model: Some("claude-opus-5-5".into()), opening: None, context: None, context_window: None, warm: None,
         }
     }
 
@@ -432,6 +455,23 @@ mod tests {
         elsewhere.project = Some("q".into());
         let runs = [review, RunView { project: "p".into(), label: "D9".into(), pane: Some("%33".into()), started: now - 600, finished: false }];
         assert_eq!(spare(&[cx, fresh, theirs, open, older, elsewhere], &runs, "p", now), ["%34", "%30"]);
+    }
+
+    #[test]
+    fn queued_project_keeps_a_small_finished_session() {
+        let now = crate::store::parse_utc("2026-01-01T12:00:00Z").unwrap();
+        let mut s = session("w", "idle", Some("%40"), "2026-01-01T11:40:00Z");
+        s.name = Some("Hot Swap: p".into());
+        let f = &assess(&[s.clone()], &[], &[], now)[0];
+        let l = [crate::warm::Launch { pane: "%40".into(), project_id: "id-p".into(), agent: "claude".into(), mode: "auto".into(), model: None, started: 1000 }];
+        assert!(f.auto && kept_warm(f, &[s.clone()], &l, &["id-p"], now));
+        assert!(!kept_warm(f, &[s.clone()], &l, &["id-q"], now));
+        assert!(!kept_warm(f, &[s.clone()], &[], &["id-p"], now)); // no launch record: can't be reused
+        s.context = Some(crate::warm::BUDGET);
+        assert!(!kept_warm(f, &[s.clone()], &l, &["id-p"], now)); // too full to be worth keeping
+        s.context = None;
+        s.updated = Some("2026-01-01T10:30:00Z".into());
+        assert!(!kept_warm(f, &[s], &l, &["id-p"], now)); // past the review hold
     }
 
     #[test]

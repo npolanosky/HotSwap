@@ -35,6 +35,7 @@ pub mod sessions;
 pub mod start;
 pub mod unstick;
 pub mod usage;
+pub mod warm;
 pub mod store;
 pub mod term;
 

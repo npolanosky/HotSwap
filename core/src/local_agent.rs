@@ -146,6 +146,9 @@ pub fn sessions(data: &Path, root: &Path, feed_lines: usize) -> Vec<Session> {
             subagents: Default::default(),
             model: Some(st.model.clone()),
             opening: None,
+            context: None,
+            context_window: None,
+            warm: None,
         });
     }
     out

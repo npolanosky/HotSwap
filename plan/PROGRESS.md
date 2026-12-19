@@ -1,5 +1,21 @@
 # Progress
 
+## 2026-12-19 H10 Idle sessions take the next matching queued task
+
+- `core/src/warm.rs` (new): a routed start (`start_run`) first looks for a finished, idle Hot Swap session of the project launched with the same agent, permission mode and model (`State.launches`, recorded at each cold start; squad leads excluded) whose context is under 100k tokens (and 40% of a reported window). It types the task in with a short "previous task is done, re-read files" preface and renames the tmux window. Sessions whose card waits in review are taken only when nothing else fits; panes someone is looking at, paused ones, and sessions idle 50+ min are skipped. A failed hand-over retries the card, not the model. The board sends `warm` with the route; if the session it saw can't take the task, the start is retried instead of going cold beside the agent's other work.
+- Context size: `Session.context`/`context_window` from the newest Claude `message.usage` or Codex `token_count`.
+- Board: `get_sessions` marks `Session.warm`; `route()` lets the warm agent/model compete beside the tier's first choice (warm -10 replaces affinity -5), and checks its occupancy like a pinned model; `chooseNext` breaks ties toward warm; the queue line says "idle session ready". One limit-guard/usage read per poll (shared with fail-over).
+- Close-out (H9): declutter keeps a finished session up to the 1 h review hold only if it has a launch record for a project with queued tasks and room in its context; at the agent limit `make_room` still frees places (the old at-limit reuse search is gone: warm pick covers it, with the budget).
+- Adversarial review (3 subagents, then a re-check) found and fixed: a warm pick falling through to a cold start that the occupancy rule would have held; warm model pushing out the best one on expert tasks; warm ignored while the provider was busy elsewhere; a stale send-back typing into a reused session (`decide_run` now checks the session is still in the run's pane and no other card owns it); Undo accept bringing back a reused pane; launch-record pruning on partial session lists; declutter/pick race at the review hold; typing into a watched pane.
+- Known limits: a sent-back card whose session took another task docks in the active slot for Start again (as after the 1 h close before). The reused Claude session keeps its first name. Unknown context counts as small. Not tried with live agents; fixture server answers `get_sessions` with context filled in.
+- Tests: core 141 + web 5 Rust, JS 63 pass; front end builds. Not committed.
+
+## 2026-12-19 Deploy of e762cd6 (side task)
+
+- Committed the accepted H11+H12+H13 work as e762cd6 after checks passed: production build, core 137 + web 5 Rust tests, JS 60 pass.
+- Published via tools/web/publish.sh as release 0.7.5+20261219070230.e762cd6; auto-update verified (the server's `current` symlink and latest.json point at it).
+- Rollback: switch to the previous release (0.7.5+20261219065357.ca0c11c) in Settings › About › Server. This log entry is uncommitted.
+
 ## 2026-12-19 H13 Ollama auto permissions for commit and deploy
 
 - Nothing new was needed: Settings › "Ollama starts with" › **auto** (`agent_modes.ollama = auto`, passed as `hotswap agent --mode auto`) already runs commit and deploy commands unasked. Auto only asks for `risky()` commands: `git push`, `systemctl`, `rm -rf`, `kill`, `sudo`, `npm/cargo publish`, `| sh`. Default mode asks for every non-read-only command, `git commit` included, which is why it kept stopping. "full access" never asks.

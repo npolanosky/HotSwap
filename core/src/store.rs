@@ -189,6 +189,9 @@ pub struct State {
     pub item_prefs: BTreeMap<String, ItemPref>,
     /// Card creators, with the same keys as item_prefs.
     pub attribution: BTreeMap<String, crate::attribution::Attribution>,
+    /// H10: how Hot Swap launched the sessions it started, so a matching one can take the next task.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub launches: Vec<crate::warm::Launch>,
 }
 
 /// A card's long description (Markdown) and the agent / model it should run with. Kept in Hot
@@ -213,7 +216,7 @@ impl ItemPref {
 
 impl Default for State {
     fn default() -> Self {
-        State { version: SCHEMA, dispatches: 0, projects: BTreeMap::new(), queue: Vec::new(), active: None, also: Vec::new(), settings: Settings::default(), undo: None, item_prefs: BTreeMap::new(), attribution: BTreeMap::new() }
+        State { version: SCHEMA, dispatches: 0, projects: BTreeMap::new(), queue: Vec::new(), active: None, also: Vec::new(), settings: Settings::default(), undo: None, item_prefs: BTreeMap::new(), attribution: BTreeMap::new(), launches: Vec::new() }
     }
 }
 

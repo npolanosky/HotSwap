@@ -500,6 +500,11 @@ fn name_window(panes: &[TmuxPane], pane: &str, project: &str, item: Option<&str>
     }
 }
 
+/// H10: a reused session's window takes the name of the item it now works on.
+pub fn rename_window(pane: &str, project: &str, item: Option<&str>, label: &str) {
+    name_window(&tmux_panes(), pane, project, item, label);
+}
+
 /// Start the agent in `dir`, on the plan item `item` (a key like `plan/PLAN.md#D82`) and its
 /// title `label`. Returns where it runs.
 pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: Agent, mode: Mode, prompt: &str, model: Option<&str>, ollama_host: Option<&str>) -> io::Result<Run> {
