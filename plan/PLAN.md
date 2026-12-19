@@ -157,7 +157,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] (review) D120 Add history/card search
 - [x] D121 Check if attachments to cards were implemented properly - Can't seem to paste, drag, or otherwise attach files to a card. No upload attachment(s) button in card description editor either
 - [x] D122 Make Sandbox more discoverable from main page - Can't find where to use it right now
-- [ ] (review) D123 Allow window select/multi-select of cards in board columns
+- [x] D123 Allow window select/multi-select of cards in board columns
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
