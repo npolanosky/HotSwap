@@ -119,7 +119,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D82 name or rename the terminal sessions to match the item they are working on. Use a short summary and the task number
 - [x] D83 Commit and deploy
 - [ ] D84 Make main project session (the one that pops up when double clicking on a cartridge) available in a tab in the project page
-- [ ] D86 allow items to have title edited if they are moved out of the queue and back to todo
+- [x] D86 allow items to have title edited if they are moved out of the queue and back to todo
 - [x] D87 when selecting a completed card or history item, add a "new linked card" button or something so that I can make further refinements to a previous idea or follow up on a bug. This puts it back in todo but should automatically keep a reference to the previous work so context is preserved.
 - [x] D88 unstick button: add manual delete buttons per session, and make sessions clickable to pull up their single terminal page so I can verify status before manually clearing
 - [x] D89 add button to filter queue to Open Project or All Projects
