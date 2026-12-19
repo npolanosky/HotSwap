@@ -164,7 +164,7 @@ fn why_no_answer(exit: i32) -> &'static str {
 /// Ask the server at `host` (as typed, not yet saved) what it is and whether Hot Swap can use it:
 /// Ollama's own API first, then the signatures of Herd and the usual servers used with or instead
 /// of Ollama (OpenAI-compatible ones, LM Studio, llama.cpp, vLLM, LiteLLM, Open WebUI).
-pub fn ollama_test(host: Option<&str>) -> OllamaTest {
+pub fn ollama_test(host: Option<&str>, status_only: bool) -> OllamaTest {
     let url = ollama_url(host);
     let t0 = std::time::Instant::now();
     let done = |mut r: OllamaTest| {
@@ -180,6 +180,24 @@ pub fn ollama_test(host: Option<&str>) -> OllamaTest {
         }
         return done(r);
     }
+    let n_tags = tags.json().filter(|v| v["models"].is_array()).map(|_| parse_ollama_tags(&tags.body).len());
+    if status_only {
+        r.ok = n_tags.is_some();
+        r.models = n_tags.unwrap_or(0);
+        if r.ok {
+            let version = probe(&format!("{url}/api/version")).json();
+            if let Some(h) = version.as_ref().and_then(|v| v["herd_version"].as_str()) {
+                r.kind = Some(format!("Ollama Herd {h}"));
+            }
+        } else {
+            r.error = Some(if tags.code == 200 {
+                "The server did not return an Ollama model list.".into()
+            } else {
+                format!("The model list returned HTTP {}.", tags.code)
+            });
+        }
+        return done(r);
+    }
     // The other probes are independent: ask them together.
     let paths = ["/api/version", "/v1/models", "/api/config", "/props", "/health", "/health/liveliness", "/api/v0/models", "/version"];
     let got: Vec<Probe> = std::thread::scope(|sc| {
@@ -190,7 +208,6 @@ pub fn ollama_test(host: Option<&str>) -> OllamaTest {
     let ollama_ver = ver.json().and_then(|v| v["version"].as_str().map(str::to_string));
     let herd_ver = ver.json().and_then(|v| v["herd_version"].as_str().map(str::to_string));
     let n_v1 = v1.json().and_then(|v| v["data"].as_array().map(|a| a.len()));
-    let n_tags = tags.json().filter(|v| v.get("models").is_some()).map(|_| parse_ollama_tags(&tags.body).len());
     r.version = ollama_ver.clone();
 
     let kind = if let (Some(h), Some(o)) = (&herd_ver, &ollama_ver) {

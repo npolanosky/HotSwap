@@ -104,7 +104,7 @@ export function wireMcpSettings(el, { get, set, toast, guard, showPane }) {
       try { pane = await guard(api.mcpLogin(name, provider)); } catch { return; }
       const session = { name: `Sign in: ${name}`, agent: provider, project: 'MCP', pane: { id: pane, target: pane } };
       showPane(session, () => session);
-      toast('Open the link it prints. If it asks for the redirect address, Enable typing and paste it.');
+      toast('Open the link it prints. If it asks for the redirect address, paste it into the terminal.');
     };
   });
 }

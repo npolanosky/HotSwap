@@ -1,5 +1,58 @@
 # Progress
 
+## 2026-12-18 F2 Add and edit cards in the mobile view
+
+- The project screen has an Add card form that defaults to the active phase and offers a phase picker for plans with multiple destinations. Adding to another phase shows all phases so the new card is visible. For projects that need a plan, the screen points to setup in the full board.
+- Edit card opens a dedicated touch-friendly sheet with labeled text, Save, and Cancel. Saving preserves card status and refreshes matching console references. Repeated submissions are guarded, and a stale phase save refreshes the plan while preserving the draft.
+- The production build and JavaScript and Rust suites passed. Mobile Chromium used the web server with temporary on-disk plans to verify keyboard and touch submission, active and empty phases, edit and cancel on open and completed cards, flat checklist cards, stale-write retry, duplicate-submit protection, creator attribution, and read-only projects.
+- The browser fixture first exposed a race between initial detail reads. The phone screen now waits for the project fetch and applies the latest response. The fixture also caught ambiguous field labels, fixed before the final run. Physical phones and Safari were outside verification.
+- Handoff for Review.
+
+## 2026-12-18 D93 Old projects gather dust
+
+- Cartridges gradually gather dust and grime based on recorded project activity, with a Git commit date or folder modification time as fallbacks. Busy projects appear clean. The shell, grip, and label use one shared shader texture with no extra draw calls. The board checks dust levels every 30 seconds and redraws when visible levels change.
+- Two quick back-and-forth reversals while holding a cartridge shake off most loose dust. It returns over 15 minutes, or immediately on Tidy. Grime stays during a shake.
+- The production build, all 13 JavaScript test files, and the Rust core and web suites passed. Chromium checked rendered pixels on the desk, aging and fallbacks, a normal drag, a shake, timed recovery, keyboard Tidy, fresh activity, and miniature rendering. The loopback fixture verified the folder modification timestamp in the board API.
+- The shell sandbox blocked the initial Chromium launch. Chromium and the loopback fixture passed outside it. The native Tauri webview and hardware GPU performance were outside verification.
+- Handoff for Review.
+
+## 2026-12-18 D81 Allow installation as a PWA
+
+- The web app has a standalone manifest, Hot Swap launcher icons, and an Apple touch icon. It launches at the board URL and needs a connection to the server. The README covers installation over HTTPS. The web server serves the three install assets without a sign-in cookie so browsers can fetch them independently.
+- The production build, all 13 JavaScript test files, and the Rust core and web test suites passed. A sign-in-enabled loopback fixture checked manifest and icon responses, signed-out redirects, and continued protection of board requests. Chromium reported no installability errors, installed the app, and launched it in standalone mode with signed-in board access and a return to sign-in after clearing the cookie.
+- The loopback fixture needed to run outside the shell sandbox. Chromium's DevTools install initially opened in browser mode. Setting its app-window preference exercised the standalone launch. Safari and physical mobile devices were outside verification.
+- Handoff for Review.
+
+## 2026-12-18 D66 Add multi-user support
+
+- Settings → General → Card identity saves a creator name, optional GitHub username, and optional GitHub commit email in each browser profile or device. Desktop and phone tag new cards, and Card attribution can update existing cards or show their co-author trailer. Attribution lives in Hot Swap data and follows card moves and ID changes. Everyone shares the board and host Git credentials.
+- Card run prompts include the co-author trailer for authorized commits. Accept adds it to the plan status commit when there is one. Console revisions reject stale saves and reload the queue so one browser cannot silently overwrite another’s work.
+- Rust core and web tests, all 13 JavaScript test files, and the production build passed. The loopback fixture checked simultaneous creates, retry after a stale phase count, stale console and attribution saves, phase moves, deletion, restart persistence, and the exact trailer in a local Git commit. Headless Chromium checked desktop and phone identities in separate profiles, card creation, trailer editing, and reload persistence with mocked APIs.
+- npm has no test script, so the suite ran through Node’s test runner. The loopback fixture and Chromium required running outside the shell sandbox. Native Tauri compilation stopped at the missing dbus-1 development library. GitHub publishing and live agent commits were outside verification.
+- Handoff for Review.
+
+## 2026-12-18 D112 Consolidate service status bars
+
+- Desktop and phone show one bar each for Claude, Codex, and Ollama or Ollama Herd. Cloud bars combine current activity and five-hour usage. Details retain weekly usage, resets, usage pace, and the limit guard. Desktop keeps the shortcut to blocked sessions.
+- The Ollama bar checks the saved endpoint at startup, after host changes, and every 30 seconds while visible. It checks the model catalog and reads the version to identify Herd. Activity comes from Hot Swap sessions, including Ollama runs using Claude Code or Codex.
+- All 13 JavaScript test files, the production build, and Rust core and web tests passed. The loopback HTTP fixture covered Herd identification, an empty and malformed catalog, an offline endpoint, and the full Settings diagnostic. Chromium verified desktop and phone activity, weekly details, the wait shortcut, host changes in both directions, and the 850 px desktop toolbar.
+- Chromium required running outside the shell sandbox. Browser checks caught a missing phone badge count and toolbar overflow, both fixed and verified on rerun. The fixture set the host and clicked Save in one browser action because the Settings panel fetches data and redraws on open. Native Tauri compilation stopped at the missing dbus-1 development library. Live provider sessions and inference were outside these checks.
+- Handoff for Review.
+
+## 2026-12-18 G12 Use the interactive terminal by default
+
+- The desktop Terminal tab and fullscreen viewer open the existing xterm.js terminal with input enabled. The phone keeps Chat and a single Terminal tab, with the terminal input bar available in fullscreen. Closing a pane still checks its identity and asks for confirmation.
+- All 13 JavaScript test files and the production build passed. Chromium with mocked APIs and terminal streams verified typing, folding and reopening, fullscreen focus and dismissal, cancel and confirm close, the phone input bar, and returning to Chat.
+- The browser harness needed to run outside the shell sandbox and required fixture data matching the project detail API. Testing also exposed that the phone input bar covered the agent menu. The final run verified the menu and fullscreen input after the fix.
+- Handoff for Review. Verification covered browser UI and transport calls. Live tmux and the Tauri webview were outside the test.
+
+## 2026-12-18 D76 Show the autorouter's agent and model in the queue
+
+- Desktop and phone queues display the scheduler's current agent and model on their own line. The desktop keeps the wait reason visible and the pick follows the card when the queue is reordered. The scheduler previews picks while a task is docked for manual start.
+- Tests passed for all 13 JavaScript test files, the production build, and headless Chromium with mocked APIs. Chromium checked desktop reordering, model changes in both layouts, disabling auto-route, and zero launches while a task is docked.
+- The browser harness first needed an installed Chromium executable, permission to run outside the shell sandbox, and a mock dependency response that dismissed the startup prompt. The live refresh check also exposed a missing phone redraw trigger, which the final run verified after the fix.
+- Handoff for Review. Live agent launches and the Tauri webview were outside the browser check.
+
 ## 2026-12-18 G10 Attachments for cards
 
 - New `core/src/attach.rs`: files kept in Hot Swap's data dir (`attachments/<project>/<id>-<name>`, never the repo), indexed by an append-only `attachments.jsonl` (same shape as links.jsonl). Per card (item key) or the whole project; add / list / move / remove, rename follows a card's new id (`follow_id`), 40 MB cap, names sanitised. `preview` = the thumbnail: an image as a data URL (≤ 6 MB), a text file's first 600 chars, else none. `prompt_block` lists the card's and the project's files with absolute paths; `start` adds it to the run's detail next to the earlier-work and linked-card blocks, so an agent knows where they are.

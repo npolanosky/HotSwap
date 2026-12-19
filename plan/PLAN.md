@@ -34,6 +34,7 @@ Done when: groups show as display racks with slots, physics off-rack, and a sett
 - [x] C1 Rack model, procedural (rack.js)
 - [x] C2 Rack board integration: slots, pull out / put back, rack drag, Tidy, persistence (racks.js)
 - [x] C3 Setting: Groups as Racks / Floor areas (Settings › Appearance › Board)
+- [ ] C4 Racks collide and fall over when tidying.
 
 ## General Functional Changes
 
@@ -144,6 +145,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D110 limit guard might not be resetting when limits reset, or holds stale entries. review limit guard code and functionality, and add a visual indicator when a task is held due to limit guard
 - [x] D111 regular deploy failed, herd showing as unavailable for some reason. manually deploy current progress.
 - [x] D112 status bars - consolidate usage and working indicators for each service, and add ollama/herd connection status and working status in the same style.
+- [ ] D113 check why ollama wasn't working earlier. it was giving a 502 even though the test in settings said it was working.
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
@@ -162,6 +164,7 @@ Done when:
 Done when:
 
 - [x] F1 comprehensive, ground – up mobile UI rebuild. Emphasis on managing tasks and monitoring + responding to agents
+- [x] F2 allow adding new cards and editing existing ones on mobile view
 
 ## git/admin
 
@@ -179,6 +182,8 @@ Done when:
 - [x] G10 attachments for cards
 - [x] G11 various refreshes/updates are not smooth and they interrupt trying to type in text fields or drag cards around very frequently right now. scheduler info in queue also pops up and then disappears while scheduler is working. keep it up until there's a change and maintain constant card height
 - [x] G12 current terminal view is not formatted well, looks better in the regular one you get when you enable typing. Since we removed tmux splitting just use the standard terminal with typing enabled as the standard.
+- [ ] G13 Where did sandbox access end up? Need to make sure it's accessible as it was in the original repository.
+- [ ] G14 promote webserver branch to main and commit to github
 
 ## scheduler
 
@@ -187,3 +192,4 @@ Done when:
 - [x] H1 scheduler in queue says Waiting for Project on almost every item. Give more info here, and show planned agent/model picks in advance before being picked up as the active work.
 - [x] H2 automatically create additional agents when tasks can be run in parallel, up to the limit, and being mindful of the other rule respecting completion of items as the priority especially when approaching usage limits.
 - [x] H3 have scheduler check new items to see if they are the same as/extremely similar to ones already in the queue
+- [ ] H4 when agent limit met, message about auto-start deferred pops up repeatedly. Show it only once and then have that status remain in scheduler.

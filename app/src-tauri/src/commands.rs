@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
+use hotswap_core::attribution::Attribution;
 use hotswap_core::records::{self, Records};
 use hotswap_core::{build_board, default_data_dir, store::now_utc, Card, HistoryEntry, Question, QueueRef, Store};
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,7 @@ struct Detail {
     owner_todos: Vec<hotswap_core::owner::Todo>,
     owner_error: Option<String>,
     records: Records,
+    attribution: std::collections::BTreeMap<String, Attribution>,
     history: Vec<HistoryEntry>,
     /// When each Done item was ticked (`source#id` → Unix seconds), for the Done column's order.
     done_at: std::collections::BTreeMap<String, i64>,
@@ -57,13 +59,17 @@ async fn project_detail(app: State<'_, App>, id: String) -> Res<Detail> {
     let owners = hotswap_core::owner::read(store.dir(), &id);
     let owner_error = owners.as_ref().err().map(err);
     let history = store.history().into_iter().filter(|h| h.project_id == id).collect();
-    drop(store);
     let records = records::read(&dir);
+    let attribution = records.items.iter().chain(&records.archived_items).filter_map(|item| {
+        let key = format!("{}#{}", item.source, item.id);
+        Some((key.clone(), store.state.attribution.get(&format!("{id}|{key}"))?.clone()))
+    }).collect();
+    drop(store);
     let done_at = records::done_times(&dir, &records.items);
     let mut owner_todos = owners.unwrap_or_default();
     hotswap_core::owner::resolve(&mut owner_todos, &records);
     let work_commit_at = records::work_commit_time(&dir);
-    Ok(Detail { records, history, done_at, work_commit_at, owner_todos, owner_error })
+    Ok(Detail { records, attribution, history, done_at, work_commit_at, owner_todos, owner_error })
 }
 
 #[tauri::command]
@@ -383,6 +389,8 @@ fn save_layout(app: State<'_, App>, positions: Vec<Pos>) -> Res<()> {
 #[derive(Serialize, Deserialize)]
 struct Console {
     #[serde(default)]
+    revision: String,
+    #[serde(default)]
     dispatches: u64,
     // Indexes into [active, ...also] whose current round has logged a handoff.
     #[serde(default)]
@@ -394,6 +402,15 @@ struct Console {
     /// Runs beside the active slot (D30).
     #[serde(default)]
     also: Vec<QueueRef>,
+}
+
+// Include every console writer, including review and runner changes.
+fn console_revision(st: &hotswap_core::store::State) -> Res<String> {
+    use std::hash::{Hash, Hasher};
+    let snapshot = serde_json::to_vec(&(st.dispatches, &st.queue, &st.active, &st.also)).map_err(err)?;
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    snapshot.hash(&mut hash);
+    Ok(format!("{:016x}", hash.finish()))
 }
 
 #[tauri::command]
@@ -413,7 +430,7 @@ fn get_console(app: State<'_, App>) -> Res<Console> {
         }
     }
     let stalled = hotswap_core::recovery::stalled(&store, &handed_off);
-    Ok(Console { handed_off, stalled, dispatches: st.dispatches, queue: store.state.queue.clone(), active: store.state.active.clone(), also: store.state.also.clone() })
+    Ok(Console { revision: console_revision(st)?, handed_off, stalled, dispatches: st.dispatches, queue: store.state.queue.clone(), active: store.state.active.clone(), also: store.state.also.clone() })
 }
 
 /// Every card's description / agent / model, keyed `<project id>|<source>#<item id>`.
@@ -434,18 +451,24 @@ fn set_item_pref(app: State<'_, App>, project_id: String, item_key: String, pref
 }
 
 #[tauri::command]
-fn set_console(app: State<'_, App>, console: Console) -> Res<()> {
+fn set_console(app: State<'_, App>, console: Console) -> Res<String> {
     let mut store = app.store.lock().map_err(err)?;
     if STARTING.load(std::sync::atomic::Ordering::Acquire) {
         return Err("Start in progress, try again".into());
     }
-    if console.dispatches != store.state.dispatches {
-        return Err("Queue changed after a start. Refresh and try again".into());
+    if console.revision != console_revision(&store.state)? {
+        return Err("The shared console changed. Try again with the refreshed queue".into());
     }
-    store.state.queue = console.queue;
-    store.state.active = console.active;
-    store.state.also = console.also;
-    store.save().map_err(err)
+    let old_queue = std::mem::replace(&mut store.state.queue, console.queue);
+    let old_active = std::mem::replace(&mut store.state.active, console.active);
+    let old_also = std::mem::replace(&mut store.state.also, console.also);
+    if let Err(e) = store.save() {
+        store.state.queue = old_queue;
+        store.state.active = old_active;
+        store.state.also = old_also;
+        return Err(err(e));
+    }
+    console_revision(&store.state)
 }
 
 fn data_dir(app: &State<'_, App>) -> Res<PathBuf> {
@@ -671,7 +694,7 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         return Err("Start in progress".into());
     }
     let _starting = Starting;
-    let (active, name, external, default_model, detail, project) = {
+    let (active, name, external, default_model, detail, project, trailer) = {
         let store = app.store.lock().map_err(err)?;
         let active = req.target(&store)?;
         if req.reassign.is_some() {
@@ -701,7 +724,8 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
             (d, true) => d,
             (d, false) => Some(format!("{}{files}", d.map(|d| format!("{d}\n\n")).unwrap_or_default())),
         };
-        (active, name.clone(), meta.external, store.state.settings.agent_models.get(agent).cloned(), detail, meta.settings.clone())
+        let trailer = active.item_id.as_ref().and_then(|i| store.state.attribution.get(&format!("{}|{i}", active.project_id))).and_then(Attribution::trailer);
+        (active, name.clone(), meta.external, store.state.settings.agent_models.get(agent).cloned(), detail, meta.settings.clone(), trailer)
     };
     // The project's own model applies when it names this agent (or no agent at all).
     let default_model = if project.agent.as_deref().is_none_or(|a| a == req.agent.key()) { project.model.clone().or(default_model) } else { default_model };
@@ -719,6 +743,10 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     };
     let prompt = match detail {
         Some(d) => format!("{prompt}\n\nDetails for this card:\n{d}"),
+        None => prompt,
+    };
+    let prompt = match trailer {
+        Some(trailer) => format!("{prompt}\n\nIf you are authorized to commit work for this card, include this trailer in the commit message:\n{trailer}"),
         None => prompt,
     };
     let prompt = match &project.instructions {
@@ -878,11 +906,11 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
             (run, "Started")
         }
     };
+    let mut store = app.store.lock().map_err(err)?;
     // The card moves to Running (D44): an agent is on it now. Its handoff moves it to Review.
     if !external {
         mark_running(&app.root.join(&name), active.item_id.as_deref());
     }
-    let mut store = app.store.lock().map_err(err)?;
     finish_start(&mut store, active, run, how, req.route.is_some(), model.as_deref())
 }
 
@@ -1029,8 +1057,8 @@ async fn ollama_ready(app: State<'_, App>, model: String) -> Res<bool> {
 
 /// Settings › Ollama server › Test connection (D39): ask the address as typed, saved or not.
 #[tauri::command]
-async fn test_ollama(host: Option<String>) -> Res<hotswap_core::models::OllamaTest> {
-    tauri::async_runtime::spawn_blocking(move || hotswap_core::models::ollama_test(host.as_deref())).await.map_err(err)
+async fn test_ollama(host: Option<String>, status_only: Option<bool>) -> Res<hotswap_core::models::OllamaTest> {
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::models::ollama_test(host.as_deref(), status_only.unwrap_or(false))).await.map_err(err)
 }
 
 /// Whether the `hotswap` agent skill is installed for Claude Code and Codex, and current.
@@ -1198,8 +1226,7 @@ struct Decision {
 }
 
 /// The user's review decision on the active run. Accept logs it, optionally ticks the plan item,
-/// and empties the slot (the next item waits for you). Send back delivers the note and keeps
-/// the run. Neither commits, merges or touches git.
+/// commits that line and empties the slot. Send back delivers the note and keeps the run.
 #[tauri::command]
 async fn decide_run(app: State<'_, App>, d: Decision) -> Res<String> {
     let (active, run, name, external) = active_run(&app)?;
@@ -1211,6 +1238,7 @@ async fn decide_run(app: State<'_, App>, d: Decision) -> Res<String> {
     let mut marked = None;
     if d.accept && d.mark_done && !external {
         if let Some((source, id)) = active.item_id.as_deref().and_then(|k| k.split_once('#')) {
+            let store = app.store.lock().map_err(err)?;
             let dir = app.root.join(&name);
             let item = records::read(&dir).items.into_iter().find(|i| i.source == source && i.id == id);
             match item {
@@ -1218,7 +1246,7 @@ async fn decide_run(app: State<'_, App>, d: Decision) -> Res<String> {
                 Some(i) if i.status == records::Status::Ready => said = format!(" {id} is still in To do in {source}; plan left as is."),
                 Some(i) if i.status != records::Status::Done => {
                     records::set_status(&dir, source, id, i.line, records::Status::Done, None).map_err(err)?;
-                    said = format!(" {id} marked done in {source}{}.", commit_note(&dir, source, id, records::Status::Done, &format!("plan: {id} done")));
+                    said = format!(" {id} marked done in {source}{}.", commit_note(&dir, source, id, records::Status::Done, &accepted_message(&store, &active.project_id, source, id)));
                     marked = Some(format!("{source}#{id}"));
                 }
                 Some(_) => {}
@@ -1312,6 +1340,14 @@ fn mark_running(dir: &std::path::Path, item_key: Option<&str>) {
     let item = records::read(dir).items.into_iter().find(|i| i.source == source && i.id == id);
     if let Some(i) = item.filter(|i| matches!(i.status, Status::Ready | Status::Blocked)) {
         let _ = records::set_status(dir, source, id, i.line, Status::InProgress, None);
+    }
+}
+
+fn accepted_message(store: &Store, project_id: &str, source: &str, id: &str) -> String {
+    let message = format!("plan: {id} done");
+    match store.state.attribution.get(&format!("{project_id}|{source}#{id}")).and_then(Attribution::trailer) {
+        Some(trailer) => format!("{message}\n\n{trailer}"),
+        None => message,
     }
 }
 
@@ -1593,12 +1629,14 @@ struct NewCard {
     /// A follow-up (D87): the earlier card's key, linked to the new one.
     #[serde(default)]
     follows: Option<String>,
+    creator: Option<Attribution>,
 }
 
 /// The other repo write (decision 0003): a new card at the end of a phase, from the kanban.
 #[tauri::command]
 async fn add_item(app: State<'_, App>, card: NewCard) -> Res<records::WorkItem> {
-    let store = app.store.lock().map_err(err)?;
+    let creator = card.creator.map(Attribution::validated).transpose()?;
+    let mut store = app.store.lock().map_err(err)?;
     let (name, meta) = store.by_id(&card.project_id).ok_or("unknown project")?;
     if meta.external {
         return Err(format!("{name} is marked external (not yours): Hot Swap won't write to it"));
@@ -1610,11 +1648,60 @@ async fn add_item(app: State<'_, App>, card: NewCard) -> Res<records::WorkItem> 
     let in_project = |r: &hotswap_core::QueueRef| r.project_id == card.project_id;
     used.extend(store.state.active.iter().chain(store.state.also.iter()).chain(store.state.queue.iter()).filter(|r| in_project(r)).filter_map(|r| r.item_id.clone()));
     let item = records::add_item_avoiding(&dir, &card.source, card.phase.as_deref(), &card.title, card.status, None, card.expect_items, &used).map_err(err)?;
+    let child = format!("{}#{}", item.source, item.id);
+    if let Some(creator) = creator {
+        if let Err(error) = save_attribution(&mut store, format!("{}|{child}", card.project_id), Some(creator)) {
+            records::remove_item(&dir, &item.source, &item.id, item.line)
+                .map_err(|rollback| format!("Card added without attribution: {error}. Could not undo creation: {rollback}"))?;
+            return Err(error);
+        }
+    }
     if let Some(parent) = card.follows.filter(|p| !p.is_empty()) {
-        let child = format!("{}#{}", item.source, item.id);
         hotswap_core::links::append(store.dir(), &hotswap_core::links::Link { at: now_utc(), actor: "me".into(), project_id: card.project_id.clone(), child, parent, removed: false }).map_err(err)?;
     }
     Ok(item)
+}
+
+fn save_attribution(store: &mut Store, key: String, creator: Option<Attribution>) -> Res<()> {
+    let old = store.state.attribution.remove(&key);
+    if let Some(creator) = creator {
+        store.state.attribution.insert(key.clone(), creator);
+    }
+    if let Err(e) = store.save() {
+        store.state.attribution.remove(&key);
+        if let Some(old) = old {
+            store.state.attribution.insert(key, old);
+        }
+        return Err(err(e));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct AttributionChange {
+    project_id: String,
+    item_key: String,
+    creator: Option<Attribution>,
+    expected: Option<Attribution>,
+}
+
+#[tauri::command]
+fn set_item_attribution(app: State<'_, App>, change: AttributionChange) -> Res<()> {
+    let creator = change.creator.map(Attribution::validated).transpose()?;
+    let mut store = app.store.lock().map_err(err)?;
+    let (name, meta) = store.by_id(&change.project_id).ok_or("unknown project")?;
+    if meta.external {
+        return Err("This project is marked external".into());
+    }
+    let records = records::read(&app.root.join(name));
+    if !records.items.iter().chain(&records.archived_items).any(|i| format!("{}#{}", i.source, i.id) == change.item_key) {
+        return Err("Card moved or was deleted. Refresh and try again".into());
+    }
+    let key = format!("{}|{}", change.project_id, change.item_key);
+    if store.state.attribution.get(&key) != change.expected.as_ref() {
+        return Err("Card attribution changed. Reopen the card and try again".into());
+    }
+    save_attribution(&mut store, key, creator)
 }
 
 /// Every linked-card pair (D87), oldest first.
@@ -1668,12 +1755,17 @@ struct ItemRemoval {
 
 #[tauri::command]
 async fn remove_item(app: State<'_, App>, change: ItemRemoval) -> Res<()> {
-    let store = app.store.lock().map_err(err)?;
+    let mut store = app.store.lock().map_err(err)?;
     let (name, meta) = store.by_id(&change.project_id).ok_or("unknown project")?;
     if meta.external {
         return Err(format!("{name} is marked external (not yours): Hot Swap won't write to it"));
     }
-    records::remove_item(&app.root.join(name), &change.source, &change.item_id, change.line).map_err(err)
+    records::remove_item(&app.root.join(name), &change.source, &change.item_id, change.line).map_err(err)?;
+    let key = format!("{}|{}#{}", change.project_id, change.source, change.item_id);
+    if store.state.attribution.remove(&key).is_some() {
+        store.save().map_err(err)?;
+    }
+    Ok(())
 }
 
 /// A card that took a new id (it changed phase): the console's refs to it follow.
@@ -1687,6 +1779,10 @@ fn follow_id(store: &mut hotswap_core::Store, project_id: &str, source: &str, ol
     let st = &mut store.state;
     let mut hit = false;
     let new_key = format!("{project_id}|{to}");
+    if let Some(creator) = st.attribution.remove(&format!("{project_id}|{from}")) {
+        st.attribution.insert(new_key.clone(), creator);
+        hit = true;
+    }
     if !st.item_prefs.contains_key(&new_key) {
         if let Some(pref) = st.item_prefs.remove(&format!("{project_id}|{from}")) {
             st.item_prefs.insert(new_key, pref);
@@ -1965,12 +2061,15 @@ async fn review_item(app: State<'_, App>, r: ItemReview) -> Res<String> {
     }
     let dir = app.root.join(&name);
     let id = r.item_id.clone();
-    let mut said = if r.accept {
-        records::set_status(&dir, &r.source, &id, r.line, records::Status::Done, None).map_err(err)?;
-        format!("{id} done{}.", commit_note(&dir, &r.source, &id, records::Status::Done, &format!("plan: {id} done")))
-    } else {
-        records::set_status(&dir, &r.source, &id, r.line, records::Status::InProgress, None).map_err(err)?;
-        format!("{id} sent back.")
+    let mut said = {
+        let store = app.store.lock().map_err(err)?;
+        if r.accept {
+            records::set_status(&dir, &r.source, &id, r.line, records::Status::Done, None).map_err(err)?;
+            format!("{id} done{}.", commit_note(&dir, &r.source, &id, records::Status::Done, &accepted_message(&store, &r.project_id, &r.source, &id)))
+        } else {
+            records::set_status(&dir, &r.source, &id, r.line, records::Status::InProgress, None).map_err(err)?;
+            format!("{id} sent back.")
+        }
     };
     if let (false, Some(sid)) = (r.accept, &r.session_id) {
         let (root, data) = (app.root.clone(), data_dir(&app)?);

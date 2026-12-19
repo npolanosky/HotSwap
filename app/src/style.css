@@ -10,6 +10,7 @@
   --bad: #e06a5a;
   --ext: #c7a0f0;
   --ok: #82c28d;
+  --toolbar-height: 48px;
   --left-w: 360px; --console-w: 340px;
   color-scheme: dark;
   font: 14px/1.45 ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace;
@@ -42,7 +43,7 @@ kbd { border: 1px solid var(--line); border-radius: 3px; padding: 0 4px; font-si
 .small { font-size: 13px; }
 
 #bar {
-  height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 14px;
+  height: var(--toolbar-height); display: flex; align-items: center; gap: 10px; padding: 0 14px;
   border-bottom: 1px solid var(--line); background: var(--bg);
 }
 #bar h1 { font-family: 'Audiowide', sans-serif; font-weight: 400; font-size: 14px; letter-spacing: .2em; margin: 0 8px 0 0; color: var(--accent); }
@@ -55,7 +56,7 @@ body.sandbox #bar h1::after { content: ' · SANDBOX'; color: var(--dim); }
 #count { margin-left: auto; }
 
 #layout {
-  position: relative; display: grid; height: calc(100% - 48px);
+  position: relative; display: grid; height: calc(100% - var(--toolbar-height));
   grid-template-columns: 1fr var(--console-w);
 }
 #layout:has(> #console[hidden]) { --console-w: 0px; }
@@ -271,8 +272,6 @@ ul.agents { list-style: none; margin: 0; padding: 0; }
 .ag.st-stale .head { text-decoration: line-through; text-decoration-color: var(--dim); }
 
 /* plan usage: health (5-hour) and stamina (weekly). Bars drain as the limit is used. */
-#vitals { background: none; border: 1px solid transparent; padding: 3px 6px; border-radius: 6px; }
-#vitals:hover, #vitals[aria-expanded=true] { border-color: var(--line); background: var(--panel); }
 .meter { display: grid; grid-template-columns: 24px 150px 36px 12px; align-items: center; gap: 6px; font-size: 11px; font-weight: 700; letter-spacing: .06em; }
 .meter .lbl { color: var(--dim); text-align: right; }
 .meter .val { color: var(--ink); font-variant-numeric: tabular-nums; text-align: left; }
@@ -294,7 +293,7 @@ ul.agents { list-style: none; margin: 0; padding: 0; }
 @keyframes lowpulse { 50% { filter: brightness(1.6); } }
 
 #usagePanel {
-  position: absolute; top: 44px; left: 120px; z-index: 8; width: 340px;
+  position: absolute; top: calc(var(--toolbar-height) - 4px); left: 120px; z-index: 8; width: min(340px, calc(100vw - 16px)); max-height: calc(100dvh - var(--toolbar-height) - 8px); overflow: auto;
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px;
   box-shadow: 0 10px 30px #0007;
 }
@@ -304,7 +303,6 @@ ul.agents { list-style: none; margin: 0; padding: 0; }
 #usagePanel h4 .dim { text-transform: none; letter-spacing: 0; font-weight: 400; }
 #usagePanel .meter { margin: 3px 0; }
 #usagePanel .resets { color: var(--dim); font-size: 12px; margin: 0 0 4px 30px; }
-#usagePanel .meter .track { width: 200px; }
 #usagePanel .limitguard .resets { margin-left: 0; }
 /* D56: on/off switch next to the Limit guard heading. */
 #usagePanel .limitguard .switch { position: relative; display: inline-block; width: 30px; height: 16px; flex: none; cursor: pointer; }
@@ -321,8 +319,10 @@ ul.agents { list-style: none; margin: 0; padding: 0; }
 #usagePanel .limitguard .switch input:checked + i::after { transform: translateX(14px); background: var(--accent); }
 #usagePanel .limitguard .switch input:focus-visible + i { outline: 2px solid var(--accent); outline-offset: 1px; }
 #usagePanel .limitev { margin: 4px 0 0; padding-left: 16px; }
-#vitals.limitpaused::after { content: "⏸"; margin-left: 4px; color: var(--warn, #e0a030); }
-#usagePanel .meter { grid-template-columns: 24px 200px 36px 12px; }
+#usagePanel .meter, .phone-service-details .meter { grid-template-columns: 24px minmax(0, 1fr) 36px 12px; }
+.service-details { font-size: 12px; margin-bottom: 5px; overflow-wrap: anywhere; }
+.service-details.ok, .service-content > .ok { color: var(--ok); }
+.service-details.bad, .service-content > .bad { color: var(--bad); }
 
 #console { position: relative; }
 /* Sections keep their height and the panel scrolls; shrinking them made them overlap on short windows. */
@@ -626,8 +626,34 @@ h3 #depsRecheck { margin-left: 8px; font-weight: 400; }
 .okmark { color: var(--ok); }
 .warnmark { color: var(--warn); cursor: help; }
 
-#vitals[hidden] { display: none; }
-#agentLights { display: flex; gap: 10px; font-size: 11px; font-weight: 700; letter-spacing: .04em; }
+#serviceBars { display: flex; gap: 5px; flex: none; }
+.service-bar {
+  display: flex; align-items: stretch; border: 1px solid var(--line); border-radius: 6px;
+  background: var(--panel); color: var(--ink); font-size: 11px; line-height: 1.1;
+}
+.service-content {
+  display: grid; grid-template-columns: 1fr auto; gap: 3px 6px; align-items: center;
+  padding: 4px 6px; text-align: left; white-space: nowrap;
+}
+button.service-content, button.service-wait { background: transparent; border: 0; color: inherit; font: inherit; }
+button.service-content:hover, button.service-content[aria-expanded=true], button.service-wait:hover { background: var(--panel2); }
+.service-name { font-weight: 700; }
+.service-content > .meter { grid-column: 1 / -1; grid-template-columns: 16px minmax(24px, 1fr) 27px 8px; gap: 3px; font-size: 10px; }
+.service-content .track { height: 6px; }
+.service-content .pace { width: 7px; height: 7px; }
+.service-content > .ok, .service-content > .bad, .service-content > .dim { grid-column: 1 / -1; }
+.service-content > .warn { grid-area: 2 / 2; justify-self: end; color: var(--warn); }
+.service-content:has(> .warn) > .meter { margin-right: 12px; }
+button.service-wait { color: var(--warn); border-left: 1px solid var(--line); padding: 0 6px; font-weight: 700; }
+#bar #search { min-width: 64px; }
+@media (max-width: 1140px) {
+  body:not(.mobile) { --toolbar-height: 84px; }
+  body:not(.mobile) #bar { flex-wrap: wrap; align-content: center; gap: 4px 6px; padding-inline: 8px; }
+  body:not(.mobile) #bar::after { content: ""; flex-basis: 100%; order: 1; }
+  body:not(.mobile) #bar :is(#search, #search ~ *) { order: 2; }
+  body:not(.mobile) #bar #search { flex: 1; }
+  body:not(.mobile) #bar h1 { margin-right: 0; letter-spacing: .1em; }
+}
 .alight { display: inline-flex; align-items: center; gap: 5px; color: var(--dim); white-space: nowrap; }
 #schedulerStatus { font-size: 11px; }
 .schedulerView { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; width: min(460px, calc(100% - 32px)); max-height: calc(100% - 32px); }
@@ -653,7 +679,6 @@ table.hierarchy td { padding: 2px 6px; }
 .alight.wait b { color: var(--warn, #e0a030); }
 .alight.error i { background: var(--bad); opacity: 1; }
 .alight.error b { color: var(--bad); }
-body.mobile #agentLights b { display: none; }
 
 /* Web server: "updated, reload" banner (web.js) */
 .webbanner { position: fixed; left: 50%; top: 12px; transform: translateX(-50%); z-index: 1000; display: flex; gap: 10px; align-items: center;
@@ -683,7 +708,7 @@ body.mobile #layout { grid-template-columns: 1fr; }
 body.mobile #bar { gap: 6px; padding: 0 8px; }
 body.mobile #bar h1 { font-size: 12px; margin-right: 2px; }
 body.mobile #activeFilter { max-width: 7.5em; }
-body.mobile #vitals, body.mobile #newBtn, body.mobile #count, body.mobile #usagePanel { display: none; }
+body.mobile #serviceBars, body.mobile #newBtn, body.mobile #count, body.mobile #usagePanel { display: none; }
 body.mobile #search { flex: 1; width: auto; min-width: 0; }
 body.mobile #bar button { min-height: 44px; }
 body.mobile #mlist .mrow, body.mobile #mlist .mghead { display: grid; grid-template-columns: 14px 1fr auto; gap: 2px 10px; align-items: center; width: 100%; text-align: left; padding: 11px 10px; min-height: 48px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; margin: 0 0 6px; color: var(--ink); font: inherit; }
@@ -936,42 +961,26 @@ body.mobile #newProject label, body.mobile #newProject .row { min-height: 44px; 
 .gridpick i.free { background: color-mix(in srgb, var(--accent) 18%, transparent); border-color: var(--accent); }
 .gridpick i.hov { outline: 1px solid var(--ink); outline-offset: -1px; }
 #gInfo.bad { color: #e5645c; }
-/* D57: both agents in the top bar, each half the width. */
-#vitals { display: inline-flex; gap: 10px; align-items: center; }
-#vitals .meter[hidden] { display: none; }
-#vitals.duo .meter { grid-template-columns: 18px 56px 30px 10px; gap: 4px; }
-#vitals .lbl { display: flex; justify-content: flex-end; align-items: center; color: var(--ink); }
-#vitals .lbl svg { width: 14px; height: 14px; display: block; }
-
-/* D67: one tmux split, independent of the dashboard and the host's terminal. */
-dialog.paneView {
+/* Fullscreen terminal for a session. */
+dialog.paneView, body.mobile dialog.paneView {
   margin: 0; padding: 0; border: 0; color: var(--ink); background: var(--bg);
   width: 100%; max-width: none; height: 100%; height: 100dvh; max-height: none;
 }
 .paneView[open] { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
-.paneView header, .paneView footer, .paneTools { display: flex; align-items: center; gap: 8px; }
+.paneView header, .paneView footer { display: flex; align-items: center; gap: 8px; }
 .paneView header, .paneView footer { background: var(--panel); padding: 12px 18px; }
 .paneView header { border-bottom: 1px solid var(--line); gap: 16px; }
 .paneWho { min-width: 0; flex: 1; }
 .paneWho > * { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .paneView button { min-height: 36px; min-width: 36px; }
-.paneView button[aria-pressed=true] { color: var(--accent); border-color: var(--accent); }
-.paneView pre {
-  margin: 0; padding: 16px 20px; font-family: inherit; line-height: 1.45; overflow: auto;
-  white-space: pre-wrap; overflow-wrap: anywhere; overscroll-behavior: contain;
-  user-select: text; -webkit-user-select: text; outline-offset: -2px;
-}
-.paneView pre.nowrap { white-space: pre; }
-#modalAgents .ag .head, .paneView footer { flex-wrap: wrap; }
+#modalAgents .ag .head { flex-wrap: wrap; }
+body.mobile dialog.paneView:has(#mtermbar:not([hidden])) { padding-bottom: calc(var(--mtb, 0px) + var(--kb, 0px)); }
 dialog.paneView .term { min-height: 0; margin: 0; }
 .paneView footer { justify-content: space-between; border-top: 1px solid var(--line); font-size: 12px; padding-block: 7px; }
 .paneView [role=status] { color: var(--accent); }
 @media (max-width: 650px) {
   .paneView header { flex-wrap: wrap; gap: 8px; padding: 8px 12px; }
   .paneView button { min-height: 42px; }
-  .paneTools { order: 1; width: 100%; }
-  .paneTools button { flex: 1; }
-  .paneView pre { padding: 10px 12px; }
 }
 
 .col ul.items li.owner-divider {
@@ -986,13 +995,6 @@ dialog.paneView .term { min-height: 0; margin: 0; }
 body.mobile li.card { -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
 li.card.lifted { transform: scale(1.03); box-shadow: 0 6px 18px #0009; transition: transform .12s; }
 
-
-/* D78: the pane view inline in the Terminal tab, one per session. */
-.paneView.inline { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin: 6px 0; }
-.paneView.inline pre { max-height: 40vh; min-height: 6em; padding: 8px 12px; }
-.paneView.inline header { padding: 6px 10px; gap: 8px; }
-.paneView.inline button { min-height: 30px; }
-@media (max-width: 650px) { .paneView.inline header { padding: 6px 8px; } .paneView.inline button { min-height: 36px; } }
 /* Several sessions stack: a live terminal gets a fixed height instead of filling the tab. */
 #modalAgents > ul.agents:has(.term) { display: block; overflow-y: auto; }
 #modalAgents li.ag:has(.term) { display: block; }
@@ -1071,6 +1073,7 @@ table.mcp .mcptarget { max-width: 22em; overflow: hidden; text-overflow: ellipsi
 /* G11: a queue row keeps one line for the scheduler's note (full text in its tooltip), so rows
    don't change height as the note appears, changes or goes. */
 #queue .route { display: block; min-height: 1.3em; line-height: 1.3em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#queue .route-pick { font-weight: 600; }
 
 /* Assets tab (G10) */
 .massets { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }

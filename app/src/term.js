@@ -36,8 +36,8 @@ function setZoom(z) {
 }
 
 // The phone's quick keys (mterm.js) act on the view you can see.
-initTermBar(() => {
-  const v = [...views.values()].reverse().find((x) => x.opened && x.id && !x.ended && x.host.isConnected && x.host.offsetParent);
+initTermBar((root) => {
+  const v = [...views.values()].reverse().find((x) => x.opened && x.id && !x.ended && root.contains(x.host) && x.host.offsetParent);
   return v && { term: v.term, send: (d) => api.termWrite(v.id, d).catch(() => {}), zoom: (f) => setZoom(zoom * f) };
 });
 

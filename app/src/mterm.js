@@ -93,9 +93,12 @@ function build() {
 
 /** Show the bar while a terminal is on the page; sit above the on-screen keyboard. */
 function sync(current) {
-  const c = mobile() && (document.body.classList.contains('mmodal') || document.body.classList.contains('pterm')) ? current() : null; // pterm: the phone app's Terminal (F1)
+  const dialog = document.querySelector('dialog.paneView[open]');
+  const root = dialog ?? document.body;
+  const c = mobile() && (dialog || root.classList.contains('mmodal') || root.classList.contains('pterm')) ? current(root) : null;
   if (c && !bar) build();
   if (!bar) return;
+  if (bar.parentElement !== root) root.append(bar);
   cur = c;
   bar.hidden = !c;
   syncLive();

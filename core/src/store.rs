@@ -174,6 +174,8 @@ pub struct State {
     pub undo: Option<(QueueRef, Option<String>)>,
     /// Per-card extras set in Hot Swap, keyed `<project id>|<source>#<item id>`.
     pub item_prefs: BTreeMap<String, ItemPref>,
+    /// Card creators, with the same keys as item_prefs.
+    pub attribution: BTreeMap<String, crate::attribution::Attribution>,
 }
 
 /// A card's long description (Markdown) and the agent / model it should run with. Kept in Hot
@@ -195,7 +197,7 @@ impl ItemPref {
 
 impl Default for State {
     fn default() -> Self {
-        State { version: SCHEMA, dispatches: 0, projects: BTreeMap::new(), queue: Vec::new(), active: None, also: Vec::new(), settings: Settings::default(), undo: None, item_prefs: BTreeMap::new() }
+        State { version: SCHEMA, dispatches: 0, projects: BTreeMap::new(), queue: Vec::new(), active: None, also: Vec::new(), settings: Settings::default(), undo: None, item_prefs: BTreeMap::new(), attribution: BTreeMap::new() }
     }
 }
 

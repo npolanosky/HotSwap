@@ -9,6 +9,7 @@ body.phone #settings { position: fixed; top: 0; bottom: 0; right: 0; z-index: 41
 body.phone #toast { z-index: 60; bottom: calc(84px + var(--sab) + var(--kb, 0px)); max-width: calc(100vw - 24px); }
 body.phone #ctxmenu { z-index: 55; }
 body.phone #mtermbar { z-index: 45; }
+body.phone:has(#phone .psheet) > #mtermbar { visibility: hidden; }
 body.phone dialog.paneView { z-index: 50; }
 
 #phone {
@@ -142,6 +143,9 @@ body.pterm #phone .ptabs, body.kbd #phone .ptabs { display: none; }
 #phone .pobj { background: var(--panel); border-radius: 12px; padding: 10px 12px; margin: 10px 0; font-size: 14px; }
 #phone .padd { display: flex; gap: 8px; margin: 10px 0; }
 #phone .padd button { flex: none; }
+#phone .padd input { min-width: 0; }
+#phone .pcard-phase { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+#phone .pcard-phase select { flex: 1; min-width: 0; min-height: 44px; font-size: 16px; }
 #phone .pchips { display: flex; gap: 6px; margin: 4px 0; }
 #phone .pchips button { min-height: 36px; border-radius: 999px; padding: 4px 14px; font-size: 13px; }
 #phone .pchips button.on { border-color: var(--accent); color: var(--accent); }
@@ -164,15 +168,7 @@ body.pterm #phone .ptabs, body.kbd #phone .ptabs { display: none; }
 #phone .pcompose textarea { max-height: 30dvh; field-sizing: content; min-height: 44px; }
 #phone .pcompose button { flex: none; }
 
-/* Screen and Terminal tabs */
-#phone .plive .paneView.inline { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; height: 100%; border: 0; border-radius: 0; margin: 0; }
-#phone .plive > div { height: 100%; }
-#phone .plive .paneView header { padding: 4px 8px; }
-#phone .plive .paneView button { min-height: 36px; padding: 4px 10px; flex: 1; }
-#phone .plive .paneTools { flex: 1; }
-#phone .plive .paneView .paneWho { display: none; }
-#phone .plive .paneView pre { max-height: none; height: 100%; margin: 0; font-size: 12px; }
-#phone .plive .paneView footer { padding: 4px 8px; font-size: 12px; }
+/* Terminal tab */
 body.pterm #phone .plive { padding-bottom: calc(var(--mtb, 120px) + var(--kb, 0px)); }
 #phone .plive .term { height: 100%; }
 
@@ -194,13 +190,14 @@ body.pterm #phone .plive { padding-bottom: calc(var(--mtb, 120px) + var(--kb, 0p
 #phone .pmenu button { width: 100%; text-align: left; min-height: 48px; }
 #phone .pdetail { background: var(--bg); border-radius: 10px; padding: 4px 10px; margin-bottom: 8px; }
 
-/* Usage */
-#phone .pmeter { display: grid; grid-template-columns: 64px 1fr 44px; align-items: center; gap: 2px 8px; margin: 8px 0; font-size: 13px; }
-#phone .pmeter i { height: 8px; border-radius: 4px; background: var(--bg); overflow: hidden; }
-#phone .pmeter i b { display: block; height: 100%; background: var(--ok); }
-#phone .pmeter.low i b { background: var(--bad); }
-#phone .pmeter em { font-style: normal; text-align: right; }
-#phone .pmeter small { grid-column: 2 / 4; color: var(--dim); font-size: 12px; }
+#phone .phone-services { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+#phone .phone-services .service-bar { flex: 1 1 auto; }
+#phone .phone-services .service-content { width: 100%; }
+#phone .phone-service-details section {
+  margin: 0 0 8px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
+}
+#phone .phone-service-details h4 { display: flex; justify-content: space-between; margin: 0 0 6px; }
+#phone .phone-service-details .resets { margin: 3px 0 6px 30px; color: var(--dim); font-size: 12px; }
 
 @media (orientation: landscape) and (max-height: 500px) {
   #phone { --pnav: 48px; }

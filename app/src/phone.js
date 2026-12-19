@@ -1,15 +1,16 @@
 // The phone app (F1): its own screens instead of the desktop board squeezed small. Four tabs:
 // Inbox (what waits on you: questions, prompts, reviews, stalled runs, to-dos), Agents (every
-// live session, its conversation, screen and terminal), Tasks (what runs, the queue, projects
+// live session, its conversation and terminal), Tasks (what runs, the queue, projects
 // and their cards) and More (usage, settings). Data and the queue runner stay in main.js: it
 // hands over its state and actions through `initPhone(bridge)`; what is shown is worked out in
 // phonemodel.js. Each tab keeps a stack of screens; Back (mobile.js) closes the top one.
 import { api } from './api.js';
 import { renderMarkdown, inline as inlineMd } from './markdown.js';
-import { mountPane, confirmPaneClose } from './pane.js';
+import { confirmPaneClose } from './pane.js';
 import { mountTerms, sweepTerms } from './term.js';
 import { addLayers } from './mobile.js';
 import * as M from './phonemodel.js';
+import { cardIdentity, creatorLabel, editIdentity } from './identity.js';
 import './phone.css';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -27,6 +28,8 @@ const ui = {
   drafts: {},          // half-typed text by data-k
   details: new Map(),  // project id → detail ({ records, history, owner_todos })
   detailAt: new Map(), // project id → when it was read (ms)
+  detailReads: new Map(),
+  cardWrites: new Set(),
   snaps: new Map(),    // `${project}|${item}` → a Review item's run at its handoff (F7), null, or 'loading'
   allPhases: false,    // project screen: every phase, not just the active one
   showDone: false,
@@ -51,7 +54,11 @@ export function initPhone(bridge) {
   document.body.append(root);
   root.addEventListener('click', onClick);
   root.addEventListener('input', (e) => { const k = e.target.dataset?.k; if (k) ui.drafts[k] = e.target.value; });
-  root.addEventListener('submit', (e) => { e.preventDefault(); const b = e.target.querySelector('[data-act]'); if (b) act(b.dataset.act, b.dataset, b); });
+  root.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const b = e.submitter ?? e.target.querySelector('[data-act]');
+    if (b && !b.disabled) act(b.dataset.act, b.dataset, b);
+  });
   root.addEventListener('keydown', (e) => {
     // Enter sends a one-line answer; Shift+Enter (or a long message) needs the button.
     if (e.key === 'Enter' && !e.shiftKey && e.target.matches('textarea[data-enter]')) {
@@ -83,7 +90,17 @@ async function loadDetail(id, force = false) {
   const at = ui.detailAt.get(id) ?? 0;
   if (!force && Date.now() - at < 25_000) return;
   ui.detailAt.set(id, Date.now());
-  try { ui.details.set(id, await api.detail(id)); } catch { /* keep the last one */ }
+  const read = api.detail(id);
+  ui.detailReads.set(id, read);
+  try {
+    const detail = await read;
+    if (ui.detailReads.get(id) === read) {
+      ui.details.set(id, detail);
+      ui.detailAt.set(id, Date.now());
+    }
+  } catch { /* keep the last one */ } finally {
+    if (ui.detailReads.get(id) === read) ui.detailReads.delete(id);
+  }
 }
 
 /** Plans the screens need: the open project's often, the inbox's busy projects now and then. */
@@ -91,7 +108,10 @@ async function fetchDetails() {
   if (document.hidden) return;
   const t = top();
   const ids = new Set(M.hotProjects(ctx()));
-  if (t.kind === 'project') { if (Date.now() - (ui.detailAt.get(t.id) ?? 0) > 6000) await loadDetail(t.id, true); }
+  if (t.kind === 'project' && Date.now() - (ui.detailAt.get(t.id) ?? 0) > 6000) {
+    await loadDetail(t.id, true);
+    redraw();
+  }
   const due = [...ids].filter((id) => Date.now() - (ui.detailAt.get(id) ?? 0) > 30_000);
   if (due.length) { await Promise.all(due.map((id) => loadDetail(id, true))); redraw(); }
 }
@@ -102,10 +122,11 @@ const ctx = () => ({ cards: S().cards, console: S().console, sessions: S().sessi
 function signature() {
   const s = S();
   return JSON.stringify([
-    s.console, s.questions.map((q) => q.id), s.review?.handoffs?.length, s.hookInstalled,
-    s.sessions.map((x) => [x.session_id, x.status, x.updated, x.feed.length, x.needs, x.subagents, x.pane?.id, x.messages?.length]),
+    s.console, top().kind === 'tasks' && s.console.queue.map(B.queuePick),
+    s.questions.map((q) => q.id), s.review?.handoffs?.length, s.hookInstalled,
+    s.sessions.map((x) => [x.session_id, x.agent, x.ollama, x.status, x.updated, x.feed.length, x.needs, x.subagents, x.pane?.id, x.messages?.length]),
     [...s.cards.values()].map((c) => [c.id, c.last_active, c.open_items, c.next_step, c.active_phase]),
-    [...ui.detailAt.values()], s.usage && Object.values(s.usage).map((u) => u?.updated_at), s.settings?.max_active, s.scheduler,
+    [...ui.detailAt.values()], s.usage, s.ollamaConnection, s.limits?.guard, s.limits?.paused?.length, s.settings?.max_active, s.scheduler,
   ]);
 }
 
@@ -158,7 +179,11 @@ function paint(el, html) {
   const y = el.scrollTop;
   el.innerHTML = html;
   el._html = html;
-  el.querySelectorAll('[data-k]').forEach((x) => { if (ui.drafts[x.dataset.k] != null && 'value' in x && x.type !== 'checkbox') x.value = ui.drafts[x.dataset.k]; });
+  el.querySelectorAll('[data-k]').forEach((x) => {
+    const value = ui.drafts[x.dataset.k];
+    if (x instanceof HTMLSelectElement && !Array.from(x.options).some((option) => option.value === value)) return;
+    if (value != null && 'value' in x && x.type !== 'checkbox') x.value = value;
+  });
   if (k) {
     const n = el.querySelector(`[data-k="${CSS.escape(k)}"]`);
     n?.focus();
@@ -250,14 +275,13 @@ function agentRow(a) {
 
 function inboxScreen() {
   const box = M.inbox(ctx());
-  const working = S().sessions.filter((s) => s.status === 'busy').length;
   const parts = [];
   if (box.questions.length) parts.push(`<h3>Questions <b>${box.questions.length}</b></h3>${box.questions.map(questionCard).join('')}`);
   if (box.waiting.length) parts.push(`<h3>Waiting on you <b>${box.waiting.length}</b></h3>${box.waiting.map((w) => `<article class="pcard wait">
       <div class="pmeta">${dot('blocked')}<b>${esc(w.card ? base(w.card.name) : M.workingIn(w.s) ?? '')}</b> · ${esc(w.s.agent)} · ${M.since(w.s.updated)}</div>
       <div class="ptitle2">${esc(short(runLabel(w.run) || w.s.name || 'Agent session', 120))}</div>
       ${lastSaid(w.s) ? `<div class="psaid long">${esc(short(lastSaid(w.s), 400))}</div>` : ''}
-      <div class="prow">${btn('agent', 'Open', { sid: w.s.session_id }, 'primary')}${w.s.pane ? btn('agent', 'Screen', { sid: w.s.session_id, seg: 'screen' }) + btn('agent', 'Terminal', { sid: w.s.session_id, seg: 'term' }) : ''}</div></article>`).join('')}`);
+      <div class="prow">${btn('agent', 'Open', { sid: w.s.session_id }, 'primary')}${w.s.pane ? btn('agent', 'Terminal', { sid: w.s.session_id, seg: 'term' }) : ''}</div></article>`).join('')}`);
   if (box.reviews.length) parts.push(`<h3>Ready for review <b>${box.reviews.length}</b></h3>${box.reviews.map(reviewCard).join('')}`);
   if (box.stalled.length) parts.push(`<h3>Quiet, no handoff <b>${box.stalled.length}</b></h3>${box.stalled.map((r) => `<article class="pcard quiet">
       <div class="pmeta">${dot('idle')}<b>${esc(nameOf(r.ref.project_id))}</b> · ${esc(r.ref.run.agent)} · idle ${M.since(r.session?.updated)}</div>
@@ -266,7 +290,8 @@ function inboxScreen() {
       <div class="prow">${btn('agent', 'Open', { sid: r.session.session_id })}${btn('nudge', 'Nudge to log', { sid: r.session.session_id })}</div></article>`).join('')}`);
   if (box.todos.length) parts.push(`<h3>Your to-dos <b>${box.todos.length}</b></h3><ul class="ptodos">${box.todos.map(({ card, todo }) => `<li><label>
       <input type="checkbox" data-act="todo" data-p="${esc(card.id)}" data-t="${esc(todo.id)}"><span>${esc(todo.title)}<small>${esc(base(card.name))}${todo.item ? ` · ${esc(todo.item)}` : ''}</small></span></label></li>`).join('')}</ul>`);
-  const summary = `<div class="psum">${working ? `${dot('busy')} ${working} working` : 'No agent working'}${S().console.queue.length ? ` · ${S().console.queue.length} queued` : ''}${usageLine()}</div>`;
+  const summary = `<div class="phone-services" aria-label="Service status">${B.serviceBarsHtml()}</div>
+    ${S().console.queue.length ? `<div class="psum">${S().console.queue.length} queued</div>` : ''}`;
   return {
     title: 'Inbox',
     sub: box.count ? `${box.count} waiting on you` : 'All clear',
@@ -298,13 +323,6 @@ function reviewCard(r) {
   </article>`;
 }
 
-function usageLine() {
-  const u = S().usage?.claude?.five_hour;
-  if (!u?.resets_at) return '';
-  const left = Math.max(0, Math.round(100 - u.used_percentage));
-  return ` · <span class="${left < 20 ? 'bad' : ''}">5h ${left}% left</span>`;
-}
-
 // ---------- Agents ----------
 
 function agentsScreen() {
@@ -322,12 +340,10 @@ function agentsScreen() {
   };
 }
 
-// The live view of an agent (Screen: tmux capture; Terminal: a real tmux client). Kept outside
-// the redrawn body, so refreshes don't tear it down.
-let live = null; // { sid, seg, el, dispose }
+// Keep the terminal outside the redrawn body so refreshes do not tear it down.
+let live = null; // { sid, pane, el }
 function leaveLive() {
   if (!live) return;
-  live.dispose?.();
   live.el.innerHTML = '';
   live = null;
   document.body.classList.remove('pterm');
@@ -341,8 +357,8 @@ function agentScreen(sc, fresh) {
     return { title: 'Agent', sub: 'session ended', body: `<div class="pempty"><b>This session has ended.</b>${btn('back', 'Back')}</div>`, foot: '' };
   }
   const a = M.agentList({ ...ctx(), sessions: [s] }, { stale: true })[0];
-  const seg = sc.seg ?? 'chat';
-  const segs = [['chat', 'Chat'], ...(s.pane ? [['screen', 'Screen'], ['term', 'Terminal']] : [])];
+  const seg = s.pane ? sc.seg ?? 'chat' : 'chat';
+  const segs = [['chat', 'Chat'], ...(s.pane ? [['term', 'Terminal']] : [])];
   const q = S().questions.filter((x) => x.session_id === s.session_id);
   const pending = (s.messages ?? []).filter((m) => !m.delivered_at && !m.delivered);
   const subs = s.subagents && (s.subagents.running || s.subagents.idle) ? ` · ${s.subagents.running ?? 0} subagent${s.subagents.running === 1 ? '' : 's'} running${s.subagents.idle ? `, ${s.subagents.idle} quiet` : ''}` : '';
@@ -363,20 +379,14 @@ function agentScreen(sc, fresh) {
         body.onscroll = () => { body._atEnd = body.scrollHeight - body.scrollTop - body.clientHeight < 40; };
         return;
       }
-      if (live?.sid === s.session_id && live.seg === seg) return;
-      leaveLive();
+      const pane = s.pane.id;
       const host = el.querySelector('.plive');
-      const current = () => S().sessions.find((x) => x.session_id === s.session_id && x.pane?.id === s.pane.id);
-      if (seg === 'screen') {
-        const box = document.createElement('div');
-        host.append(box);
-        live = { sid: s.session_id, seg, el: host, dispose: mountPane(box, s, current) };
-      } else {
-        host.innerHTML = `<div data-term="phone:${esc(s.pane.id)}" data-tpane="${esc(s.pane.id)}"></div>`;
-        document.body.classList.add('pterm');
-        mountTerms(host);
-        live = { sid: s.session_id, seg, el: host };
-      }
+      if (live?.sid === s.session_id && live.pane === pane && live.el === host) return;
+      leaveLive();
+      host.innerHTML = `<div data-term="phone:${esc(pane)}" data-tpane="${esc(pane)}"></div>`;
+      document.body.classList.add('pterm');
+      mountTerms(host);
+      live = { sid: s.session_id, pane, el: host };
     },
   };
   return out;
@@ -431,9 +441,12 @@ function tasksScreen() {
       ${dot(s?.status ?? 'stale')}<span class="pmain"><b>${esc(short(r.label, 90))}</b><small>${esc(nameOf(r.project_id))} · ${esc(r.run.agent)}${r.run.model ? ` / ${esc(r.run.model)}` : ''} · ${esc(s ? M.statusWord(s) : 'not running')}</small></span>
       <span class="pwhen">${M.since(r.run.started_at)}</span></button>`;
   }).join('');
-  const queue = con.queue.map((r, i) => `<div class="prow-item queued">
-      <span class="pnum">${i + 1}</span><button type="button" class="pmain plain" data-act="qmenu" data-i="${i}"><b>${esc(short(r.label, 90))}</b><small>${esc(nameOf(r.project_id))}${r.feedback ? ' · sent back' : ''}</small></button>
-      ${btn('qup', '↑', { i }, `ptiny${i === 0 ? ' off' : ''}`)}${btn('qmenu', '⋯', { i }, 'ptiny')}</div>`).join('');
+  const queue = con.queue.map((r, i) => {
+    const pick = B.queuePick(r);
+    return `<div class="prow-item queued">
+      <span class="pnum">${i + 1}</span><button type="button" class="pmain plain" data-act="qmenu" data-i="${i}"><b>${esc(short(r.label, 90))}</b><small>${esc(nameOf(r.project_id))}${r.feedback ? ' · sent back' : ''}</small>${pick ? `<small>${esc(pick)}</small>` : ''}</button>
+      ${btn('qup', '↑', { i }, `ptiny${i === 0 ? ' off' : ''}`)}${btn('qmenu', '⋯', { i }, 'ptiny')}</div>`;
+  }).join('');
   const rows = projects.map((c) => {
     const d = ui.details.get(c.id);
     const cols = d ? M.projectColumns(c, d, ctx()) : null;
@@ -456,11 +469,37 @@ function tasksScreen() {
   };
 }
 
+function addTargets(records) {
+  const phases = (records.phases ?? []).map((p) => ({ phase: p.name, source: p.source }));
+  const last = records.items.findLast((i) => !i.phase);
+  if (last) phases.push({ phase: null, source: last.source });
+  return phases;
+}
+const targetKey = (target) => JSON.stringify([target.source, target.phase]);
+
+function addCardForm(card, records, active) {
+  if (card.external) return '<div class="pnote warn small">External project · read-only plan</div>';
+  const targets = addTargets(records);
+  const fallback = targets.find((t) => t.phase === active) ?? targets.findLast((t) => t.phase) ?? targets[0];
+  if (!fallback) return '<div class="pnote dim">Open the full board from the project menu to set up a plan before adding cards.</div>';
+  const k = `add:${card.id}`;
+  const phaseKey = `${k}:phase`;
+  const creator = cardIdentity();
+  return `<form>
+    ${creator ? `<div class="small dim">Creating as ${esc(creatorLabel(creator))}</div>` : ''}
+    ${targets.length > 1 ? `<label class="pcard-phase">Phase
+      <select name="phase" aria-label="Phase" data-k="${esc(phaseKey)}">${targets.map((t) => `<option value="${esc(targetKey(t))}"${t === fallback ? ' selected' : ''}>${esc(t.phase ?? t.source)}</option>`).join('')}</select>
+    </label>` : `<input type="hidden" name="phase" value="${esc(targetKey(fallback))}">`}
+    <div class="padd"><input type="text" data-k="${esc(k)}" placeholder="New card title" aria-label="New card title" enterkeyhint="done" autocomplete="off" required>
+    <button type="submit" class="primary" data-act="add" ${attr({ p: card.id, for: k })}${ui.cardWrites.has(card.id) ? ' disabled' : ''}>Add card</button></div>
+  </form>`;
+}
+
 function projectScreen(sc) {
   const card = S().cards.get(sc.id);
   if (!card) return { title: 'Project', body: '<div class="pempty"><b>This project is gone.</b></div>' };
   const d = ui.details.get(card.id);
-  if (!d) { loadDetail(card.id, true).then(() => redraw()); return { title: esc(base(card.name)), body: '<div class="pempty dim">Loading…</div>' }; }
+  if (!d) return { title: esc(base(card.name)), body: '<div class="pempty dim">Loading…</div>' };
   const r = d.records;
   const active = r.phases?.find((p) => p.active)?.name ?? r.active_phase;
   const cols = M.projectColumns(card, d, ctx());
@@ -473,13 +512,12 @@ function projectScreen(sc) {
     return `<h3 class="col-${k}">${l} <b>${xs.length}</b></h3><div class="plist">${xs.map((i) => itemRow(card, i, k, orphan(card, i, k))).join('')}</div>`;
   }).join('');
   const owners = (d.owner_todos ?? []).filter((t) => !t.done);
-  const k = `add:${card.id}`;
   return {
     title: esc(base(card.name)),
     sub: esc(active ? short(active, 60) : card.active_phase ?? ''),
     tools: btn('projmenu', '⋯', { p: card.id }, 'ptool'),
     body: `${r.objective || card.next_step ? `<div class="pobj">${r.objective ? `<div>${inlineMd(short(r.objective, 300))}</div>` : ''}${card.next_step && card.next_step !== r.objective ? `<div class="dim small">Next: ${esc(short(card.next_step, 200))}</div>` : ''}</div>` : ''}
-      ${card.external ? '<div class="pnote warn small">External project: Hot Swap doesn’t write to its plan.</div>' : `<form class="padd"><input type="text" data-k="${esc(k)}" placeholder="New task${active ? ` in ${esc(short(active, 30))}` : ''}…" aria-label="New task" enterkeyhint="done" autocomplete="off">${btn('add', 'Add', { p: card.id, for: k }, 'primary')}</form>`}
+      ${addCardForm(card, r, active)}
       ${active && (r.phases?.length ?? 0) > 1 ? `<div class="pchips">${btn('phases', 'Active phase', { all: '' }, ui.allPhases ? '' : 'on')}${btn('phases', 'All phases', { all: '1' }, ui.allPhases ? 'on' : '')}</div>` : ''}
       ${owners.length ? `<h3>Your to-dos <b>${owners.length}</b></h3><ul class="ptodos">${owners.map((t) => `<li><label><input type="checkbox" data-act="todo" data-p="${esc(card.id)}" data-t="${esc(t.id)}"><span>${esc(t.title)}${t.item ? `<small>${esc(t.item)}</small>` : ''}</span></label></li>`).join('')}</ul>` : ''}
       ${sections || '<div class="pempty dim">No cards in this plan yet.</div>'}`,
@@ -496,9 +534,11 @@ const COLTAG = { Decisions: 'hot', InProgress: 'busy', Review: 'warn', Queued: '
 function itemRow(card, i, col, stray = false) {
   const id = /^h[0-9a-f]{8}/.test(i.id) ? '' : i.id;
   const title = id && i.title.startsWith(id) ? i.title.slice(id.length).trim() : i.title;
+  const creator = ui.details.get(card.id)?.attribution?.[M.itemKey(i)];
   const pref = S().itemPrefs?.[`${card.id}|${M.itemKey(i)}`];
   return `<button type="button" class="prow-item item st-${col}" data-act="item" data-p="${esc(card.id)}" data-key="${esc(M.itemKey(i))}">
     <span class="pmain"><b>${id ? `<span class="pid">${esc(id)}</span> ` : ''}${inlineMd(short(title, 160))}</b>
+    ${creator ? `<small class="dim">By ${esc(creatorLabel(creator))}</small>` : ''}
     ${i.status === 'Blocked' ? `<small class="bad">blocked${i.note ? `: ${esc(short(i.note, 80))}` : ''}</small>` : ''}
     ${pref?.agent ? `<small class="dim">▸ ${esc(pref.agent)}${pref.model ? ` · ${esc(pref.model)}` : ''}</small>` : ''}</span>
     ${stray ? '<span class="ptag warn">no agent</span>' : col !== 'Ready' ? `<span class="ptag ${COLTAG[col]}">${esc(M.COLUMNS.find(([k]) => k === col)[1])}</span>` : ''}</button>`;
@@ -507,18 +547,10 @@ function itemRow(card, i, col, stray = false) {
 // ---------- More ----------
 
 function moreScreen() {
-  const u = S().usage ?? {};
-  const meter = (name, w) => {
-    if (!w?.resets_at) return `<div class="pmeter none"><span>${name}</span><i><b style="width:0"></b></i><em>?</em></div>`;
-    const left = Math.max(0, Math.min(100, 100 - w.used_percentage));
-    const reset = new Date(w.resets_at * 1000);
-    return `<div class="pmeter${left < 20 ? ' low' : ''}"><span>${name}</span><i><b style="width:${left}%"></b></i><em>${Math.round(left)}%</em><small>resets ${reset.toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}</small></div>`;
-  };
-  const agents = ['claude', 'codex'].filter((k) => u[k]);
   const lim = S().limits;
   return {
     title: 'More',
-    body: `<h3>Plan usage</h3>${agents.map((k) => `<div class="pcard"><div class="pmeta"><b>${k === 'claude' ? 'Claude' : 'Codex'}</b></div>${meter('5-hour', u[k].five_hour)}${meter('Weekly', u[k].seven_day)}</div>`).join('') || '<div class="dim pnote">No usage reading yet.</div>'}
+    body: `<h3>Service status</h3><div class="phone-service-details">${B.serviceDetailsHtml()}</div>
       ${lim?.guard ? `<div class="dim small pnote">Limit guard ${lim.guard.enabled ? `on at ${lim.guard.threshold}%` : 'off'}${lim.paused?.length ? ` · ${lim.paused.length} paused` : ''}</div>` : ''}
       <h3>Hot Swap</h3><div class="plist">
         ${btn('settings', '<span class="pmain"><b>Settings</b><small>Agents, appearance, server</small></span>', {}, 'prow-item')}
@@ -569,19 +601,35 @@ function itemSheet(pid, key) {
   if (!ext && col === 'Done') entries.push(['status', 'Reopen (To do)', { ...o, st: 'Ready' }], ['status', 'Back to Review', { ...o, st: 'Review' }]);
   if (!ext && i.status === 'Ready') entries.push(['status', 'Mark blocked', { ...o, st: 'Blocked' }]);
   if (!ext && i.status === 'Blocked') entries.push(['status', 'Unblock', { ...o, st: 'Ready' }]);
-  if (!ext && col !== 'InProgress') entries.push(['edit', 'Edit text', o]);
-  if (!ext) entries.push(['pref', 'Description & agent…', o]);
+  if (!ext && col !== 'InProgress' && !run) entries.unshift(['edit', 'Edit card', o]);
+  if (!ext) entries.push(['pref', 'Description & agent…', o], ['attribution', 'Card attribution…', o]);
   if (!ext && !run) entries.push(['delete', ui.armed === key ? 'Tap again to delete' : 'Delete card', o, ui.armed === key ? 'danger' : '']);
+  const creator = d.attribution?.[key];
   const pref = S().itemPrefs?.[`${pid}|${key}`];
   const reviewBox = col === 'Review' && !ext ? reviewCard(run ? { kind: S().console.active && M.sameRef(S().console.active, run) ? 'run' : 'also', ref: run, card, item: i, session: s } : { kind: 'item', card, item: i }) : '';
-  const editing = ui.editing === key;
-  const ek = `edit:${pid}|${key}`;
   openSheet(`<div class="psheethead"><b>${esc(M.itemLabel(i))}</b><small>${esc(base(card.name))} · ${esc(M.COLUMNS.find(([k]) => k === col)[1])} · ${esc(i.source)}:${i.line}${i.phase ? ` · ${esc(short(i.phase, 40))}` : ''}</small></div>
-    ${editing ? `<form class="preply"><textarea rows="4" data-k="${esc(ek)}" aria-label="Card text">${esc(ui.drafts[ek] ?? (i.id && i.title.startsWith(i.id) ? i.title.slice(i.id.length).trim() : i.title))}</textarea><div class="prow">${btn('saveedit', 'Save', { ...o, for: ek }, 'primary')}${btn('canceledit', 'Cancel', o)}</div></form>` : ''}
+    ${creator ? `<div class="small dim">By ${esc(creatorLabel(creator))}</div>` : ''}
     ${pref?.detail ? `<details class="pdetail"><summary>Description</summary>${md(pref.detail)}</details>` : ''}
     ${qs.map(questionCard).join('')}${reviewBox}
     <div class="pmenu">${entries.map(([a, l, oo = {}, cls = '']) => btn(a, l, oo, cls)).join('')}</div>`);
   sheetEl.dataset.item = `${pid}|${key}`;
+}
+
+function editCardSheet(pid, key) {
+  const i = itemOf(pid, key);
+  if (!i || S().cards.get(pid)?.external) return;
+  const k = `edit:${pid}|${key}`;
+  const text = i.title.startsWith(`${i.id} `) ? i.title.slice(i.id.length).trim() : i.title;
+  const data = { p: pid, key, for: k };
+  const editor = openSheet(`<div class="psheethead"><b>Edit card</b><small>${esc(nameOf(pid))}${i.phase ? ` · ${esc(i.phase)}` : ''}</small></div>
+    <form class="preply"><label for="phone-card-text">Card text</label><textarea id="phone-card-text" rows="4" data-k="${esc(k)}" required>${esc(text)}</textarea>
+      <div class="prow"><button type="submit" class="primary" data-act="saveedit" ${attr(data)}>Save</button>${btn('canceledit', 'Cancel', data)}</div>
+    </form>`);
+  editor.originalTitle = i.title;
+  editor.querySelector('.ppanel').setAttribute('aria-label', 'Edit card');
+  const field = editor.querySelector('textarea');
+  field.focus();
+  field.setSelectionRange(field.value.length, field.value.length);
 }
 
 // ---------- actions ----------
@@ -592,6 +640,7 @@ function onClick(e) {
   const b = e.target.closest('[data-act]');
   if (!b || b.disabled) return;
   if (b.type === 'checkbox') { act(b.dataset.act, b.dataset, b); return; }
+  if (b.type === 'submit') return;
   e.preventDefault();
   act(b.dataset.act, b.dataset, b);
 }
@@ -600,6 +649,11 @@ const toast = (m) => B.toast(m);
 async function busy(b, fn) {
   if (b) b.disabled = true;
   try { return await fn(); } catch (err) { toast(String(err?.message ?? err)); return undefined; } finally { if (b?.isConnected) b.disabled = false; }
+}
+async function writeCard(pid, button, fn) {
+  if (!S().cards.has(pid) || S().cards.get(pid).external || ui.cardWrites.has(pid)) return;
+  ui.cardWrites.add(pid);
+  try { await busy(button, fn); } finally { ui.cardWrites.delete(pid); redraw(); }
 }
 const draft = (k) => (ui.drafts[k] ?? root.querySelector(`[data-k="${CSS.escape(k)}"]`)?.value ?? '').trim();
 const clearDraft = (k) => { delete ui.drafts[k]; root.querySelectorAll(`[data-k="${CSS.escape(k)}"]`).forEach((x) => { x.value = ''; }); };
@@ -643,7 +697,7 @@ async function act(a, o, b) {
     case 'agent': closeSheet(); if (ui.tab !== 'agents') { ui.tab = 'agents'; ui.stacks.agents = [ui.stacks.agents[0]]; } push({ kind: 'agent', sid: o.sid, seg: o.seg }); return;
     case 'project': closeSheet(); push({ kind: 'project', id: o.p }); loadDetail(o.p, true).then(() => redraw()); return;
     case 'seg': top().seg = o.seg; redraw(true); return;
-    case 'item': ui.armed = null; ui.editing = null; await loadDetail(o.p); itemSheet(o.p, o.key); return;
+    case 'item': ui.armed = null; await loadDetail(o.p); itemSheet(o.p, o.key); return;
 
     case 'answer': case 'dismiss': {
       const k = `q:${o.q}`;
@@ -737,22 +791,46 @@ async function act(a, o, b) {
       });
       return;
     }
-    case 'edit': ui.editing = o.key; itemSheet(o.p, o.key); sheetEl.querySelector('textarea')?.focus(); return;
-    case 'canceledit': ui.editing = null; delete ui.drafts[`edit:${o.p}|${o.key}`]; itemSheet(o.p, o.key); return;
+    case 'edit': editCardSheet(o.p, o.key); return;
+    case 'canceledit': clearDraft(o.for); itemSheet(o.p, o.key); return;
     case 'saveedit': {
+      const editor = b.closest('.psheet');
       const i = itemOf(o.p, o.key);
-      const text = draft(o.for).replace(/\s+/g, ' ');
-      if (!i || !text) return;
-      await busy(b, async () => {
-        const got = await api.setItemTitle({ project_id: o.p, source: i.source, item_id: i.id, line: i.line, title: text });
-        ui.editing = null;
-        delete ui.drafts[o.for];
-        if (con.queue.some((r) => r.project_id === o.p && r.item_id === o.key)) S().console = await api.getConsole();
-        await B.loadItemPrefs();
-        sheetEl.dataset.item = `${o.p}|${M.itemKey(got)}`;
-        toast('Saved');
-        await changed(o.p);
+      const text = b.form?.querySelector('textarea')?.value.trim().replace(/\s+/g, ' ');
+      if (!text) return;
+      if (!i || i.title !== editor?.originalTitle) {
+        toast('This card changed. Reopen it to see the latest text.');
+        return;
+      }
+      if (M.runsOf(con).some((r) => r.project_id === o.p && r.item_id === o.key)) {
+        toast('This card is running. You can edit it after the run.');
+        return;
+      }
+      await writeCard(o.p, b, async () => {
+        let got;
+        try {
+          got = await api.setItemTitle({ project_id: o.p, source: i.source, item_id: i.id, line: i.line, title: text });
+        } catch (err) {
+          await loadDetail(o.p, true);
+          throw err;
+        }
+        clearDraft(o.for);
+        if (sheetEl === editor) closeSheet();
+        toast('Card saved');
+        const hasRef = [con.active, ...con.queue, ...(con.also ?? [])].some((r) => r?.project_id === o.p && r.item_id === o.key);
+        await Promise.all([
+          hasRef && api.getConsole().then((fresh) => { S().console = fresh; }),
+          got.id !== i.id && B.loadItemPrefs(),
+        ]).finally(() => changed(o.p));
       });
+      return;
+    }
+    case 'attribution': {
+      const expected = ui.details.get(o.p)?.attribution?.[o.key] ?? null;
+      editIdentity({ title: 'Card attribution', creator: expected, save: async (creator) => {
+        try { await api.setItemAttribution({ project_id: o.p, item_key: o.key, creator, expected }); }
+        finally { await changed(o.p); }
+      } });
       return;
     }
     case 'pref': { const i = itemOf(o.p, o.key); if (i) { closeSheet(); B.editItemPref(o.p, i); } return; }
@@ -771,19 +849,24 @@ async function act(a, o, b) {
       return;
     }
     case 'add': {
-      const text = draft(o.for);
-      const d = ui.details.get(o.p);
-      if (!text || !d) return;
-      const r = d.records;
-      const name = r.phases?.find((p) => p.active)?.name ?? r.active_phase ?? r.phases?.[r.phases.length - 1]?.name;
-      const ph = r.phases?.find((p) => p.name === name);
-      const last = [...r.items].reverse().find((i) => !i.phase);
-      const target = ph ? { phase: ph.name, source: ph.source } : last ? { phase: null, source: last.source } : { phase: null, source: 'plan/PLAN.md' };
+      const form = b.form;
+      const text = form?.querySelector('input[type=text]')?.value.trim();
+      const r = ui.details.get(o.p)?.records;
+      if (!text || !r) return;
+      const selection = form.elements.phase.value;
+      const target = addTargets(r).find((t) => targetKey(t) === selection);
+      if (!target) { toast('This phase changed. Choose a phase again.'); return; }
       const expect = r.items.filter((i) => i.source === target.source && (i.phase ?? null) === target.phase).length;
-      await busy(b, async () => {
-        const item = await api.addItem({ project_id: o.p, source: target.source, phase: target.phase, title: text, status: 'Ready', expect_items: expect });
+      await writeCard(o.p, b, async () => {
+        const item = await api.addItem({ project_id: o.p, source: target.source, phase: target.phase, title: text, status: 'Ready', expect_items: expect, creator: cardIdentity() }).catch(async (error) => {
+          await changed(o.p);
+          throw error;
+        });
         clearDraft(o.for);
         toast(`Added ${short(item.title, 50)}`);
+        if (top().kind === 'project' && top().id === o.p && target.phase && target.phase !== (r.phases?.find((p) => p.active)?.name ?? r.active_phase)) {
+          ui.allPhases = true;
+        }
         await changed(o.p);
       });
       return;
@@ -796,7 +879,7 @@ async function act(a, o, b) {
       const a2 = M.agentList({ ...ctx(), sessions: [s] }, { stale: true })[0];
       openSheet(sheetMenu(esc(short(agentTitle(a2), 60)), `${esc(s.agent)}${s.pane ? ` · pane ${esc(s.pane.label ?? s.pane.id)}` : ''}`, [
         a2.card && ['project', `Open ${esc(base(a2.card.name))}`, { p: a2.card.id }],
-        s.pane && ['fullpane', 'Full-screen viewer', { sid: s.session_id }],
+        s.pane && ['fullpane', 'Full-screen terminal', { sid: s.session_id }],
         s.pane && ['closepane', 'Close pane (stops the agent)', { sid: s.session_id }, 'danger'],
       ]));
       return;

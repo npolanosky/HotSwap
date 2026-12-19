@@ -44,6 +44,8 @@ tools/web/publish.sh --note "what changed" # publish a new release; with auto-up
 
 Put a reverse proxy with HTTPS in front of it (it handles WebSockets for the terminals). Sign-in uses the token in `~/.local/share/hotswap-web/config.json`; each browser stays signed in for a year. Settings › About › Server shows the release, installs or switches releases, and turns auto-update on or off. The source checkout is only read at publish time, so work on it never touches the running server. For a dev server next to it: `cd app && npm run build && cd .. && HOTSWAP_DATA=/tmp/hs-dev cargo run -p hotswap-web -- --port 8656 --no-auth`.
 
+To install Hot Swap as a web app, open its HTTPS address and sign in. Use **Install Hot Swap** from the browser menu or address bar in Chrome or Edge. On iPhone or iPad, use Safari’s **Share → Add to Home Screen**. The installed app opens in its own window and needs a connection to the Hot Swap server.
+
 ## Where things live
 
 - Projects: `~/Projects` by default; change it in Settings › General (or set `HOTSWAP_ROOT`).

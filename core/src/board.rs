@@ -53,6 +53,8 @@ pub struct Card {
     /// Unix seconds of the newest sign of work here: a commit, a plan edit, a handoff in Hot Swap
     /// (D27). None when there is none.
     pub last_active: Option<i64>,
+    /// Folder mtime for cartridge aging when no recorded work or commit is available.
+    pub folder_modified: Option<i64>,
     /// Project-level behaviour set in Hot Swap (D20).
     pub settings: crate::store::ProjectSettings,
     /// A group's shelf grid and cell order (D22).
@@ -62,14 +64,16 @@ pub struct Card {
 /// The newest of: the repo's last commit/checkout (`.git/logs/HEAD`), the plan and record files,
 /// and the project's latest entry in Hot Swap's history.
 fn last_active(dir: &Path, sources: &[String], handoff: Option<&HistoryEntry>) -> Option<i64> {
-    let mtime = |p: std::path::PathBuf| {
-        std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64)
-    };
-    let mut best = mtime(dir.join(".git/logs/HEAD"));
+    let mut best = mtime(&dir.join(".git/logs/HEAD"));
     for s in sources {
-        best = best.max(mtime(dir.join(s)));
+        best = best.max(mtime(&dir.join(s)));
     }
     best.max(handoff.and_then(|h| crate::store::parse_utc(&h.at)))
+}
+
+fn mtime(path: &Path) -> Option<i64> {
+    std::fs::metadata(path).ok()?.modified().ok()?
+        .duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64)
 }
 
 /// Scan `root`, give new folders ids (saved), and build the cards.
@@ -110,6 +114,11 @@ pub fn build(store: &mut Store, root: &Path) -> io::Result<Vec<Card>> {
                 let open = rec.items.iter().filter(|i| i.status.is_open()).count();
                 let linked = crate::browse::link_target(root, &e.name).map(|p| p.display().to_string());
                 let active = last_active(&e.path, &rec.sources, last.get(&meta.id));
+                let folder_modified = if active.is_none() && e.git.last_commit.is_none() {
+                    mtime(&e.path)
+                } else {
+                    None
+                };
                 Card {
                     active_phase: rec.active_phase.clone(),
                     description: rec.description.clone(),
@@ -137,6 +146,7 @@ pub fn build(store: &mut Store, root: &Path) -> io::Result<Vec<Card>> {
                     is_group: e.is_group,
                     settings: meta.settings.clone(),
                     last_active: active,
+                    folder_modified,
                     linked,
                     layout: meta.layout.clone(),
                 }

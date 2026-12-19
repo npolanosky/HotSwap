@@ -24,7 +24,7 @@ use axum::routing::{get, post};
 use axum::{Form, Json, Router};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 
 use crate::tauri::ipc::{Channel, InvokeResponseBody};
 use crate::web::{dispatch, Req};
@@ -109,6 +109,7 @@ pub async fn run(app: &'static crate::App, opts: Options) {
     }
 
     let assets = ServeDir::new(&s.opts.dist);
+    let pwa = s.opts.dist.join("pwa");
     let router = Router::new()
         .route("/", get(index))
         .route("/index.html", get(index))
@@ -121,6 +122,10 @@ pub async fn run(app: &'static crate::App, opts: Options) {
         .fallback_service(assets)
         .layer(middleware::from_fn_with_state(s.clone(), guard))
         .route("/login", get(login_page).post(login))
+        // Browsers may fetch install metadata and icons without the sign-in cookie.
+        .route_service("/pwa/manifest.webmanifest", ServeFile::new(pwa.join("manifest.webmanifest")))
+        .route_service("/pwa/icon-192.png", ServeFile::new(pwa.join("icon-192.png")))
+        .route_service("/pwa/icon-512.png", ServeFile::new(pwa.join("icon-512.png")))
         .layer(DefaultBodyLimit::max(64 << 20))
         .with_state(s.clone());
 

@@ -112,6 +112,7 @@ fn main() {
             set_console,
             set_item_status,
             add_item,
+            set_item_attribution,
             move_item,
             remove_item,
             start_side,

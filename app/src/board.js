@@ -7,6 +7,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { GroupZones, tidyLayout, ZONE } from './groups.js';
 import { GroupRacks } from './racks.js';
 import { Isolate } from './isolate.js';
+import { applyDust, dustTexture, DUST_TICK_MS, makeDust, refreshDust, shakeStroke } from './dust.js';
 
 export const SHELL_COLORS = {
   neutral: 0x5b6270, red: 0xc9473f, orange: 0xd9822b, yellow: 0xcbb340, green: 0x4a9a5a,
@@ -295,6 +296,8 @@ export class Board {
     this.boxEl.hidden = true;
     el.appendChild(this.boxEl);
     this.maxAniso = r.capabilities.getMaxAnisotropy();
+    this.dustTexture = dustTexture();
+    this.nextDustTick = DUST_TICK_MS;
 
     const scene = this.scene = new THREE.Scene();
     scene.background = new THREE.Color(0x121418);
@@ -553,6 +556,8 @@ export class Board {
     for (const [id, cart] of this.carts) {
       if (!seen.has(id)) {
         this.scene.remove(cart.group);
+        cart.tex.dispose();
+        for (const mat of [cart.bodyMat, cart.gripMat, cart.labelMat, cart.outline.material, cart.led.material]) mat.dispose();
         if (cart.inWorld) this.world.removeBody(cart.pbody);
         this.carts.delete(id);
       }
@@ -586,6 +591,10 @@ export class Board {
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.anisotropy = Math.min(8, this.maxAniso);
     const labelMat = new THREE.MeshBasicMaterial({ map: tex, alphaTest: 0.5, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }); // rounded corners without the transparent pass; offset: no z-fighting with the body
+    const dust = makeDust(card.id);
+    applyDust(bodyMat, this.dustTexture, dust);
+    applyDust(gripMat, this.dustTexture, dust);
+    applyDust(labelMat, this.dustTexture, dust, true);
     const label = new THREE.Mesh(this.labelGeo, labelMat);
     label.rotation.x = -Math.PI / 2;
     label.position.set(0, H + 0.035 * this.scale, D / 2 - LABEL_D / 2 - LABEL_B);
@@ -614,7 +623,7 @@ export class Board {
       mass: 1, shape: this.boxShape, material: this.physMat,
       linearDamping: 0.08, angularDamping: 0.15, allowSleep: true, sleepSpeedLimit: 0.12, sleepTimeLimit: 0.4,
     });
-    const cart = { card, group, inner, body, bodyMat, gripMat, label, labelMat, canvas, tex, outline, led, live: null,
+    const cart = { card, group, inner, body, bodyMat, gripMat, label, labelMat, canvas, tex, outline, led, dust, live: null,
       pbody, inWorld: false, mode: 'free', target: new THREE.Vector3(), saved: '', rackNew: true };
     // Inside the sand but not planted (saved before the sandbox had ground): place it afresh.
     const buried = (p) => this.sandbox && p[1] < sandHeight(p[0], p[2]) + REST - 0.3;
@@ -642,7 +651,10 @@ export class Board {
   }
 
   updateCart(cart, card) {
+    if (cart.card.last_active !== card.last_active || cart.card.git?.last_commit !== card.git?.last_commit ||
+        cart.card.folder_modified !== card.folder_modified) cart.dust.shakenAt = null;
     cart.card = card;
+    refreshDust(cart);
     const color = new THREE.Color(shellOf(card));
     cart.bodyMat.color.copy(color);
     cart.gripMat.color.copy(color).multiplyScalar(0.7);
@@ -654,7 +666,14 @@ export class Board {
   /** Agent status per card id: `busy`, `idle`, `blocked` or anything else; missing = no light. */
   setLive(statusById) {
     for (const [id, c] of this.carts) {
-      c.live = statusById.get(id) ?? null;
+      const live = statusById.get(id) ?? null;
+      if (c.live !== live && (c.live === 'busy' || live === 'busy')) {
+        c.dust.lastBusy = Date.now() / 1000;
+        c.dust.shakenAt = null;
+        c.live = live;
+        refreshDust(c);
+      }
+      c.live = live;
       this.paintLed(c);
     }
   }
@@ -915,6 +934,11 @@ export class Board {
    *  their carts go back in. Saved once they land. */
   tidy({ animate = true } = {}) {
     if (animate) this.commit();
+    const now = Date.now();
+    for (const c of this.carts.values()) {
+      c.dust.shakenAt = null;
+      refreshDust(c, now);
+    }
     const list = [...this.carts.values()]
       .filter((c) => c.group.visible || (!c.card.hidden && this.activeOk(c.card))) // not the ones the date filter hides (D46)
       .sort((a, b) => a.card.name.toLowerCase().localeCompare(b.card.name.toLowerCase()));
@@ -1432,10 +1456,18 @@ export class Board {
         this.commit();
         pr.dragging = true;
         for (const c of pr.group) this.hold(c, 'held');
+        if (!pr.zoneCard) pr.shake = { x: pr.x, y: pr.y, dx: 0, dy: 0, at: performance.now(), turns: 0 };
         if (pr.zoneCard) this.h.onGroupPick?.(pr.zoneCard, false);
         else if (!this.multi.has(pr.cart.card.id)) this.select(pr.cart.card.id);
       }
       if (pr.dragging) {
+        if (pr.shake && shakeStroke(pr.shake, e.clientX, e.clientY, performance.now())) {
+          const now = Date.now();
+          for (const c of pr.group) {
+            c.dust.shakenAt = now;
+            if (refreshDust(c, now)) this.invalidate();
+          }
+        }
         pr.point = this.floorPoint() ?? pr.point;
         pr.mode = pr.zoneCard ? null : arrangeMode(e); // a moved area keeps its layout
         this.arrange(pr);
@@ -1541,6 +1573,13 @@ export class Board {
   frame() {
     const now = performance.now();
     this.stats.loops++;
+    if (now >= this.nextDustTick) {
+      this.nextDustTick = now + DUST_TICK_MS;
+      const wallTime = Date.now();
+      for (const c of this.carts.values()) {
+        if (refreshDust(c, wallTime) && c.group.visible) this.dirty = true;
+      }
+    }
     const dt = Math.min(this.clock.getDelta(), 0.05);
     const k = 1 - Math.exp(-dt * 14);
     const t = this.clock.elapsedTime;

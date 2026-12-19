@@ -11,10 +11,11 @@ import { route, capacity, preview, selection, assigned, waitReason, DEFAULT_MAX_
 import { readyAdmin, deployActive, hierarchyHtml, readRow, levels, describe, ROWS } from './hierarchy.js';
 import { projectWaits, waitSignature } from './decisions.js';
 import { api } from './api.js';
+import { cardIdentity, creatorLabel, editIdentity, saveCardIdentity } from './identity.js';
 import { reassign } from './reassign.js';
 import { neighbours, tree as linkTree } from './links.js';
 import { stranded, target as failoverTarget, note as failoverNote } from './failover.js';
-import { showPane, mountPane, confirmPaneClose, onPaneClosed } from './pane.js';
+import { showPane, confirmPaneClose, onPaneClosed } from './pane.js';
 import { wantMobile, renderMobileList, decorateKanban, setMobileBadge, mobileModal, initBackStack } from './mobile.js';
 import { initPhone, setPhone } from './phone.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
@@ -63,7 +64,6 @@ const state = {
   sessions: [],         // live agent sessions (Claude Code and Codex)
   questions: [],        // unanswered `hotswap ask` questions
   paneClosed: new Set(), // Terminal tab: sessions whose pane view is folded
-  liveTerm: new Map(),   // session → exact pane enabled for typing
   openSession: null,    // session id whose feed is expanded in the left panel
   focusKey: null,       // kanban card to keep focused across re-renders
   leftTab: 'agents',    // left panel tab: agents | overview | squad
@@ -452,6 +452,16 @@ const prefOf = (item) => state.itemPrefs?.[prefKey(state.selected?.id, itemKey(i
 const prefOfRef = (ref) => ref?.item_id ? state.itemPrefs?.[prefKey(ref.project_id, ref.item_id)] : null;
 async function loadItemPrefs() { try { state.itemPrefs = await api.getItemPrefs(); } catch { state.itemPrefs ??= {}; } }
 
+function editCardAttribution(item) {
+  const projectId = state.selected.id;
+  const key = itemKey(item);
+  const expected = state.detail?.attribution?.[key] ?? null;
+  editIdentity({ title: 'Card attribution', creator: expected, save: async (creator) => {
+    try { await api.setItemAttribution({ project_id: projectId, item_key: key, creator, expected }); }
+    finally { if (state.selected?.id === projectId) await loadDetail(); }
+  } });
+}
+
 /** Right-click a card › Description & agent: a long (Markdown) description, and the agent and
  *  model Start picks for it. */
 function editItemPref(item) {
@@ -608,6 +618,7 @@ function itemCard(item, { edit = false, ticket = null, kanban = false, fresh = f
   const inReview = kanban && columnOf(item, ticket) === 'Review';
   return `<li tabindex="0" data-key="${key}" class="card st-${item.status}${open ? ' open' : ''}${id ? ' has-id' : ''}${inReview ? ' inreview' : ''}${fresh ? ' fresh' : ''}" ${fresh && !inReview ? 'title="Finished since the last commit"' : ''} aria-expanded="${open}" ${inReview ? `title="${ticket?.stage === 'review' ? 'Click to review this ticket' : 'Double-click to review it in the console'}"` : ''}>
     <div class="ch"><span class="hd">${inlineMd(head)}</span>${edit ? '<button class="small" data-edit-next title="Set your own next step (N)">✎</button>' : ''}${id ? `<span class="cid">${esc(id)}</span>` : ''}</div>
+    ${state.detail?.attribution?.[itemKey(item)] ? `<div class="small dim">By ${esc(creatorLabel(state.detail.attribution[itemKey(item)]))}</div>` : ''}
     ${rest && !cut ? `<div class="rest">${inlineMd(rest)}</div>` : ''}
     ${state.settings.auto_route && kanban && columnOf(item, ticket) === 'Ready' ? '<div class="small dim">Estimate · ' + esc(preview({ label: item.title }, prefOf(item), state.selected?.settings, state.models, state.settings.hierarchy)) + '</div>' : ''}
     ${kanban ? linkBadge(item) : ''}
@@ -1110,7 +1121,6 @@ function editNext() {
 
 function openModal() {
   if (!state.selected) return;
-  state.liveTerm.clear();
   state.shellPanes = {}; // ask again: a shell you exited is gone, and its window may have moved
   state.modal = true;
   $('#modal').classList.add('open');
@@ -1200,7 +1210,7 @@ function renderModalNow() {
     const canAdd = !locked && status === 'Ready' && target; // new cards start in To do (D42, D44)
     return `<div class="col drop" data-col="${status}">
       <h3>${label} <span class="n">${total + mine.length}</span>${status === 'Done' && total > 1 ? `<button class="small addcard" id="doneOrder" title="${state.doneAsc ? 'Oldest first: show newest first' : 'Newest first: show oldest first'} (by when each was ticked)">${state.doneAsc ? '↑' : '↓'}</button>` : ''}${canAdd ? `<button class="small addcard" data-add="${status}" title="New card in ${esc(label)}">＋</button>` : ''}</h3>
-      ${state.adding === status && canAdd ? `<form class="adder">${state.addFollows ? `<div class="small follows">↳ follows ${esc(linkLabel(state.addFollows))} <button type="button" class="small" data-unfollow title="Make it a plain card">✕</button></div>` : ''}<input type="text" placeholder="Title. Then details, a sentence each…" title="New card in ${esc(short(target.phase ?? target.source, 40))}: the first sentence is its title, each further sentence a bullet" maxlength="300" autocomplete="off" aria-label="New card title"></form>` : ''}
+      ${state.adding === status && canAdd ? `<form class="adder">${cardIdentity() ? `<div class="small dim">Creating as ${esc(creatorLabel(cardIdentity()))}</div>` : ''}${state.addFollows ? `<div class="small follows">↳ follows ${esc(linkLabel(state.addFollows))} <button type="button" class="small" data-unfollow title="Make it a plain card">✕</button></div>` : ''}<input type="text" placeholder="Title. Then details, a sentence each…" title="New card in ${esc(short(target.phase ?? target.source, 40))}: the first sentence is its title, each further sentence a bullet" maxlength="300" autocomplete="off" aria-label="New card title"></form>` : ''}
       <ul class="items">${list.map((i) => itemCard(i, { ticket: ticketFor(squad, i), kanban: true, fresh: isFresh(i) })).join('')}${waiting.map(waitCard).join('')}${strays.map(s => strayCard(s, deployRec()[card.id]?.pane === s.pane.id && deployRunning(card))).join('')}${(squad?.tickets ?? []).filter((tk) => !tk.item_id && (SQUAD_COLUMN[tk.stage] ?? (tk.worktree ? 'Done' : null)) === status).map(ticketCard).join('')}${ownerRows(mine, filter === 'all' || mine.some(t => !phases.some(x => x.name === t.phase)))}</ul>
       ${status === 'Done' && total > list.length ? `<div class="dim small">latest ${list.length} shown</div>` : ''}
     </div>`;
@@ -1339,7 +1349,7 @@ function renderModalNow() {
       if (item && ['Ready', 'Queued'].includes(columnOf(item, ticketFor(squad, item))) && !card.external) entries.push(['edit', 'Edit text']);
       if (item) entries.push(['pref', prefOf(item) ? 'Description & agent…' : 'Add description & agent…']);
       if (item && mobileOn()) entries.unshift(...mobileCardEntries(item, columnOf(item, ticketFor(squad, item))));
-      if (item) entries.push(['delete', 'Delete card']);
+      if (item) entries.push(['attribution', 'Card attribution…'], ['delete', 'Delete card']);
       if (target && c.dataset.col === 'Ready') entries.push(['newcard', 'New card here']);
       if (!entries.length) return;
       e.preventDefault();
@@ -1350,6 +1360,7 @@ function renderModalNow() {
         if (cmd === 'newcard') openAdder(c.dataset.col);
         else if (cmd === 'delete') confirmDelete(item, x, y);
         else if (cmd === 'pref') editItemPref(item);
+        else if (cmd === 'attribution') editCardAttribution(item);
         else if (cmd === 'edit') editCard(itemKey(item));
         else if (cmd.startsWith('m:')) mobileCardCmd(cmd.slice(2), item);
         else if (cmd === 'block') changeStatus(item, 'Blocked');
@@ -1749,11 +1760,11 @@ async function addCard(status, title, target, all) {
   const expect = all.filter((i) => i.source === target.source && (i.phase ?? null) === target.phase).length;
   try {
     const follows = status === 'Ready' ? state.addFollows : null;
-    const item = await api.addItem({ project_id: card.id, source: target.source, phase: target.phase, title, status, expect_items: expect, follows });
+    const item = await api.addItem({ project_id: card.id, source: target.source, phase: target.phase, title, status, expect_items: expect, follows, creator: cardIdentity() });
     state.adding = null; state.addDraft = ''; state.addFollows = null;
     state.focusKey = itemKey(item);
     toast(`Added ${short(item.title, 50)}  (${item.source})`);
-  } catch (err) { toast(String(err)); return; }
+  } catch (err) { toast(String(err)); await loadDetail(); return; }
   await loadDetail();
   loadBoard();
 }
@@ -1936,7 +1947,11 @@ const sameRef = (a, b) => a && b && a.project_id === b.project_id && (a.item_id 
 async function saveConsole() {
   if (state.touring) { renderConsole(); return; } // the tour's sample queue is never written
   state.savingConsole = (state.savingConsole ?? 0) + 1;
-  try { await guard(api.setConsole(state.console)); }
+  const submitted = state.console;
+  try {
+    const revision = await guard(api.setConsole(submitted));
+    if (state.console === submitted) submitted.revision = revision;
+  }
   catch (e) {
     state.console = await api.getConsole();
     renderConsole();
@@ -2435,15 +2450,16 @@ function drawConsole() {
   }
   const vis = queue.map((r, i) => i).filter((i) => !only || queue[i].project_id === openId);
   $('#queue').innerHTML = vis.length
-    ? vis.map((i, n) => { const r = queue[i]; return `<li data-qi="${i}" class="${sel.some((x) => sameRef(x, r)) ? 'sel' : ''}" title="Click to select; select two or more to run them together">
-        <span class="t"><span class="proj">${esc(nameOf(r.project_id))}</span> ${esc(r.label)}<small class="route dim"></small></span>
+    ? vis.map((i, n) => { const r = queue[i]; return `<li data-qi="${i}" data-route-key="${esc(prefKey(r.project_id, r.item_id))}" class="${sel.some((x) => sameRef(x, r)) ? 'sel' : ''}" title="Click to select; select two or more to run them together">
+        <span class="t"><span class="proj">${esc(nameOf(r.project_id))}</span> ${esc(r.label)}
+          ${state.settings.auto_route ? '<small class="route route-pick"></small>' : ''}<small class="route route-status dim"></small></span>
         <button class="small" data-act="up" data-i="${i}" ${n === 0 ? 'disabled' : ''} title="Move up">↑</button>
         <button class="small" data-act="down" data-i="${i}" ${n === vis.length - 1 ? 'disabled' : ''} title="Move down">↓</button>
         <button class="small" data-act="dock" data-i="${i}" title="Dock in the active slot">▸</button>
         <button class="small" data-act="drop" data-i="${i}" title="Remove">✕</button>
       </li>`; }).join('')
     : `<li class="empty">${only && queue.length ? 'Nothing queued for this project' : 'Empty'}</li>`;
-  vis.forEach((i) => paintHint($(`#queue [data-qi="${i}"] .route`), queueHints.get(prefKey(queue[i].project_id, queue[i].item_id))));
+  paintQueueHints();
 
   if (scope) scope.onclick = () => {
     state.queueOpenOnly = !state.queueOpenOnly;
@@ -2834,15 +2850,12 @@ function doneChime() {
 
 const WINDOWS = [['five_hour', '5H', 'hp', '5-hour'], ['seven_day', 'WK', 'sp', 'Weekly']];
 
-function fillMeter(el, w0) {
-  // D57: a window past its reset with no newer reading comes back as 0% used / no reset time. That
-  // is "unknown" (the status line stops reporting while Claude Code is erroring or idle), not a full bar.
-  const w = w0 && w0.resets_at ? w0 : null;
-  el.classList.toggle('none', !w);
-  const left = w ? Math.max(0, Math.min(100, 100 - w.used_percentage)) : 0;
-  el.querySelector('i').style.width = `${left}%`;
-  el.querySelector('.val').textContent = w ? `${Math.round(left)}%` : '?';
-  el.classList.toggle('low', !!w && left < 20);
+function meterHtml(w, label, type, pace) {
+  const known = !!w?.resets_at;
+  const left = known ? Math.max(0, Math.min(100, 100 - w.used_percentage)) : 0;
+  return `<span class="meter ${type}${known ? (left < 20 ? ' low' : '') : ' none'}"><span class="lbl">${label}</span>
+    <span class="track"><i style="width:${left}%"></i></span><span class="val">${known ? Math.round(left) + '%' : '?'}</span>
+    ${pace ? `<b class="pace${pace.state === 'over' ? ' over' : ''}" style="background:hsl(${Math.round(120 * (1 - pace.level))} 70% 50%)" title="${esc(paceText(pace))}"></b>` : ''}</span>`;
 }
 
 const dur = (sec) => {
@@ -2858,16 +2871,6 @@ function paceText(p) {
   return `${p.state === 'near' ? 'Close: ' : 'On track: '}ending near ${Math.round(p.projected)}% at the reset (${rate})`;
 }
 
-/** The dot beside a meter: green when usage will last until the reset, through yellow to red when it won't. */
-function fillPace(el, p) {
-  if (!el) return;
-  el.hidden = !p;
-  if (!p) return;
-  el.style.background = `hsl(${Math.round(120 * (1 - p.level))} 70% 50%)`;
-  el.title = paceText(p);
-  el.classList.toggle('over', p.state === 'over');
-}
-
 function resetText(key, w) {
   if (!w) return 'no reading';
   const used = `${Math.round(w.used_percentage)}% used`;
@@ -2881,19 +2884,24 @@ const ago = (u) => {
   return elapsed === 'now' ? 'just now' : elapsed ? `${elapsed} ago` : '';
 };
 
-/** Only the agents that have a reading are shown: someone with just Claude or just Codex
- *  sees no "not installed" or empty section for the other. */
+function serviceDetailsHtml() {
+  return serviceStatuses().map((service) => {
+    const { key, name, activity, usage, connection } = service;
+    return `<section data-agent="${key}">
+      <h4>${name}<span class="dim">${usage?.updated_at ? `as of ${ago(usage)}` : ''}</span></h4>
+      <div class="service-details">${activityHtml(activity)}</div>
+      ${connection ? `<div class="service-details ${connection.tone}">${connection.label}${connection.url ? ` · ${esc(connection.url)}` : ''}${connection.detail ? `<br>${esc(connection.detail)}` : ''}</div>`
+        : usage ? WINDOWS.map(([win, label, type]) => `
+          ${meterHtml(usage[win], label, type, usage.pace?.[win])}
+          <div class="resets">${esc(resetText(win, usage[win]))}${usage.pace?.[win] ? `<br>${esc(paceText(usage.pace[win]))}` : ''}</div>`).join('')
+          : '<div class="dim">No usage reading yet.</div>'}
+    </section>`;
+  }).join('');
+}
+
 function renderUsagePanel() {
-  const all = state.usage;
-  const shown = [['claude', 'Claude'], ['codex', 'Codex']].filter(([k]) => all?.[k]);
-  const section = ([k, name]) => { const u = all[k]; return `<section data-agent="${k}">
-    <h4>${name} <span class="dim">as of ${ago(u)}</span></h4>
-    ${WINDOWS.map(([key, lbl, cls]) => `
-      <div class="meter ${cls}" data-k="${key}"><span class="lbl">${lbl}</span><div class="track"><i></i></div><span class="val"></span><b class="pace" hidden></b></div>
-      <div class="resets">${esc(resetText(key, u[key]))}${u.pace?.[key] ? `<br>${esc(paceText(u.pace[key]))}` : ''}</div>`).join('')}
-  </section>`; };
   const panel = $('#usagePanel');
-  panel.innerHTML = shown.map(section).join('') + limitPanelHtml();
+  panel.innerHTML = serviceDetailsHtml() + limitPanelHtml();
   $('#limitResume')?.addEventListener('click', async (e) => {
     e.target.disabled = true;
     try { await guard(api.limitResumeNow()); toast('Resuming the paused sessions'); state.limits = await api.limitGuard(); } catch {}
@@ -2908,83 +2916,67 @@ function renderUsagePanel() {
     state.limits = await api.limitGuard();
     renderUsagePanel();
   });
-  panel.querySelectorAll('section').forEach((sec) => {
-    const u = all[sec.dataset.agent];
-    sec.querySelectorAll('.meter[data-k]').forEach((m) => { fillMeter(m, u?.[m.dataset.k]); fillPace(m.querySelector('.pace'), u?.pace?.[m.dataset.k]); });
-  });
-}
-
-// D71: small service marks for the top-bar meters (drawn here, not brand artwork).
-const SVC_ICON = {
-  claude: '<svg viewBox="0 0 16 16" aria-hidden="true"><title>Claude</title><g stroke="#D97757" stroke-width="2.2" stroke-linecap="round"><path d="M8 1.5v13M1.5 8h13M3.4 3.4l9.2 9.2M12.6 3.4l-9.2 9.2"/></g></svg>',
-  codex: '<svg viewBox="0 0 16 16" aria-hidden="true"><title>Codex</title><rect x="1.5" y="1.5" width="13" height="13" rx="3" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 6l2.5 2-2.5 2M8.5 10.5h3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-};
-
-/** The top-bar meter shows the 5-hour window of Claude if it has a reading, else Codex's; with
- *  neither, the whole control is hidden rather than showing an empty bar. */
-function renderVitals(all) {
-  state.usage = all;
-  const have = [['claude', 'Claude', SVC_ICON.claude], ['codex', 'Codex', SVC_ICON.codex]].filter(([k]) => all?.[k]?.five_hour);
-  const any = !!(all?.claude || all?.codex);
-  const vitals = $('#vitals');
-  vitals.hidden = !any;
-  if (!any && usageOpen()) toggleUsage(false);
-  if (!any) return;
-  // D57: with both agents set up, the bar splits in two (Claude, Codex); with one, it is full width as before.
-  const shown = have.length ? have : [['claude', 'Claude', '5H']];
-  const duo = shown.length > 1;
-  vitals.classList.toggle('duo', duo);
-  const tips = [];
-  vitals.querySelectorAll('.meter[data-agent]').forEach((m) => {
-    const s = shown.find(([k]) => k === m.dataset.agent) ?? (!duo && m.dataset.agent === 'claude' ? shown[0] : null);
-    m.hidden = !s;
-    if (!s) return;
-    const w = all?.[s[0]]?.five_hour ?? null;
-    m.querySelector('.lbl').innerHTML = duo ? s[2] : '5H';
-    fillMeter(m, w);
-    const pace = all?.[s[0]]?.pace?.five_hour;
-    fillPace(m.querySelector('.pace'), pace);
-    if (w) tips.push(`${s[1]} 5-hour: ${resetText('five_hour', w)}${pace ? `\n${paceText(pace)}` : ''}`);
-  });
-  const lim = limitSummary();
-  vitals.classList.toggle('limitpaused', !!lim);
-  vitals.title = (tips.length ? `${tips.join('\n\n')}\nClick for the rest.` : 'Plan usage: click for details') + (lim ? `\n\nLimit guard: ${lim}` : '');
-  if (usageOpen()) renderUsagePanel();
 }
 
 const usageOpen = () => !$('#usagePanel').hidden;
-function toggleUsage(open = !usageOpen()) {
-  const panel = $('#usagePanel'), btn = $('#vitals');
-  panel.hidden = !open;
-  btn.setAttribute('aria-expanded', String(open));
-  if (open) {
-    panel.style.left = `${btn.offsetLeft}px`;
+let usageAnchor = null;
+function toggleUsage(anchor = null) {
+  const panel = $('#usagePanel');
+  const box = $('#serviceBars');
+  usageAnchor = anchor;
+  panel.hidden = !anchor;
+  box.querySelectorAll('[data-service]').forEach((button) => {
+    button.setAttribute('aria-expanded', String(button.dataset.service === anchor));
+  });
+  if (anchor) {
+    panel.style.left = `${Math.min(box.offsetLeft, Math.max(8, innerWidth - panel.offsetWidth - 8))}px`;
     renderUsagePanel();
   }
 }
-$('#vitals').onclick = (e) => { e.stopPropagation(); toggleUsage(); };
 document.addEventListener('pointerdown', (e) => {
-  if (usageOpen() && !e.target.closest('#usagePanel, #vitals')) toggleUsage(false);
+  if (usageOpen() && !e.target.closest('#usagePanel, #serviceBars')) toggleUsage();
 });
 
 async function pollUsage() {
   try { state.limits = await api.limitGuard(); } catch { /* keep the last */ }
-  try { renderVitals(await api.usage()); } catch { renderVitals(null); }
+  try { state.usage = await api.usage(); } catch { state.usage = null; }
+  renderServiceBars();
+  if (usageOpen()) renderUsagePanel();
+}
+
+let ollamaProbe = null;
+async function pollOllama() {
+  if (document.hidden || ollamaProbe) return;
+  const host = state.settings.ollama_host || null;
+  const probe = {};
+  ollamaProbe = probe;
+  let result;
+  try {
+    result = await api.testOllama(host, true);
+  } catch {
+    result = null;
+  }
+  if (ollamaProbe !== probe) return; // A settings change superseded this result.
+  ollamaProbe = null;
+  const herd = result?.kind?.startsWith('Ollama Herd') || (!result?.ok && state.ollamaConnection?.herd);
+  state.ollamaConnection = { result, herd };
+  renderServiceBars();
 }
 
 // ---------- limit guard (D50) ----------
 // The server pauses agents near the plan's usage limit (a Claude Code hook) and types a resume
 // prompt into each once the limit resets. Here: the queue waits meanwhile, and the state shows.
 
-const AGENT_NAMES = { claude: 'Claude', codex: 'Codex' };
+const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', ollama: 'Ollama' };
 const clock = (sec) => new Date(sec * 1000).toLocaleString([], { weekday: sec - Date.now() / 1000 > 86400 ? 'short' : undefined, hour: 'numeric', minute: '2-digit' });
 
-function limitSummary() {
+function limitSummary(agent) {
   const L = state.limits;
   if (!L) return '';
-  const held = L.holds.map((h) => `${AGENT_NAMES[h.agent] ?? h.agent} ${h.window === 'five_hour' ? '5-hour' : 'weekly'} at ${Math.round(h.used)}%: paused until ${clock(h.until)} (in ${untilText(h.until)})`);
-  const n = L.paused.length;
-  return [...held, n ? `${n} session${n === 1 ? '' : 's'} waiting to resume${L.paused[0] ? ` (next at ${clock(L.paused[0].until)})` : ''}` : ''].filter(Boolean).join('\n');
+  const held = L.holds.filter((h) => !agent || h.agent === agent).map((h) => `${AGENT_NAMES[h.agent] ?? h.agent} ${h.window === 'five_hour' ? '5-hour' : 'weekly'} at ${Math.round(h.used)}%: paused until ${clock(h.until)} (in ${untilText(h.until)})`);
+  const paused = !agent || agent === 'claude' ? L.paused : [];
+  const n = paused.length;
+  return [...held, n ? `${n} session${n === 1 ? '' : 's'} waiting to resume${paused[0] ? ` (next at ${clock(paused[0].until)})` : ''}` : ''].filter(Boolean).join('\n');
 }
 
 function limitPanelHtml() {
@@ -3051,13 +3043,23 @@ async function loadInventory(settings, fresh = false) {
   return inventory;
 }
 const retryAfter = new Map();
-const queueHints = new Map();
-function paintHint(el, h) {
-  if (!el || !h) return;
-  if (el.textContent !== h.text) el.textContent = h.text;
-  el.title = h.title;
-  el.classList.toggle('limit-held', h.limit);
-  el.classList.toggle('waits', h.waits);
+let queueHints = new Map();
+const queuePick = (ref) => state.settings.auto_route ? queueHints.get(prefKey(ref.project_id, ref.item_id))?.pick : '';
+function paintQueueHints() {
+  for (const row of document.querySelectorAll('#queue [data-route-key]')) {
+    const hint = queueHints.get(row.dataset.routeKey);
+    const status = row.querySelector('.route-status');
+    const pick = row.querySelector('.route-pick');
+    const text = hint && hint.auto === state.settings.auto_route ? hint.text : '';
+    if (status.textContent !== text) status.textContent = text;
+    status.title = text ? hint.title || text : '';
+    status.classList.toggle('limit-held', !!text && hint.limit);
+    status.classList.toggle('waits', !!text && hint.waits);
+    if (!pick) continue;
+    const label = hint?.pick ?? '';
+    if (pick.textContent !== label) pick.textContent = label;
+    pick.title = label ? `Auto-router pick: ${label}. Rechecked before start.` : '';
+  }
 }
 function schedulerStatus(label, tone, detail = '') {
   state.scheduler = { label, tone, detail };
@@ -3124,8 +3126,9 @@ async function dispatchQueue() {
   if (settings.auto_route && !paused() && await failOver(settings, snapshot)) return;
   if (!queue.length) return schedulerStatus('Idle', 'idle', 'Queue is empty');
   if (paused()) return schedulerStatus('Paused', 'wait', 'Waiting for the board to settle');
-  if (active && (!active.run || active.squad)) return schedulerStatus('Waiting', 'wait',
-    active.squad ? 'A squad is in the active slot' : 'A task is docked for manual start');
+  const docked = active && (!active.run || active.squad) &&
+    (active.squad ? 'A squad is in the active slot' : 'A task is docked for manual start');
+  if (docked && !settings.auto_route) return schedulerStatus('Waiting', 'wait', docked);
   await loadInventory(settings);
   const [prefs, limits, usage] = await Promise.all([api.getItemPrefs(), api.limitGuard(), settings.auto_route ? api.usage() : null]);
   state.itemPrefs = prefs;
@@ -3139,6 +3142,7 @@ async function dispatchQueue() {
   const ctx = { ...inventory, busy, runningModels, running, affinity, hierarchy: settings.hierarchy, maxActive: settings.max_active, usage, limits, failed: retryAfter, now: Date.now() / 1000 };
   const cands = [];
   const holds = new Set();
+  const hints = new Map();
   for (const [index, ref] of queue.entries()) {
     const card = state.cards.get(ref.project_id);
     const pref = prefOfRef(ref);
@@ -3178,16 +3182,24 @@ async function dispatchQueue() {
     if (hold) holds.add(hold);
     const planned = plan.agent ? plan.agent + ' / ' + (plan.model || 'default') : plan.full ? 'agent cap reached' : 'no agent free yet';
     // G11: remembered per item, so a redraw of the queue (or a paused check) keeps the line until it changes.
-    queueHints.set(prefKey(ref.project_id, ref.item_id), {
-      text: (pick.tier ? pick.tier + ' · ' : '') + (pick.pinned ? 'pinned · ' : '') +
-        (why ? `${why.text} · plan: ${planned}` : pick.full ? `waiting · ${running.size} agents running` : pick.agent ? pick.agent + ' / ' + (pick.model || 'default') : limText || 'waiting for capacity'),
+    const choice = settings.auto_route && card && !ref.squad && plan.agent
+      ? `${AGENT_NAMES[plan.agent] ?? plan.agent} / ${plan.model || 'default'}` : '';
+    const status = why ? why.text + (settings.auto_route ? '' : ` · plan: ${planned}`)
+      : pick.full ? `waiting · ${running.size} agents running`
+      : !pick.agent ? limText || 'waiting for capacity' : settings.auto_route ? docked : planned;
+    hints.set(prefKey(ref.project_id, ref.item_id), {
+      auto: settings.auto_route, pick: choice,
+      text: [pick.tier, pick.pinned && 'pinned', status].filter(Boolean).join(' · '),
       limit: !!limText, waits: !!why,
       title: limText ? 'Held while the limit guard waits for the usage limit to reset'
         : why ? `Waiting: ${why.long ?? why.text}. Planned pick when it starts: ${planned} (rechecked at start against usage and free agents).` : '',
     });
-    paintHint($('#queue [data-qi="' + index + '"] .route'), queueHints.get(prefKey(ref.project_id, ref.item_id)));
     if (!waiting && pick.agent) cands.push({ index, ref, pick, pref, card });
   }
+  if (changed() || settings.auto_route !== state.settings.auto_route) return schedulerStatus('Waiting', 'wait', 'Queue changed during the check');
+  queueHints = hints;
+  paintQueueHints();
+  if (docked) return schedulerStatus('Waiting', 'wait', docked);
   const next = chooseNext(cands, settings.queue_order, { usage: usage ?? (settings.queue_order === 'auto' ? await api.usage() : null), queue });
   if (paused()) return schedulerStatus('Paused', 'wait', 'Waiting for the board to settle');
   if (changed()) return schedulerStatus('Waiting', 'wait', 'Queue changed during the check');
@@ -3215,36 +3227,81 @@ async function dispatchQueue() {
   }
 }
 
-/** D61: one light per provider in the top bar: working (any session busy), error, waiting on you, else idle. */
-function renderAgentLights() {
-  const box = $('#agentLights');
-  if (!box) return;
-  const names = { claude: 'Claude', codex: 'Codex', ollama: 'Ollama' };
-  const out = [];
-  for (const k of Object.keys(names)) {
-    // Ollama runs inside Claude Code or Codex: count them under Ollama only.
-    const mine = state.sessions.filter((s) => (k === 'ollama' ? s.ollama : s.agent === k && !s.ollama) && s.status !== 'stale');
-    if (!mine.length && !(k === 'claude' || state.usage?.[k])) continue;
-    const n = (f) => mine.filter(f).length;
-    const err = n((s) => /err|fail/i.test(s.status)), busy = n((s) => s.status === 'busy'), wait = n((s) => s.status === 'blocked');
-    const st = err ? 'error' : busy ? 'busy' : wait ? 'wait' : 'idle';
-    const word = { error: 'error', busy: 'working', wait: 'waiting on you', idle: 'idle' }[st];
-    const bits = [busy && `${busy} working`, wait && `${wait} waiting on you`, err && `${err} errored`, n((s) => s.status === 'idle') && `${n((s) => s.status === 'idle')} idle`].filter(Boolean);
-    out.push(`<span class="alight ${st}" title="${names[k]}: ${bits.join(', ') || 'no sessions'}"><i></i>${names[k]}<b>${wait ? `<button class="waitlink" data-wait-agent="${k}" title="Show ${wait} item${wait === 1 ? '' : 's'} waiting on you">${word}</button>` : `${word}${busy > 1 ? ' ×' + busy : ''}`}</b></span>`);
-  }
-  const html = out.join('');
-  if (box.dataset.sig !== html) { box.dataset.sig = html; box.innerHTML = html; }
-  box.querySelectorAll('[data-wait-agent]').forEach((button) => button.addEventListener('click', () => {
-    const agent = button.dataset.waitAgent;
-    const session = state.sessions.find((s) => s.status === 'blocked' && (agent === 'ollama' ? s.ollama : s.agent === agent && !s.ollama));
-    const card = session && cardByName(workingIn(session));
-    if (!card) return;
-    if (state.selected?.id !== card.id) board.select(card.id);
-    openModal();
-    state.modalTab = 'agents';
-    renderModal();
-  }));
+const sessionService = (s) => s.ollama ? 'ollama' : s.agent;
+
+function serviceStatuses() {
+  return Object.entries(AGENT_NAMES).map(([key, label]) => {
+    const counts = { busy: 0, wait: 0, error: 0, idle: 0 };
+    for (const s of state.sessions) {
+      if (sessionService(s) !== key) continue;
+      if (s.status === 'blocked') counts.wait++;
+      else if (/err|fail/i.test(s.status)) counts.error++;
+      else if (s.status === 'busy' || s.status === 'idle') counts[s.status]++;
+    }
+    const words = { error: 'error', busy: 'working', wait: 'waiting on you', idle: 'idle' };
+    const tone = Object.keys(words).find((k) => counts[k]) ?? 'idle';
+    const summary = Object.keys(words).filter((k) => counts[k]).map((k) => `${counts[k]} ${words[k]}`).join(' · ');
+    const activity = { tone, label: words[tone] + (counts[tone] > 1 ? ` ×${counts[tone]}` : ''), summary, waiting: counts.wait };
+    const probe = key === 'ollama' ? state.ollamaConnection : null;
+    const r = probe?.result;
+    const connection = key === 'ollama' ? {
+      tone: r?.ok ? 'ok' : r ? 'bad' : 'dim',
+      label: r?.ok ? 'Connected' : r ? 'Unavailable' : probe ? 'Check failed' : 'Checking…',
+      url: r?.url,
+      detail: r?.ok ? `${r.models} model${r.models === 1 ? '' : 's'}` : r?.error,
+    } : null;
+    return { key, name: probe?.herd ? 'Ollama Herd' : label, activity, connection, usage: state.usage?.[key] };
+  });
 }
+
+const activityHtml = (a) => `<span class="alight ${a.tone}" title="${esc(a.summary || 'No active sessions')}"><i aria-hidden="true"></i><b>${a.label}</b></span>`;
+
+function serviceBarsHtml(interactive = false) {
+  return serviceStatuses().map(({ key, name, activity, connection, usage }) => {
+    const w = usage?.five_hour;
+    const pace = usage?.pace?.five_hour;
+    const lim = interactive ? limitSummary(key) : '';
+    const measure = connection ? `<span class="${connection.tone}">${connection.label}</span>`
+      : meterHtml(w, '5H', 'hp', pace);
+    const title = [activity.summary || 'No active sessions', connection ? connection.detail : resetText('five_hour', w),
+      pace && paceText(pace), lim].filter(Boolean).join('\n');
+    const content = `<span class="service-name">${name}</span>${activityHtml(activity)}${measure}${lim ? '<span class="warn" aria-label="Limit guard paused">⏸</span>' : ''}`;
+    const control = interactive
+      ? `<button type="button" class="service-content" data-service="${key}" aria-controls="usagePanel" aria-expanded="${usageAnchor === key}">${content}</button>`
+      : `<div class="service-content">${content}</div>`;
+    const waiting = activity.waiting;
+    return `<div class="service-bar" title="${esc(title)}">${control}${interactive && waiting
+      ? `<button type="button" class="service-wait" data-wait-agent="${key}" title="Show ${waiting} ${name} session${waiting === 1 ? '' : 's'} waiting on you" aria-label="Show ${name} sessions waiting on you">!</button>` : ''}</div>`;
+  }).join('');
+}
+
+function renderServiceBars() {
+  const box = $('#serviceBars');
+  const html = serviceBarsHtml(true);
+  if (box.dataset.sig === html) return;
+  const focused = document.activeElement?.dataset.service;
+  box.dataset.sig = html;
+  box.innerHTML = html;
+  if (focused) box.querySelector(`[data-service="${focused}"]`)?.focus();
+}
+
+$('#serviceBars').onclick = (e) => {
+  const button = e.target.closest('button');
+  if (!button) return;
+  if (button.dataset.service) {
+    toggleUsage(usageAnchor === button.dataset.service ? null : button.dataset.service);
+    if (usageAnchor) $('#usagePanel').querySelector(`[data-agent="${usageAnchor}"]`)?.scrollIntoView({ block: 'nearest' });
+    return;
+  }
+  toggleUsage();
+  const session = state.sessions.find((s) => s.status === 'blocked' && sessionService(s) === button.dataset.waitAgent);
+  const card = session && cardByName(workingIn(session));
+  if (!card) return;
+  if (state.selected?.id !== card.id) board.select(card.id);
+  openModal();
+  state.modalTab = 'agents';
+  renderModal();
+};
 
 async function pollSessionsOnce() {
   // A failed read keeps the last list rather than making every agent vanish.
@@ -3265,7 +3322,7 @@ async function pollSessionsOnce() {
     if (s.status === 'stale') continue; // a dead registry entry: no light
     if (!cur || (RANK[s.status] ?? 0) > (RANK[cur] ?? 0)) live.set(card.id, s.status);
   }
-  renderAgentLights();
+  renderServiceBars();
   await loadQuestions();
   await loadSquad();
   for (const q of state.questions) if (state.cards.has(q.project_id)) live.set(q.project_id, 'blocked');
@@ -3467,10 +3524,10 @@ function renderLeftAgents() {
   renderAgentBadges(card);
 }
 
-function renderModalAgents(focusKey = null) {
+function renderModalAgents() {
   const card = state.selected;
   if (!card) return;
-  renderAgentsInto($('#modalAgents'), card, focusKey);
+  renderAgentsInto($('#modalAgents'), card);
   renderAgentBadges(card);
 }
 
@@ -3539,7 +3596,7 @@ async function releaseClosedRun(pane) {
     }
   }
   const drop = (r) => !sameRef(r, ref);
-  state.console = { ...state.console, queue: c.queue, active: runs[0]?.run?.pane === pane ? null : c.active, also: (c.also ?? []).filter(drop), dispatches: c.dispatches };
+  state.console = { ...c, active: runs[0]?.run?.pane === pane ? null : c.active, also: (c.also ?? []).filter(drop) };
   if (!state.console.active) promoteRun();
   await saveConsole();
   toast(`${nameOf(ref.project_id)} ${id ?? ''}: pane closed with no handoff, card marked blocked`);
@@ -3559,7 +3616,7 @@ onViewEnd((pane) => {
   if (state.modal && state.selected?.id === id) setTimeout(renderModalAgents, 300);
 });
 
-function renderAgentsInto(el, card, focusKey = null) {
+function renderAgentsInto(el, card) {
   if (!el || !card) return;
   const mine = state.sessions.filter((s) => workingIn(s) === card.name || s.project === card.name);
   if (el.hidden) return;
@@ -3578,31 +3635,27 @@ function renderAgentsInto(el, card, focusKey = null) {
   // Each open thread keeps its scroll: pinned to the bottom only if it was there (or is new).
   const scrolls = {};
   el.querySelectorAll('ul.thread[data-sid]').forEach((t) => { scrolls[t.dataset.sid] = t.scrollHeight - t.scrollTop - t.clientHeight < 8 ? null : t.scrollTop; });
-  const termFocus = focusKey ?? focusedTerm(el);
+  const termFocus = focusedTerm(el);
   // `live` false: the same markup with the status left out, to tell a status change (patched
   // in place below) from a real change (redrawn).
   const expanded = mine.find(s => s.session_id === state.openSession) ?? (state.openSession === '' ? null : mine[0]);
   const build = (live) => `<ul class="agents">${mine.map((s) => {
       const status = live ? s.status : '';
-      // Terminal tab (D78): every session with a pane shows its pane view, open until folded;
-      // `live` swaps it for the interactive terminal.
+      // Every session with a pane shows its terminal until folded.
       const inPane = !!s.pane && el.id === 'modalAgents';
       const open = inPane ? !state.paneClosed.has(s.session_id) : s === expanded;
-      const asTerm = inPane && state.liveTerm.get(s.session_id) === s.pane.id;
-      const term = open && asTerm;
+      const term = open && inPane;
       const waiting = s.messages.filter((m) => !m.delivered_at);
       const lastSent = [...s.messages].reverse().find((m) => m.delivered_at);
       return `<li class="ag st-${esc(status)} ${open ? 'open' : ''}" data-sid="${esc(s.session_id)}">
         <div class="head" data-session="${esc(s.session_id)}" title="${esc(s.cwd)}">
           <i class="dot"></i>${agentTag(s)}<span class="nm">${esc(s.name ?? s.id)}</span>
           <span class="st">${esc(statusWord(s, status))}${s.updated && !term ? ` · ${since(s.updated)}` : ''}</span>
-          ${inPane ? `<button class="small" data-live="${esc(s.session_id)}" data-target-pane="${esc(s.pane.id)}" title="${asTerm ? 'Back to the read-only pane view' : 'Type into this session'}">${asTerm ? 'Read only' : 'Enable typing'}</button>
-            <button class="small" data-close-pane="${esc(s.pane.id)}">Close pane</button>` : ''}
+          ${inPane ? `<button class="small" data-close-pane="${esc(s.pane.id)}">Close pane</button>` : ''}
           ${paneButton(s)}
         </div>
         ${workingIn(s) !== card.name ? `<div class="said">working in ${esc(workingIn(s))}</div>` : ''}
-        ${!open ? (lastSaid(s) ? `<div class="said">${esc(lastSaid(s).text)}</div>` : '') : inPane && !asTerm ? `
-          <div data-inpane="${esc(s.session_id)}"></div>` : term ? `
+        ${!open ? (lastSaid(s) ? `<div class="said">${esc(lastSaid(s).text)}</div>` : '') : term ? `
           <div data-term="${esc(el.id)}:${esc(s.pane.id)}" data-tpane="${esc(s.pane.id)}"></div>` : `
           <ul class="thread" data-sid="${esc(s.session_id)}">${thread(s)}</ul>
           ${s.needs ? `<div class="needs">${esc(lastSaid(s).text)}</div>` : ''}
@@ -3634,13 +3687,7 @@ function renderAgentsInto(el, card, focusKey = null) {
   }
   el._html = html;
   el._skeleton = skeleton;
-  el._panes?.forEach((dispose) => dispose());
   el.innerHTML = html;
-  el._panes = [...el.querySelectorAll('[data-inpane]')].map((host) => {
-    const id = host.dataset.inpane, find = () => state.sessions.find((x) => x.session_id === id);
-    const pane = find()?.pane?.id;
-    return mountPane(host, find(), () => { const x = find(); return x?.pane?.id === pane ? x : null; });
-  });
   // A session in a tmux pane is its live terminal (D38): the views survive this redraw.
   mountTerms(el, termFocus);
   sweepTerms();
@@ -3726,28 +3773,13 @@ document.addEventListener('click', (e) => {
       if (!closed) return;
       if (id) shells[id] = false; // don't auto-reopen a deliberately closed shell
       const sid = close.closest('[data-session]')?.dataset.session;
-      if (sid) {
-        state.liveTerm.delete(sid);
-        state.paneClosed.add(sid);
-      }
+      if (sid) state.paneClosed.add(sid);
       if (state.modal) renderModalAgents();
     }).catch(err => toast(String(err))).finally(() => closingPanes.delete(pane));
     return;
   }
-  const live = e.target.closest('[data-live]');
-  if (live) {
-    e.stopPropagation();
-    const id = live.dataset.live;
-    state.paneClosed.delete(id);
-    const target = live.dataset.targetPane;
-    const enable = state.liveTerm.get(id) !== target;
-    if (enable) state.liveTerm.set(id, target);
-    else state.liveTerm.delete(id);
-    renderModalAgents(enable ? `modalAgents:${target}` : null);
-    return;
-  }
   const head = e.target.closest('[data-session]');
-  if (head && head.closest('#modalAgents') && head.querySelector('[data-live]')) {
+  if (head && head.closest('#modalAgents') && head.querySelector('[data-close-pane]')) {
     const id = head.dataset.session;
     state.paneClosed.has(id) ? state.paneClosed.delete(id) : state.paneClosed.add(id);
     renderModalAgents();
@@ -4412,6 +4444,8 @@ function renderSettings() {
           <div class="dim small">Esc always closes panels and clears the selection.</div></section>
       </div>`,
     general: `
+      <h3>Card identity</h3>
+      <button class="small" id="cardIdentity">${cardIdentity() ? esc(creatorLabel(cardIdentity())) : 'Set identity…'}</button>
       <h3>Programs <button class="small" id="depsRecheck" title="Look for them again">Check again</button></h3>
       ${state.deps ? depsList(state.deps) : '<div class="dim small">Checking…</div>'}
       <h3>Projects folder</h3>
@@ -4511,6 +4545,10 @@ function renderSettings() {
       await saveSettings();
     };
   });
+  $('#cardIdentity')?.addEventListener('click', () => editIdentity({
+    title: 'Card identity', creator: cardIdentity(), profile: true,
+    save: (creator) => { saveCardIdentity(creator); renderSettings(); },
+  }));
   $('#tutorialReplay')?.addEventListener('click', () => { closeSettings(); showTutorial(true); });
   if (settingsTab === 'about') wireServerSettings(el, renderSettings, toast);
   if (settingsTab === 'mcp') {
@@ -4566,7 +4604,11 @@ function renderSettings() {
   $('#rootReset')?.addEventListener('click', () => { state.settings.projects_root = null; saveSettings(); renderSettings(); });
   const setOllama = (v) => {
     state.settings.ollama_host = v || null;
-    saveSettings();
+    state.ollamaConnection = null;
+    ollamaProbe = null;
+    renderServiceBars();
+    saveSettings().catch(() => {});
+    pollOllama();
     state.models = { ...state.models, ollama: [] };
     api.agentModels().then((m) => { state.models = m; if (settingsOpen()) renderSettings(); }).catch(() => {});
     renderSettings();
@@ -4814,7 +4856,12 @@ document.addEventListener('keydown', (e) => {
     return;
   }
   const action = keymap(state.settings.keys).get(combo(e));
-  if (usageOpen() && e.key === 'Escape') { toggleUsage(false); return; }
+  if (usageOpen() && e.key === 'Escape') {
+    const trigger = $('#serviceBars').querySelector('[aria-expanded="true"]');
+    toggleUsage();
+    trigger?.focus();
+    return;
+  }
   if (settingsOpen()) {
     if (e.key === 'Escape' || action === 'settings') closeSettings();
     return;
@@ -4913,6 +4960,7 @@ chatView({
 // polls and review rules stay here.
 initPhone({
   state, toast: (m) => toast(m), saveConsole, renderConsole, loadBoard, loadItemPrefs, loadReview, pollSessions,
+  queuePick, serviceBarsHtml, serviceDetailsHtml,
   promoteRun, focusRun, resetReview, reviewTarget, toLead: (pid) => toLead({ project_id: pid }),
   openSettings: () => openSettings(), newProject: () => openNewProject(), openPane: openSessionPane, openScheduler: scheduler.open,
   openBoard: (id) => { phonePick(id); openModal(); },
@@ -5005,6 +5053,10 @@ window.addEventListener('mouseup', (e) => {
   try { showPage(JSON.parse(localStorage.getItem('hotswap.page') || 'null')); } catch { restoring = false; }
   pageShown = null; notePage(); // the restored page is this history entry
   showTutorial().then(firstStartDepsCheck);
+  renderServiceBars();
+  pollOllama();
+  setInterval(pollOllama, 30_000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) pollOllama(); });
   await Promise.all([pollSessions(), pollUsage()]);
   setInterval(pollSessions, 4000);
   setInterval(refreshBoard, 20000);
