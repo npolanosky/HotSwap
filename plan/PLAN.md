@@ -145,7 +145,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D110 limit guard might not be resetting when limits reset, or holds stale entries. review limit guard code and functionality, and add a visual indicator when a task is held due to limit guard
 - [x] D111 regular deploy failed, herd showing as unavailable for some reason. manually deploy current progress.
 - [x] D112 status bars - consolidate usage and working indicators for each service, and add ollama/herd connection status and working status in the same style.
-- [ ] D113 check why ollama wasn't working earlier. it was giving a 502 even though the test in settings said it was working.
+- [x] D113 check why ollama wasn't working earlier. it was giving a 502 even though the test in settings said it was working.
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
