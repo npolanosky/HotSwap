@@ -148,7 +148,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D112 status bars - consolidate usage and working indicators for each service, and add ollama/herd connection status and working status in the same style.
 - [x] D113 check why ollama wasn't working earlier. it was giving a 502 even though the test in settings said it was working.
 - [x] D114 when writing a card, pressing tab should switch from entering title to the add description/model screen
-- [ ] D115 double clicking a completed card should bring up it's history
+- [x] D115 double clicking a completed card should bring up it's history
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
