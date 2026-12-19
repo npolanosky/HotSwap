@@ -122,7 +122,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D86 allow items to have title edited if they are moved out of the queue and back to todo
 - [ ] D87 when selecting a completed card or history item, add a "new linked card" button or something so that I can make further refinements to a previous idea or follow up on a bug. This puts it back in todo but should automatically keep a reference to the previous work so context is preserved.
 - [x] D88 unstick button: add manual delete buttons per session, and make sessions clickable to pull up their single terminal page so I can verify status before manually clearing
-- [ ] D89 add button to filter queue to Open Project or All Projects
+- [x] D89 add button to filter queue to Open Project or All Projects
 - [x] D90 ollama sessions still showing as Codex in multiple places. They should be counted separately and have their own icon and status info/text
 - [x] D91 scheduler - large tasks
 - [ ] D92 Move active projects towards center
