@@ -124,7 +124,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D90 ollama sessions still showing as Codex in multiple places. They should be counted separately and have their own icon and status info/text
 - [x] D91 scheduler - large tasks
 - [x] D92 Move active projects towards center
-- [ ] D93 old projects gather dust
+- [x] D93 old projects gather dust
 - [x] D94 Add prompt/context optimization layer for Ollama
 - [x] D95 Allow manual reassignment of tasks if an agent is struggling or getting stuck
 - [x] D96 Top status bar "waiting on you" message should take me to the items(s) waiting on me.
