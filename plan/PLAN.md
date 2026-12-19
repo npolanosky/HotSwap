@@ -149,18 +149,11 @@ Done when: the open items below are done or consciously dropped.
 - [x] D113 check why ollama wasn't working earlier. it was giving a 502 even though the test in settings said it was working.
 - [x] D114 when writing a card, pressing tab should switch from entering title to the add description/model screen
 - [x] D115 double clicking a completed card should bring up it's history
+- [ ] (review) D116 in the drop-down status page from the top bar, report total number of connected computers (online and offline), RAM, and VRAM in the herd.
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
 - Releases are manual (auto-update off by choice): publish, then Settings › About › Server › Install.
-
-## PRs to upstream
-
-Done when:
-
-- [ ] E1 PR to upstream: fix/kill-group (one commit on upstream main, ready; no PR open yet, checked 2026-12-18)
-- [ ] E2 PR to upstream: hotswap-web (web/, commands.rs split, api.js transport, tools/web/)
-- [ ] E3 PR to upstream: groups + racks (after D4; split 2D and 3D if that reads easier)
 
 ## Mobile UI
 
@@ -175,8 +168,6 @@ Done when:
 
 - [x] G1 commit current progress from finished cards and deploy. Push progress so far to github
 - [x] G2 run documentation update pass and check for stray/outdated verbiage on pages
-- [ ] G3 confirm standalone mac/linux build still work
-- [ ] G4 set up github CI or look into compiling locally if that is allowed
 - [x] G5 opening a card's terminal and pressing close pane doesn't seem to actually close the pane, or at least the card stays active in the Running tab. It should probably go back to todo on a failure or force close with an error symbol/flag so I know something happened and it needs attention
 - [x] G6 when opening a card pane from the console it's not always showing the right session/pane. Pressing Enable Typing brings it up and shows the in process panes where I can usually find it, but our single pane viewer is flawed
 - [x] G7 Ollama needs to be able to run requests standalone, not through Codex; If codex is unavailable or rate limited then local models can't run which defeats the purpose of them.
@@ -211,3 +202,11 @@ Done when:
 - [x] H14 Deploy tasks don't always close their card, especially ollama ones.
 - [x] H15 Ollama needs to be told it can specifically execute all of the commands needed for the basic commit or deploy workflows; It's not running in auto mode now. Research how to do it and implement it or make me a task with directions
 - [x] H16 investigate why sessions keep getting stuck and have "no plan card" marked on them
+- [x] H17 Don't clean/unstick agents who are paused waiting for a limit reset, but don't count them towards the agent limit if another LLM source has usage available; let work progress even if some agents are working on large tasks where I'd rather wait than move them to another agent provider
+
+## Backlog
+
+Done when:
+
+- [ ] I1 confirm standalone mac/linux build still work
+- [ ] I2 set up github CI or look into compiling locally if that is allowed

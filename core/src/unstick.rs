@@ -24,9 +24,6 @@ const FINISHED: i64 = 10 * 60;
 const REVIEW_HOLD: i64 = 60 * 60;
 /// A session that just went idle may still be writing its handoff: [`make_room`] waits this long.
 const SETTLE: i64 = 60;
-/// A session the limit guard paused for a reset further off than this (a weekly window) is not
-/// worth keeping open: it is reported so the owner can switch its card to another provider.
-const LONG_PAUSE: i64 = 3 * 60 * 60;
 
 /// An active card's run, as the checks need it.
 #[derive(Debug, Clone)]
@@ -119,12 +116,7 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[(String, i64)], 
         let pane = s.pane.as_ref().map(|p| p.id.clone());
         let in_review = pane.is_some() && runs.iter().any(|r| r.finished && r.pane == pane);
         let open_run = pane.is_some() && runs.iter().any(|r| !r.finished && r.pane == pane);
-        let hold = paused.iter().find(|(id, _)| *id == s.session_id).map(|(_, until)| *until);
-        let f = if let Some(until) = hold.filter(|u| u - now > LONG_PAUSE) {
-            let hrs = (until - now) / 3600;
-            let why = format!("Session {} is paused for a usage limit that resets in about {hrs} h. Move its card to another provider (Start again with another agent) instead of holding it open.", name(s));
-            find(s, "stuck", &format!("paused for the usage limit, reset in about {hrs} h"), Plan::Owner(why))
-        } else if hold.is_some() {
+        let f = if paused.iter().any(|(id, _)| id == &s.session_id) {
             find(s, "ok", "paused for the usage limit; resumes after the reset", Plan::None)
         } else if matches!(s.status.as_str(), "parked" | "stale") {
             let why = format!("Session {} has no process left ({}). Resume or close it.", name(s), s.status);
@@ -168,12 +160,15 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[(String, i64)], 
             continue;
         }
         // The same run may have moved to another pane: a live session in this project, started with it.
-        let moved = sessions.iter().find_map(|s| {
+        let moved = sessions.iter().find(|s| {
             let near = s.started_at.is_some_and(|ms| (ms / 1000 - r.started).abs() < 60);
             let free = s.pane.as_ref().filter(|x| !runs.iter().any(|o| o.pane.as_ref() == Some(&x.id)));
-            (near && s.project.as_deref() == Some(&r.project)).then_some(free?.id.clone())
+            near && s.project.as_deref() == Some(&r.project) && free.is_some()
         });
-        let (note, plan) = match moved {
+        if moved.is_some_and(|s| paused.iter().any(|(id, _)| id == &s.session_id)) {
+            continue;
+        }
+        let (note, plan) = match moved.and_then(|s| s.pane.as_ref().map(|p| p.id.clone())) {
             Some(m) => ("its pane is gone; the session is in another".into(), Plan::Resync(m)),
             None => {
                 let why = format!("{}: the run's pane {p} is gone and no live session matches. Restart it or close the card.", r.label);
@@ -188,24 +183,26 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[(String, i64)], 
 /// A start that finds its project at the agent limit (H9): close up to `need` of Hot Swap's own
 /// sessions there whose card is handed off and that are idle, longest idle first, skipping the
 /// review hold. Never one with an open card, a waiting message, running subagents or someone
-/// looking at it. Returns how many were closed.
-pub fn make_room(sessions: &[Session], runs: &[RunView], project: &str, need: usize, now: i64) -> usize {
-    spare(sessions, runs, project, now).iter().filter(|p| close_pane(p).is_ok()).take(need).count()
+/// looking at it, or a session waiting for a usage reset. Returns how many were closed.
+pub fn make_room(data: &Path, sessions: &[Session], runs: &[RunView], project: &str, need: usize, now: i64) -> usize {
+    spare(sessions, runs, project, now).iter()
+        .filter(|(pane, id)| !crate::limits::is_paused(data, id) && close_pane(pane).is_ok())
+        .take(need).count()
 }
 
 /// The panes [`make_room`] may close, longest idle first.
-fn spare(sessions: &[Session], runs: &[RunView], project: &str, now: i64) -> Vec<String> {
-    let mut spare: Vec<(i64, String)> = sessions.iter().filter_map(|s| {
+fn spare<'a>(sessions: &'a [Session], runs: &[RunView], project: &str, now: i64) -> Vec<(String, &'a str)> {
+    let mut spare: Vec<_> = sessions.iter().filter_map(|s| {
         let p = s.pane.as_ref()?.id.clone();
         let idle_for = now - secs(&s.updated)?;
         let here = s.working_in.as_deref().or(s.project.as_deref()) == Some(project);
         let open = runs.iter().any(|r| !r.finished && r.pane.as_ref() == Some(&p));
         (here && ours(s) && s.status == "idle" && s.kind == "interactive" && idle_for > SETTLE && !open
             && !s.subagents.is_running() && !s.messages.iter().any(|m| m.delivered_at.is_none()))
-            .then_some((idle_for, p))
+            .then_some((idle_for, p, s.session_id.as_str()))
     }).collect();
-    spare.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
-    spare.into_iter().map(|(_, p)| p).collect()
+    spare.sort_by_key(|(t, _, _)| std::cmp::Reverse(*t));
+    spare.into_iter().map(|(_, p, id)| (p, id)).collect()
 }
 
 /// The cards with a run, as the checks need them (shared by the button and the periodic pass).
@@ -282,6 +279,9 @@ pub fn spawn_declutter(data: std::path::PathBuf, root: std::path::PathBuf) {
 /// Carry out a finding's plan except `Resync` (that edits the console state: the caller does it).
 /// Returns what happened.
 pub fn execute(data: &Path, root: &Path, f: &Finding) -> Option<String> {
+    if f.session_id.as_deref().is_some_and(|id| crate::limits::is_paused(data, id)) {
+        return None;
+    }
     match &f.plan {
         Plan::Nudge(pane) => {
             let store = crate::store::Store::open(data).ok()?;
@@ -359,13 +359,30 @@ mod tests {
     }
 
     #[test]
-    fn long_pause_is_reported_short_pause_is_left() {
+    fn long_and_short_pauses_are_left_alone() {
         let now = crate::store::parse_utc("2026-01-01T12:00:00Z").unwrap();
-        let s = [session("e", "idle", Some("%5"), "2026-01-01T11:59:00Z")];
-        let f = assess(&s, &[], &[("sid-e".into(), now + 2 * 24 * 3600)], now);
-        assert_eq!(f[0].state, "stuck");
-        assert!(matches!(f[0].plan, Plan::Owner(_)));
-        assert_eq!(assess(&s, &[], &[("sid-e".into(), now + 3600)], now)[0].state, "ok");
+        let mut s = session("e", "idle", Some("%5"), "2026-01-01T08:00:00Z");
+        s.name = Some("Hot Swap: p".into());
+        for until in [now - 60, now + 3600, now + 2 * 24 * 3600] {
+            let f = assess(std::slice::from_ref(&s), &[], &[("sid-e".into(), until)], now);
+            assert_eq!((f[0].state, &f[0].plan, f[0].auto), ("ok", &Plan::None, false));
+        }
+    }
+
+    #[test]
+    fn cleanup_rechecks_pauses_recorded_since_the_scan() {
+        let now = crate::store::parse_utc("2026-01-01T12:00:00Z").unwrap();
+        let mut s = session("e", "idle", Some("%5"), "2026-01-01T08:00:00Z");
+        s.name = Some("Hot Swap: p".into());
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let record = dir.join("limit-paused/sid-e.json");
+        let findings = assess(std::slice::from_ref(&s), &[], &[], now);
+        assert!(matches!(findings[0].plan, Plan::Close(_)));
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::fs::write(&record, "{}").unwrap();
+        assert_eq!(execute(&dir, &dir, &findings[0]), None);
+        assert_eq!(make_room(&dir, &[s], &[], "p", 1, now), 0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -454,7 +471,7 @@ mod tests {
         let mut elsewhere = older.clone();
         elsewhere.project = Some("q".into());
         let runs = [review, RunView { project: "p".into(), label: "D9".into(), pane: Some("%33".into()), started: now - 600, finished: false }];
-        assert_eq!(spare(&[cx, fresh, theirs, open, older, elsewhere], &runs, "p", now), ["%34", "%30"]);
+        assert_eq!(spare(&[cx, fresh, theirs, open, older, elsewhere], &runs, "p", now), [("%34".into(), "sid-c"), ("%30".into(), "sid-c")]);
     }
 
     #[test]

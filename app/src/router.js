@@ -63,9 +63,10 @@ function pressure(agent, tier, ctx) {
 // D102. Agents at once, across projects: the owner's cap, else a default that keeps
 // the machine and the providers' windows from being swamped by a long queue.
 export const DEFAULT_MAX_ACTIVE = 4;
-export function full(ctx) {
+export function full(ctx, agent) {
   const max = ctx.maxActive > 0 ? ctx.maxActive : DEFAULT_MAX_ACTIVE;
-  return (ctx.running?.size ?? 0) >= max;
+  const paused = [...(ctx.pausedRuns?.values() ?? [])].filter(a => a === agent).length;
+  return (ctx.running?.size ?? 0) + paused >= max;
 }
 
 // D102. Another run on a provider adds roughly its share of the current burn rate.
@@ -127,10 +128,11 @@ function occupiedModel(ctx, agent, model) {
 
 export function assigned(pref, project, settings, fallback, ctx) {
   const pick = selection(pref, project, settings, fallback);
-  if (full(ctx)) return { full: true };
   const { agent, model } = pick;
+  if (full(ctx, agent)) return { full: true };
   if (!ctx.available.has(agent) || ctx.limits.holds.some(h => h.agent === agent) ||
       occupiedModel(ctx, agent, model) || ctx.failed.has(agent + '/' + model)) return {};
+  if (ctx.pausedRuns?.size && !Number.isFinite(pressure(agent, 0, ctx))) return {};
   if (agent === 'ollama' && !ctx.models.ollama.some(m => !model || m.id === model)) return {};
   return pick;
 }
@@ -152,6 +154,7 @@ export function route(ref, pref, project, ctx) {
   if (full(ctx)) return { tier: tiers[tier], pinned: (pref?.agent || pref?.model ? pref : project)?.agent || null, full: true };
   const pin = pref?.agent || pref?.model ? pref : project;
   const choices = [];
+  let atCap = false;
   // D85: the owner's hierarchy for this tier. A pinned agent is used wherever it sits.
   const row = levels(ctx.hierarchy, tiers[tier]);
   for (const agent of AGENTS) {
@@ -177,23 +180,25 @@ export function route(ref, pref, project, ctx) {
       else if (ctx.affinity?.get(ref.project_id) === agent) score -= 5;
       if (tier === 4 && !/fable|astra|6[.-]3/i.test(model)) score += 25;
       if (agent !== 'ollama' && tier < 2) score += 50;
-      if (Number.isFinite(score)) choices.push({ agent, model, score, level, warm });
+      if (!Number.isFinite(score)) continue;
+      if (full(ctx, agent)) atCap = true;
+      else choices.push({ agent, model, score, level, warm });
     }
   }
   // An earlier level wins whenever one of its agents can start; quota balances within it.
   const best = choices.sort((a, b) => a.level - b.level || a.score - b.score)[0];
   if (best) delete best.level;
   if (best && !best.warm) delete best.warm;
-  return { tier: tiers[tier], ...best, pinned: pin?.agent || pin?.model || null };
+  return { tier: tiers[tier], ...best, ...(!best && atCap ? { full: true } : {}), pinned: pin?.agent || pin?.model || null };
 }
 
 // H10: per project, the agent/model of each finished session the backend says could take a task
 // (`session.warm`, its launch record), when it was launched with the agent's current mode.
-export function warmSessions(sessions, modes = {}) {
+export function warmSessions(sessions, modes = {}, paused = []) {
   const warm = new Map();
   for (const s of sessions) {
     const w = s.warm;
-    if (!w || w.mode !== (modes[w.agent] ?? 'default')) continue;
+    if (!w || paused.some(p => p.session_id === s.session_id) || w.mode !== (modes[w.agent] ?? 'default')) continue;
     if (!warm.has(w.project_id)) warm.set(w.project_id, []);
     warm.get(w.project_id).push({ agent: w.agent, model: w.model ?? '' });
   }
@@ -209,18 +214,21 @@ export function capacity(snapshot, sessions, limits, now, skip = null) {
   const runs = [active, ...also].map(a => skip && a?.project_id === skip.id ? null : a);
   const busy = new Set(), occupied = new Set(), names = new Set(), runningModels = new Map();
   // D102: working agents by pane (or run), so a run and its session count once.
-  const running = new Map();
-  const reserve = (agent, model, key) => {
-    if (key) running.set(key, agent);
+  const running = new Map(), pausedRuns = new Map();
+  const pausedIds = new Set(limits.paused.map(p => p.session_id));
+  const reserve = (agent, model, key, paused = false) => {
+    if (key) (paused ? pausedRuns : running).set(key, agent);
     busy.add(agent);
     if (!runningModels.has(agent)) runningModels.set(agent, new Set());
     runningModels.get(agent).add(model || '');
   };
   for (const s of sessions) {
-    if (!['busy', 'blocked'].includes(s.status)) continue;
+    const paused = pausedIds.has(s.session_id);
+    if (!paused && !['busy', 'blocked'].includes(s.status)) continue;
     if (skip && (s.project === skip.name || s.working_in === skip.name)) continue;
     const owner = runs.find(a => a?.run?.pane && a.run.pane === s.pane?.id);
-    reserve(owner?.run.agent ?? s.agent, owner?.run.model, s.pane?.id ?? s.session_id);
+    reserve(owner?.run.agent ?? (s.ollama ? 'ollama' : s.agent), owner?.run.model, s.pane?.id ?? s.session_id, paused);
+    if (paused) continue;
     names.add(s.project);
     names.add(s.working_in);
   }
@@ -228,7 +236,8 @@ export function capacity(snapshot, sessions, limits, now, skip = null) {
     if (!a?.run) continue;
     const s = a.run.pane && sessions.find(s => s.pane?.id === a.run.pane);
     const since = a.run.sent_back_at ?? a.run.started_at;
-    if (['busy', 'blocked'].includes(s?.status) || limits.paused.some(p => p.session_id === s?.session_id) ||
+    if (s && pausedIds.has(s.session_id)) continue;
+    if (['busy', 'blocked'].includes(s?.status) ||
         (!snapshot.handed_off.includes(index) && now - Date.parse(since) < 60000)) {
       occupied.add(a.project_id);
       reserve(a.run.agent, a.run.model, a.run.pane ?? 'run:' + index);
@@ -236,7 +245,7 @@ export function capacity(snapshot, sessions, limits, now, skip = null) {
       occupied.add(a.project_id);
     }
   }
-  return { busy, occupied, names, runningModels, running };
+  return { busy, occupied, names, runningModels, running, pausedRuns };
 }
 
 // H1: why a queued task waits, naming what it waits behind. `ahead` = earlier queued tasks of

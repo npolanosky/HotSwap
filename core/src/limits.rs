@@ -141,6 +141,24 @@ pub fn list_paused(data: &Path) -> Vec<Paused> {
     out
 }
 
+/// Recheck before acting on a session found in a previous scan.
+pub fn is_paused(data: &Path, session_id: &str) -> bool {
+    crate::inbox::valid_session_id(session_id) && paused_dir(data).join(format!("{session_id}.json")).is_file()
+}
+
+/// Whether the selected provider can use a slot freed by a paused session.
+pub fn can_start(g: &Guard, usage: &AllUsage, agent: &str, at: i64) -> bool {
+    let u = match agent {
+        "claude" => &usage.claude,
+        "codex" => &usage.codex,
+        "ollama" => return true,
+        _ => return false,
+    };
+    let cap = if g.enabled && g.resume_until <= at { g.threshold } else { 100.0 };
+    !u.iter().flat_map(|u| [&u.five_hour, &u.seven_day]).flatten()
+        .any(|w| w.resets_at > at && w.used_percentage >= cap)
+}
+
 fn write_paused(data: &Path, p: &Paused) -> io::Result<()> {
     let dir = paused_dir(data);
     fs::create_dir_all(&dir)?;
@@ -373,6 +391,19 @@ mod tests {
         let g = set(&d, true, 120.0).unwrap();
         assert_eq!(g.threshold, 99.5);
         assert_eq!(load(&d), g);
+    }
+
+    #[test]
+    fn replacement_provider_needs_usage_to_take_a_paused_slot() {
+        let g = Guard::default();
+        let u = AllUsage { claude: Some(one(100.0, 1000)), codex: Some(one(98.0, 2000)) };
+        assert!(!can_start(&g, &u, "claude", 500));
+        assert!(!can_start(&g, &u, "codex", 500));
+        assert!(can_start(&g, &u, "claude", 1000));
+        assert!(can_start(&g, &u, "ollama", 500));
+        let override_guard = Guard { resume_until: 1000, ..g };
+        assert!(!can_start(&override_guard, &u, "claude", 500));
+        assert!(can_start(&override_guard, &u, "codex", 500));
     }
 
     #[test]

@@ -559,7 +559,7 @@ fn deliver_checked(root: &std::path::Path, data: &std::path::Path, session_id: &
     let session = sessions::list(root, 0).into_iter().find(|s| s.session_id == session_id);
     if let Some(pane) = card_pane {
         if !session.as_ref().is_some_and(|s| idle_for_card(s) && s.pane.as_ref().is_some_and(|p| p.id == pane))
-            || hotswap_core::limits::list_paused(data).iter().any(|p| p.session_id == session_id)
+            || hotswap_core::limits::is_paused(data, session_id)
             || !inbox::pending(data, session_id).is_empty() {
             return Err("Agent no longer available. Start a new session or wait for its handoff.".into());
         }
@@ -796,6 +796,9 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     };
     let (root, data) = (app.root.clone(), data_dir(&app)?);
     if let Some(change) = req.reassign.clone() {
+        if change.auto {
+            return Err("Paused sessions wait for their usage limit to reset. Reassign from the console if needed.".into());
+        }
         let old = active.run.clone().ok_or("No run")?;
         let prompt = change.prompt(&old, &prompt);
         let host = app.store.lock().map_err(err)?.state.settings.ollama_host.clone();
@@ -807,14 +810,6 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         }
         let old = active.run.as_ref().unwrap();
         let change = req.reassign.as_ref().unwrap();
-        if change.auto {
-            let card_model = active.item_id.as_ref()
-                .and_then(|id| store.state.item_prefs.get(&format!("{}|{id}", active.project_id)))
-                .and_then(|pref| pref.model.as_deref());
-            if !store.state.settings.allows_auto_model(agent.key(), model.as_deref(), card_model) {
-                return Err("Automatic model eligibility changed".into());
-            }
-        }
         change.stop(&store, &active)?;
         let run = start::start(&dir, &name, active.item_id.as_deref(), &active.label, agent, req.mode,
             &format!("[Hot Swap] {prompt}"), model.as_deref(), host.as_deref())
@@ -831,6 +826,7 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         occupied_panes(&store)
     };
     let send = wanted.as_deref() == Some("send");
+    let session_data = data.clone();
     let mut found = tauri::async_runtime::spawn_blocking(move || {
         if wanted.as_deref() == Some("new") {
             return Ok::<_, String>(None);
@@ -838,6 +834,7 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         hotswap_core::sessions::list(&root, 0)
             .into_iter()
             .filter(idle_for_card)
+            .filter(|s| !hotswap_core::limits::is_paused(&session_data, &s.session_id))
             .filter(|s| s.working_in.as_ref().or(s.project.as_ref()) == Some(&n))
             .find(|s| s.pane.as_ref().is_some_and(|p| !occupied.contains(&p.id)
                 && pane_wanted.as_ref().is_none_or(|id| id == &p.id)))
@@ -872,14 +869,48 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
             return Err("Idle session changed before the hand-over".into());
         }
     }
-    // At a project limit with no warm session to take the task, finished sessions make room.
-    if let (Some(_), Some(max), None) = (&req.route, project.max_agents, &found) {
+    if req.route.is_some() {
+        let data = data.clone();
+        let agent = req.agent.key();
+        let (path, key) = (dir.clone(), active.item_id.clone());
+        tauri::async_runtime::spawn_blocking(move || -> Res<()> {
+            if let Some(key) = key {
+                let item = records::read(&path).items.into_iter().find(|i| format!("{}#{}", i.source, i.id) == key);
+                if item.is_none_or(|i| matches!(i.status, records::Status::Done | records::Status::Review)) {
+                    return Err("Task changed or finished. Check the queue".into());
+                }
+            }
+            if agent != "ollama" && !hotswap_core::limits::can_start(&hotswap_core::limits::load(&data), &hotswap_core::usage::read_all(&data), agent, hotswap_core::store::parse_utc(&now_utc()).unwrap_or_default()) {
+                return Err("Usage limit reached".into());
+            }
+            Ok(())
+        }).await.map_err(err)??;
+    }
+    // At a project limit with no existing session to take the task, finished sessions make room.
+    if let (Some(max), None) = (project.max_agents, &found) {
         let (root, n) = (app.root.clone(), name.clone());
-        let sessions = tauri::async_runtime::spawn_blocking(move || {
-            hotswap_core::sessions::list(&root, 0).into_iter()
+        let (d, agent, routed) = (data.clone(), req.agent.key(), req.route.is_some());
+        let (sessions, counted) = tauri::async_runtime::spawn_blocking(move || {
+            use hotswap_core::{limits, usage};
+            let sessions = hotswap_core::sessions::list(&root, 0).into_iter()
                 .filter(|s| ["busy", "idle", "blocked"].contains(&s.status.as_str()) &&
                     (s.working_in.as_deref() == Some(&n) || s.project.as_deref() == Some(&n)))
-                .collect::<Vec<_>>()
+                .collect::<Vec<_>>();
+            let paused = limits::list_paused(&d);
+            let exempt = sessions.iter().filter(|s| {
+                let provider = if s.ollama { "ollama" } else { s.agent };
+                provider != agent && paused.iter().any(|p| p.session_id == s.session_id)
+            }).count();
+            // Routed starts already passed the provider check. Manual starts keep their normal
+            // limit unless the selected provider can use the paused sessions' slots.
+            let count = if exempt > 0 && !routed && agent != "ollama" &&
+                !limits::can_start(&limits::load(&d), &usage::read_all(&d), agent, hotswap_core::store::parse_utc(&now_utc()).unwrap_or_default())
+            {
+                sessions.len()
+            } else {
+                sessions.len() - exempt
+            };
+            (sessions, count)
         }).await.map_err(err)?;
         let now = hotswap_core::store::parse_utc(&now_utc()).unwrap_or_default();
         let (runs, short) = {
@@ -899,36 +930,23 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
                     }
                 }
             }
-            let short = (sessions.len() + pending + 1).saturating_sub(max as usize);
+            let short = (counted + pending + 1).saturating_sub(max as usize);
             (hotswap_core::unstick::runs_of(&store), short)
         };
         if short > 0 {
             // H9: finished Hot Swap sessions of another agent or model give up their places.
-            let n = name.clone();
+            let (n, d) = (name.clone(), data.clone());
             let freed = tauri::async_runtime::spawn_blocking(move || {
-                hotswap_core::unstick::make_room(&sessions, &runs, &n, short, now)
+                hotswap_core::unstick::make_room(&d, &sessions, &runs, &n, short, now)
             }).await.map_err(err)?;
             if freed < short {
+                if req.route.is_none() {
+                    let running = counted.saturating_sub(freed);
+                    return Err(format!("{name} already has {running} agent{} running (limit {max}, Project settings): finish one first", if running == 1 { "" } else { "s" }));
+                }
                 return Err(format!("{name} at agent limit {max}, waiting for a compatible session"));
             }
         }
-    }
-    if req.route.is_some() {
-        let data = data.clone();
-        let agent = req.agent.key();
-        let (path, key) = (dir.clone(), active.item_id.clone());
-        tauri::async_runtime::spawn_blocking(move || -> Res<()> {
-            if let Some(key) = key {
-                let item = records::read(&path).items.into_iter().find(|i| format!("{}#{}", i.source, i.id) == key);
-                if item.is_none_or(|i| matches!(i.status, records::Status::Done | records::Status::Review)) {
-                    return Err("Task changed or finished. Check the queue".into());
-                }
-            }
-            if agent != "ollama" && hotswap_core::limits::status(&data, &hotswap_core::usage::read_all(&data)).holds.iter().any(|h| h.agent == agent) {
-                return Err("Usage limit reached".into());
-            }
-            Ok(())
-        }).await.map_err(err)??;
     }
     let ollama = {
         let store = app.store.lock().map_err(err)?;
@@ -964,23 +982,6 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
             return Ok(Started { run: None, offer: Some(Offer { session_id: s.session_id, agent: s.agent, name: s.name.unwrap_or(s.id), pane: pane.id, target: pane.target }) });
         }
         (None, _) => {
-            if let Some(max) = project.max_agents.filter(|_| req.route.is_none()) {
-                let (root, n) = (app.root.clone(), name.clone());
-                let runs = hotswap_core::unstick::runs_of(&*app.store.lock().map_err(err)?);
-                let running = tauri::async_runtime::spawn_blocking(move || {
-                    let live: Vec<_> = hotswap_core::sessions::list(&root, 0)
-                        .into_iter()
-                        .filter(|s| ["busy", "idle", "blocked"].contains(&s.status.as_str()) && (s.working_in.as_deref() == Some(n.as_str()) || s.project.as_deref() == Some(n.as_str())))
-                        .collect();
-                    // H9: finished Hot Swap sessions give up their places before the limit refuses.
-                    let now = hotswap_core::store::parse_utc(&hotswap_core::store::now_utc()).unwrap_or_default();
-                    let need = (live.len() + 1).saturating_sub(max as usize);
-                    live.len() - hotswap_core::unstick::make_room(&live, &runs, &n, need, now)
-                }).await.map_err(err)?;
-                if running >= max as usize {
-                    return Err(format!("{name} already has {running} agent{} running (limit {max}, Project settings): finish one first", if running == 1 { "" } else { "s" }));
-                }
-            }
             // A new session's first message gets the prefix the other deliveries add.
             let (n, p) = (name.clone(), format!("[Hot Swap] {prompt}"));
             // Its tmux window and session name say which item it is working on (D82).

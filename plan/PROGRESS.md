@@ -1,5 +1,18 @@
 # Progress
 
+## 2026-12-19 H17 Preserve sessions waiting for usage resets
+
+- Removed automatic reassignment on a usage pause. Unstick, declutter, and starts that need room preserve the paused session and its card. The limit watchdog still handles the reset, and the owner can explicitly reassign from the console.
+- A queued start can use a paused session’s slot at the global and project caps if it uses another provider with capacity. Existing provider and model preferences still apply. A session that resumes working counts toward the caps again.
+- Verification passed with 148 Rust tests, 66 JavaScript tests, and both web and frontend builds. The Node test-count command first used an unsupported option, then passed with the experimental option supported by the installed version. The regression tests used simulated pauses and usage readings.
+- Handoff for Review. Live provider reset behavior and the installed server were outside this verification.
+
+## 2026-12-19 Deploy of 6abe435 (side task)
+
+- Committed the accepted G15 + G16 + G17 work as 6abe435 after checks passed: core + web Rust tests, 68 JS tests, front-end build.
+- Published via tools/web/publish.sh as release 0.7.5+20261219083041.6abe435 (clean tree); auto-update switched the server's `current` symlink to it (latest.json points at the same release).
+- Rollback: switch to the previous release (0.7.5+20261219080812.1d2e3aa) in Settings › About › Server. This log entry is uncommitted.
+
 ## 2026-12-19 G17 Faster kanban status updates
 
 - The open kanban checked the plan on the 20-second board refresh. It now checks every four seconds and checks when the console picks up a handoff for the selected project. The conditional detail request skips history and Git blame when plan records are unchanged. Background reads defer during editing and dragging, and an older response cannot overwrite a newer one.

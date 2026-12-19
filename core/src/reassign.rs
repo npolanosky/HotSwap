@@ -12,16 +12,13 @@ pub struct Reassign {
     pub session: Option<String>,
     pub identity: Option<String>,
     pub note: String,
-    /// D80: switched by Hot Swap after a usage limit, not by the owner.
+    /// Older clients used this flag for automatic takeover. The server rejects those requests.
     #[serde(default)]
     pub auto: bool,
 }
 
 impl Reassign {
     pub fn prompt(&self, old: &Run, prompt: &str) -> String {
-        if self.auto {
-            return format!("{prompt}\n\nTaking over from {}: work in progress from another agent, which stopped at its usage limit. Inspect the working tree and project history, preserve its edits and continue unfinished work.\nNote: {}", old.agent.key(), self.note.trim());
-        }
         format!("{prompt}\n\nTaking over from {}. Inspect the working tree and project history, preserve existing edits and continue unfinished work.\nOwner's reassignment note: {}", old.agent.key(), self.note.trim())
     }
 
@@ -167,15 +164,6 @@ mod tests {
         assert_eq!(run.sent_back_at, None);
         assert_eq!(run.pane.as_deref(), Some("%2"));
         assert_eq!(run.agent, Agent::Codex);
-    }
-
-    #[test]
-    fn automatic_switch_says_it_is_progress_from_another_agent() {
-        let old = task().run.unwrap();
-        let change = Reassign { session: None, identity: None, note: "claude hit its limit".into(), auto: true };
-        let p = change.prompt(&old, "original task");
-        assert!(p.contains("work in progress from another agent") && p.contains("claude hit its limit"));
-        assert!(!p.contains("Owner's"));
     }
 
     #[test]

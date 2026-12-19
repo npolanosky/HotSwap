@@ -124,15 +124,44 @@ test('cold starts, paused panes, a prior handoff and a new handoff on the same p
   }
   sessions[0].status = 'idle';
   limits.paused.push({ session_id: 'id' });
-  assert.ok(check().occupied.has('p'));
+  assert.equal(check().occupied.size, 0);
+  assert.equal(check().pausedRuns.get('%1'), 'ollama');
   limits.paused.pop();
   c.stalled = [];
   c.handed_off.push(1);
   assert.equal((await check()).occupied.size, 0);
   limits.paused.push({ session_id: 'id' });
-  assert.ok((await check()).occupied.has('p'));
+  assert.equal(check().occupied.size, 0);
   sessions[0].status = 'busy';
-  assert.deepEqual((await check()).busy, new Set(['ollama']));
+  assert.deepEqual(check().busy, new Set(['ollama']));
+  assert.equal(check().running.size, 0);
+  assert.equal(check().names.size, 0);
+});
+
+test('H17: another provider can dispatch at the cap while the original pane waits', () => {
+  const c = context();
+  c.maxActive = 1;
+  const a = { project_id: 'p', run: { agent: 'claude', model: 'opus', pane: '%1' } };
+  const ref = { project_id: 'p', label: 'implement search' };
+  const snap = { active: a, also: [], handed_off: [] };
+  const sessions = [{ agent: 'claude', session_id: 'paused', pane: { id: '%1' }, project: 'P', status: 'busy' }];
+  c.limits.paused.push({ session_id: 'paused' });
+  Object.assign(c, capacity(snap, sessions, c.limits, Date.now()));
+  assert.equal(c.occupied.has('p'), false);
+  assert.equal(c.names.has('P'), false);
+  assert.equal(route(ref, {}, {}, c).agent, 'codex');
+  assert.equal(assigned({ agent: 'codex' }, {}, {}, 'claude', c).agent, 'codex');
+  assert.equal(assigned({ agent: 'claude', model: 'sonnet' }, {}, {}, 'claude', c).full, true);
+
+  c.usage.codex = meter(100);
+  c.available.delete('ollama');
+  assert.equal(route(ref, {}, {}, c).agent, undefined);
+  assert.equal(assigned({ agent: 'codex' }, {}, {}, 'claude', c).agent, undefined);
+  c.usage.codex = meter(10);
+  c.limits.paused = [];
+  Object.assign(c, capacity(snap, sessions, c.limits, Date.now()));
+  assert.equal(c.occupied.has('p'), true);
+  assert.equal(route(ref, {}, {}, c).full, true);
 });
 
 test('ordinary queue uses the card, compatible project and per-provider defaults in order', () => {
