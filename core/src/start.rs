@@ -526,7 +526,13 @@ pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: 
         Some(n) => format!("Hot Swap: {n}"),
         None => format!("Hot Swap: {project}"),
     };
-    let cmd = command_with(agent, harness, mode, &name, prompt, model, ollama_host);
+    let mut cmd = command_with(agent, harness, mode, &name, prompt, model, ollama_host);
+    if harness == "codex" {
+        // D75: servers turned off for this project (Claude reads its own list).
+        let off = crate::mcp::codex_launch_args(dir);
+        let at = cmd.iter().position(|a| a == "codex").map_or(1, |i| i + 1);
+        cmd.splice(at..at, off);
+    }
     let dir_s = dir.to_string_lossy();
     let started_at = crate::store::now_utc();
     let base = crate::check::head(dir);

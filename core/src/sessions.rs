@@ -499,8 +499,40 @@ pub fn list(root: &Path, feed_lines: usize) -> Vec<Session> {
     let panes = tmux_panes();
     for s in &mut sessions {
         s.pane = s.pid.and_then(|p| pane_for(p, &panes));
+        // D73: some permission requests never reach the registry's state, so read the screen.
+        if matches!(s.status.as_str(), "busy" | "idle") && s.needs.is_none() {
+            if let Some(p) = &s.pane {
+                if pane_tail(&p.id).is_some_and(|t| permission_prompt(&t)) {
+                    s.status = "blocked".into();
+                    s.needs = Some(PERMISSION_NEEDS.into());
+                }
+            }
+        }
     }
     sessions
+}
+
+/// `needs` text of a session found waiting on a permission prompt (the front end matches it).
+pub const PERMISSION_NEEDS: &str = "permission for a tool call";
+
+/// The last lines of a tmux pane's screen (what is visible now), or None if tmux can't say.
+fn pane_tail(pane_id: &str) -> Option<String> {
+    check_pane(pane_id).ok()?;
+    let out = Command::new("tmux").args(["capture-pane", "-p", "-J", "-t", pane_id]).env_remove("TMUX").output().ok()?;
+    out.status.success().then(|| {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        lines[lines.len().saturating_sub(14)..].join("\n")
+    })
+}
+
+/// Does this screen end in an approval prompt (Claude Code, Codex or the local agent)? A question
+/// phrase plus an answer marker, in the last lines only, so old scrollback can't match.
+fn permission_prompt(tail: &str) -> bool {
+    let t = tail.to_lowercase();
+    let ask = ["do you want to", "would you like to run", "allow this", "allow codex to", "approve this", "run this command?", "make this edit"];
+    let answer = ["1. yes", "yes, and don", "esc to cancel", "(y/n)", "[y/n]", "press enter to confirm", "enter to approve", "y/n/a"];
+    ask.iter().any(|a| t.contains(a)) && answer.iter().any(|a| t.contains(a))
 }
 
 /// Empty if `claude` isn't installed.
@@ -637,6 +669,14 @@ pub fn focus_pane(pane_id: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn permission_prompts_are_found_on_screen() {
+        assert!(super::permission_prompt("Bash command\n  rm -rf x\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n Esc to cancel"));
+        assert!(super::permission_prompt("Would you like to run the following command?\n  1. Yes, proceed (y)\n  Press enter to confirm"));
+        assert!(!super::permission_prompt("I will ask: do you want to continue? Later.\n● Working… (esc to interrupt)"));
+        assert!(!super::permission_prompt(""));
+    }
+
     use super::*;
 
     #[test]

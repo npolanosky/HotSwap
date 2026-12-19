@@ -3,7 +3,7 @@
 // that wraps its cartridges, with its name on a tab along the far edge; a subgroup's area sits
 // inside its group's. Areas follow the carts as they move: membership is the folder, so a cart
 // dragged away stretches its area rather than leaving the group. Tidy packs each group's carts
-// into a block (tidyLayout).
+// into a block (tidyLayout), the most recently active in the middle and the rest around them (D92).
 //
 // Scene code only, like board.js. The board owns one GroupZones and tells it when carts moved.
 import * as THREE from 'three';
@@ -27,6 +27,18 @@ export function groupTree(groupCards) {
 
 const byName = (a, b) => a.toLowerCase().localeCompare(b.toLowerCase());
 
+// D92: the most recently active projects and groups go to the middle, the rest ring outward.
+const stamp = (card) => card?.last_active ?? 0;
+/** Reorder a most-active-first list so a row-major layout puts the first item in the middle and
+ *  the later ones alternately further out on either side. */
+export function middleOut(list) {
+  const n = list.length, mid = (n - 1) / 2;
+  const slots = [...Array(n).keys()].sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid) || a - b);
+  const out = new Array(n);
+  list.forEach((item, i) => { out[slots[i]] = item; });
+  return out;
+}
+
 /** Tidy with groups: a Map cart → [x, z] (centres). Ungrouped carts form one grid; each group a
  *  padded block of its carts and subgroups; everything is shelf-packed around the origin.
  *  `dims`: the board's { W, D, GAP_X, GAP_Z }. `blocks`: optional group key → { w, h } for
@@ -41,16 +53,23 @@ export function tidyLayout(carts, groupCards, dims, blocks = null) {
   const out = new Map();
 
   const grid = (list) => {
-    list.sort((a, b) => byName(a.card.name, b.card.name));
+    list.sort((a, b) => stamp(b.card) - stamp(a.card) || byName(a.card.name, b.card.name));
     const cols = Math.max(1, Math.ceil(Math.sqrt(list.length * 1.5)));
     const rows = Math.ceil(list.length / cols);
+    // Cells nearest the middle go to the most recently active carts.
+    const cells = [...Array(list.length).keys()].sort((a, b) => {
+      const d = (i) => ((i % cols) - (cols - 1) / 2) ** 2 + (Math.floor(i / cols) - (rows - 1) / 2) ** 2;
+      return d(a) - d(b) || a - b;
+    });
     return {
+      active: Math.max(0, ...list.map((c) => stamp(c.card))),
       w: (cols - 1) * GAP_X + W, h: (rows - 1) * GAP_Z + D,
-      place: (x0, z0) => list.forEach((c, i) => out.set(c, [x0 + W / 2 + (i % cols) * GAP_X, z0 + D / 2 + Math.floor(i / cols) * GAP_Z])),
+      place: (x0, z0) => list.forEach((c, i) => { const k = cells[i]; out.set(c, [x0 + W / 2 + (k % cols) * GAP_X, z0 + D / 2 + Math.floor(k / cols) * GAP_Z]); }),
     };
   };
   const pack = (blocks, spacing) => {
     if (!blocks.length) return { w: W, h: D, place: () => {} };
+    blocks = middleOut([...blocks].sort((a, b) => (b.active ?? 0) - (a.active ?? 0)));
     const area = blocks.reduce((s, b) => s + (b.w + spacing) * (b.h + spacing), 0);
     const width = Math.max(...blocks.map((b) => b.w), Math.sqrt(area) * 1.4);
     const rows = [];
@@ -60,6 +79,7 @@ export function tidyLayout(carts, groupCards, dims, blocks = null) {
       row.items.push(b); row.w += spacing + b.w; row.h = Math.max(row.h, b.h);
     }
     return {
+      active: Math.max(0, ...blocks.map((b) => b.active ?? 0)),
       w: Math.max(...rows.map((r) => r.w)),
       h: rows.reduce((s, r) => s + r.h, 0) + spacing * (rows.length - 1),
       place: (x0, z0) => {
@@ -74,13 +94,13 @@ export function tidyLayout(carts, groupCards, dims, blocks = null) {
   };
   const block = (node) => {
     const fixed = blocks?.get(node.key);
-    if (fixed) return { ...fixed, place: (x0, z0) => out.set(node.key, [x0, z0]) };
+    if (fixed) return { ...fixed, active: stamp(node.card), place: (x0, z0) => out.set(node.key, [x0, z0]) };
     const parts = [];
     const own = members.get(node.key);
     if (own.length) parts.push(grid(own));
     for (const k of node.kids.sort((a, b) => byName(a.key, b.key))) parts.push(block(k));
     const inner = pack(parts, ZONE.SPACING);
-    return { w: inner.w + 2 * ZONE.PAD, h: inner.h + 2 * ZONE.PAD + ZONE.LABEL, place: (x0, z0) => inner.place(x0 + ZONE.PAD, z0 + ZONE.PAD + ZONE.LABEL) };
+    return { active: Math.max(inner.active ?? 0, stamp(node.card)), w: inner.w + 2 * ZONE.PAD, h: inner.h + 2 * ZONE.PAD + ZONE.LABEL, place: (x0, z0) => inner.place(x0 + ZONE.PAD, z0 + ZONE.PAD + ZONE.LABEL) };
   };
 
   const top = [];

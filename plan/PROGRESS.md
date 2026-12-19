@@ -1,5 +1,40 @@
 # Progress
 
+## 2026-12-18 G11 Smooth refreshes; scheduler note in the queue stays; constant row height
+
+- Cause (queue note): the scheduler wrote its "waiting · plan: …" line straight into the queue's `.route` element, so any `renderConsole` redraw wiped it until the next full queue check, and every early return of `dispatchQueue` (paused, empty, docked) left it blank.
+- Fix (`main.js`, `style.css`): notes are remembered per item in `queueHints` and painted after every queue redraw (`paintHint`); they change only when the scheduler computes a new one. `.route` is always one line (min-height, ellipsis, full text in the tooltip) so rows keep their height.
+- Cause (interruptions): background redraws (session poll → kanban, questions list, console redraw on a changed queue/run, quiet detail reload, board refresh) only checked some of `drag`/`editing`. New `uiBusy()` (drag in progress or a text field focused) gates all of them; a skipped console redraw sets `state.consoleStale` and runs when idle, and a `focusout` triggers a prompt poll.
+- Tests: JS suite run, front end builds. Not driven in a browser: typing/drag during live refreshes and the one-line row look are unverified.
+- Handoff: ready for Review.
+
+## 2026-12-18 D107 Clicking a user to-do just makes it disappear
+
+- Cause: `ownerRows` wrapped the whole row in a `<label>`, so a click on the title ticked the box and the to-do jumped to the Done column, which read as disappearing. Not reproduced in a browser; this is from reading the code.
+- Fix (`main.js`, `style.css`): the row is a `div`, so only the checkbox ticks (with a tooltip saying what it does); ticking or unticking toasts where the to-do went.
+- Tests: JS suite run, front end builds. Not driven in a browser.
+- Handoff: ready for Review.
+
+
+## 2026-12-18 D106 Remember the page across a refresh; mouse back/forward act inside Hot Swap
+
+- New `app/src/nav.js` (pure: `clean`, `same`, `mouseStep`) and a navigation block in `main.js`. The "page" = sandbox, selected card, kanban window open + its tab, Settings open + its tab. `notePage()` (called from select, open/close modal, `renderModal`, `renderSettings`, open/close Settings, `openSandbox`) pushes a history entry when the page changed and saves it to localStorage `hotswap.page`. At startup, after the board loads, `showPage()` restores it (a card that no longer exists falls back to the board). `popstate` calls `showPage` without recording.
+- Mouse buttons 3/4: `mousedown`/`auxclick` are `preventDefault`ed (so the webview doesn't navigate away) and `mouseup` does `history.go(∓1)`.
+- Tests: JS 54 (3 new in `app/test/nav.test.js`), front end builds. Headless Chromium on a fixture server: Settings › About survived a reload; back/forward walked About → General → closed → General; a synthetic button-3 mouseup stepped back.
+- Not checked: a real mouse's side buttons, the Tauri desktop webview (it may also need its own back-navigation disabled), restoring a card plus open kanban window in a browser (only Settings was driven), camera position is not remembered.
+- Handoff: ready for Review.
+
+## 2026-12-18 D75 MCP servers: one Settings page for every provider, on/off per project
+
+- New `core/src/mcp.rs`: reads Claude Code's user-scope servers (`~/.claude.json`, or `$CLAUDE_CONFIG_DIR`) and Codex's (`codex mcp list --json`) into one provider-neutral list. **Add** copies a server across through the provider's own CLI (`claude mcp add-json -s user` / `codex mcp add`), translating the differences: Claude's `Authorization: Bearer ${VAR}` header ⇄ Codex's `bearer_token_env_var`, Codex's pass-through `env_vars` → `${NAME}` for Claude. What can't be carried is refused with the reason shown (SSE servers, other headers, `${VAR}` env or a working folder going to Codex). Remove per provider. Env and header values never reach the page, only their names.
+- Sign-in: **Check sign-in** runs `claude mcp list` (connected / needs sign-in / failed / not checked, plus claude.ai connectors and plugin servers); Codex's auth comes from its JSON (`bearer`, `oauth`, `not_logged_in`). **Sign in** opens `claude mcp login --no-browser NAME` / `codex mcp login NAME` in a pane of Hot Swap's tmux session, shown in the pane viewer (open the link, paste the redirect back with Enable typing).
+- Per project: Project settings dialog › "MCP servers for runs here" (user servers of both providers plus the repo's `.mcp.json`), saved on each tick. Off = Hot Swap's `<data>/mcp-projects.json` and Claude's own `disabledMcpServers` / `disabledMcpjsonServers` under the project in `~/.claude.json` (the key `/mcp` writes; one-time backup `.claude.json.hotswap-bak`), so Claude honours it in your own sessions too; servers you turned off with `/mcp` show as off. Codex has no per-project setting, so `start()` adds `-c mcp_servers.NAME.enabled=false` to Codex runs (only names Codex has). Ollama's own loop has no MCP client (said on the page).
+- UI: `app/src/mcp.js` (Settings › MCP tab, project dialog section), commands `mcp_overview`, `mcp_copy`, `mcp_remove`, `mcp_login`, `mcp_project`, `mcp_set_project`.
+- Tests: core 124 (4 new: `claude mcp list` parsing, translation both ways, Codex overrides, per-project lists), web 5, JS 51 (3 new), front end builds. Live on a fixture server with sandboxed `CLAUDE_CONFIG_DIR`/`CODEX_HOME`: copies both ways landed in each config, SSE refused with its reason, health check statuses shown (screenshot), project toggle made `claude mcp list` there say "Disabled for this project", `codex_launch_args` gave `-c mcp_servers.api.enabled=false` and Codex reads it as off, sign-in pane printed Cloudflare's OAuth URL (private tmux socket).
+- Slip: the first sign-in test reached the real tmux server (my shell's `$TMUX` beat `TMUX_TMPDIR`) and made a `mcp-login cf` window in the `hotswap` session; it only printed "No MCP server named cf"; I killed that pane (%274). Retested with `TMUX` unset.
+- Not checked: the project dialog section in a browser (only rendered by the unit-tested HTML), a full OAuth round trip, a Codex run actually started with the overrides, a running Claude rewriting `~/.claude.json` over the off list, squad Codex workers (they don't get the overrides: their worktree is another folder). Codex marks `-c` deprecated but honours it.
+- Handoff: ready for Review.
+
 ## 2026-12-18 G5 Closing a run's pane frees the run and flags the card
 
 - Cause: Close pane did kill the tmux pane, but nothing touched the run record or the card's `(doing)` line, so the card stayed in Running until the orphan check noticed.
@@ -618,3 +653,32 @@ Handoff: next is Phase D in PLAN.md. Install the racks release and try it on the
 
 - `store.rs` `QueueRef.par`: parallel-group tag. `main.js` `applyQueueOrder` tags every group of 2+ from the queue-ordering agent; `dispatchQueue` lets items sharing a tag start together in one project (`overlap`), only when no earlier unstarted item of the project is in another group and no limit-guard hold is active. The agent cap and pace checks in `route()` still apply, so completion of running work keeps priority near usage limits.
 - Tests: core 119 ok, JS suite run, front end and web build. Not checked: a live queue with a parallel group; `router.js` untouched (claimed by another run). Not committed.
+
+## 2026-12-18 D109 Scheduler pick order
+
+- New `app/src/order.js` `chooseNext()`: among tasks that can start now, picks by the setting `queue_order` (Settings › General › Agents › "Scheduler picks"): queue order (default), simplest first / most complex first (router `classify` tier), newest / oldest first (plan number in the item id; queue items have no queued-at time), grouped by category (project + id letter prefix, i.e. plan section, in order of first appearance in the queue) or automatic (queue order, simplest first once any plan window is 60% used). The queue itself isn't reordered; ties keep queue order.
+- `store.rs` `Settings.queue_order`; `dispatchQueue` collects all startable candidates instead of taking the first. 5 new JS tests (JS 43, core 119 ok), front end builds.
+- Not checked: the select in a browser or a live queue. "Newest/oldest" is by plan number, so items without a numeric id fall last/first. Not committed.
+
+## 2026-12-18 H3 Near-duplicate check when queueing
+
+- New `app/src/similar.js`: `similarity()` (word overlap of labels, plan id and filler words ignored) and `findSimilar()` (same project, different item, threshold 0.75 against queue, active slot and runs going beside it). `main.js`: queueing one item asks to confirm when it reads almost like a queued/running one; "Add all to queue" skips such items and names them in its toast. Exact same item was already refused.
+- Tests: 2 new JS tests (JS 45), front end builds. Not checked in a browser; 0.75 is a guess, and items from different projects are never compared. Not committed.
+
+## 2026-12-18 D73 Permission prompts call for attention
+
+- Cause: Claude's registry (and Codex's flags) don't always report a permission prompt, so the session stayed "busy"/"idle" and nothing flagged it. `sessions.rs` `list()` now reads the last ~14 non-empty lines of each busy/idle session's tmux pane; a question phrase ("Do you want to…", "Would you like to run…") plus an answer marker ("1. Yes", "Esc to cancel", "(y/n)"…) sets status `blocked` and `needs` = "permission for a tool call". Test: `permission_prompts_are_found_on_screen` (core 120).
+- `main.js` `markPermission()` (also called after each sessions poll and `renderConsole`): adds `perm` to the active slot, the "also running" row and the kanban card of a run whose session is blocked on permission. `style.css`: yellow border/tint and a small bounce every 4 s (off with reduced motion). It counts as "waiting on you" everywhere `blocked` already does (lights, tags).
+- Not checked: against a live permission prompt in a real pane, in a browser, or in the phone UI; the phrase lists are from memory of the prompts' wording and may miss variants. One tmux capture per busy/idle pane per poll is the extra cost. Not committed.
+
+## 2026-12-18 D92 Tidy puts active projects in the centre
+
+- `groups.js`: `tidyLayout` ranks by `card.last_active` (already on every card). Inside a grid the cells nearest the middle go to the most recent carts; blocks (groups, subgroups, the loose grid, racks) are packed in `middleOut()` order, so the group with the newest work (its members' newest, or its own) lands in the middle of its parent and staler ones sit around it. Ties and carts with no activity fall back to name order.
+- Tests: `app/test/groups.test.js` (3; a first strict "nearest the centre" assertion failed because an even-width row has two equally central cells, so it now accepts either). JS 48, front end builds.
+- Not checked: how it looks on a real board (screenshots with the harness), the non-grouped tidy path (`board.js` still sorts by name when no groups exist) or racks' inner order. Not committed.
+
+## 2026-12-18 D86 Edit a card's title after it leaves the queue
+
+- Read the paths: double-click editing (`editCard`, D46) already allows To do and Queued cards, and `toColumn` dequeues and sets Ready, so a card moved out of the queue should edit. I did not reproduce a case where it doesn't (no browser run), so the cause of the original report isn't confirmed. Candidates I ruled out by reading: the dblclick guard (only running/done/review cards are refused) and `records::set_title` (only refuses a moved line).
+- Changes anyway: right-click a To do or Queued card → "Edit text" (the double-click was the only desktop route); `set_item_title` (commands.rs) now refreshes the cached title on the active slot and runs beside it, not only the queue, and the front end reloads the console in those cases too.
+- Tests: JS 48, core ok, web and front end build. Not checked in a browser. Not committed.

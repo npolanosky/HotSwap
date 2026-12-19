@@ -141,6 +141,8 @@ pub struct Settings {
     pub ollama_harness: Option<String>,
     /// Agents working at once across all projects before the queue waits (D102); `None` = the front end's default.
     pub max_active: Option<u32>,
+    /// Which startable queued task the scheduler picks (D109): manual|simple|complex|newest|oldest|category|auto. `None` = queue order.
+    pub queue_order: Option<String>,
     /// Scheduler hierarchy (D85): row (a task tier or `admin`) → levels of agents, best first.
     /// A later level is used only when no agent on an earlier one can start. Empty = defaults.
     pub hierarchy: BTreeMap<String, Vec<Vec<String>>>,
@@ -148,7 +150,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { auto_route: false, theme: "hotswap".into(), sound: true, done_sound: true, camera: None, default_view: None, keys: BTreeMap::new(), agent_modes: BTreeMap::new(), agent_models: BTreeMap::new(), projects_root: None, ollama_host: None, ollama_harness: None, max_active: None, hierarchy: BTreeMap::new() }
+        Settings { auto_route: false, theme: "hotswap".into(), sound: true, done_sound: true, camera: None, default_view: None, keys: BTreeMap::new(), agent_modes: BTreeMap::new(), agent_models: BTreeMap::new(), projects_root: None, ollama_host: None, ollama_harness: None, max_active: None, queue_order: None, hierarchy: BTreeMap::new() }
     }
 }
 

@@ -126,6 +126,13 @@ export const api = {
   limitResumeNow: () => invoke('limit_resume_now'),
   sendMessage: (sessionId, text, agent = null) => invoke('send_message', { sessionId, text, agent }),
   integrationsStatus: () => invoke('integrations_status'),
+  /** D75: MCP servers across providers; `check` runs Claude's (slow) health check. */
+  mcpOverview: (check = false, id = null) => invoke('mcp_overview', { check, id }),
+  mcpCopy: (name, to) => invoke('mcp_copy', { name, to }),
+  mcpRemove: (name, from) => invoke('mcp_remove', { name, from }),
+  mcpLogin: (name, provider) => invoke('mcp_login', { name, provider }),
+  mcpProject: (id) => invoke('mcp_project', { id }),
+  mcpSetProject: (id, name, on) => invoke('mcp_set_project', { id, name, on }),
   installStatusline: () => invoke('install_statusline'),
   installHook: () => invoke('install_hook'),
   inboxHookInstalled: () => invoke('inbox_hook_installed'),

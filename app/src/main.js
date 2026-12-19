@@ -4,6 +4,9 @@ import '@fontsource/audiowide/latin-400.css'; // the title's face, bundled with 
 import { renderMarkdown, inline as inlineMd } from './markdown.js';
 import { schedulerRuns, schedulerView } from './scheduler.js';
 import { chatView } from './chatview.js';
+import { findSimilar } from './similar.js';
+import { chooseNext, ORDERS } from './order.js';
+import { clean as cleanPage, same as samePage, mouseStep } from './nav.js';
 import { route, capacity, preview, selection, assigned, waitReason, DEFAULT_MAX_ACTIVE } from './router.js';
 import { readyAdmin, deployActive, hierarchyHtml, readRow, levels, describe, ROWS } from './hierarchy.js';
 import { projectWaits, waitSignature } from './decisions.js';
@@ -15,6 +18,7 @@ import { showPane, mountPane, confirmPaneClose, onPaneClosed } from './pane.js';
 import { wantMobile, renderMobileList, decorateKanban, setMobileBadge, mobileModal, initBackStack } from './mobile.js';
 import { initPhone, setPhone } from './phone.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
+import { mcpSettingsHtml, wireMcpSettings, mountMcpProject } from './mcp.js';
 import { mountTerms, focusedTerm, sweepTerms, onViewEnd, resetPane } from './term.js';
 import { Board, SHELL_COLORS, DEFAULT_VIEW, TILT } from './board.js';
 import { THEMES, themeById, applyTheme } from './themes.js';
@@ -136,6 +140,7 @@ const board = new Board($('#stage'), {
       renderAll();
       loadDetail();
     }
+    notePage();
   },
   onOpen: (card) => {
     if (card.case) { openSandbox(card.name); return; }
@@ -249,6 +254,7 @@ function openSandbox(name) {
     if (box) board.select(box.id);
   }
   renderAll();
+  notePage();
 }
 
 async function loadBoard() {
@@ -274,10 +280,17 @@ async function loadBoard() {
   }
 }
 
+/** G11: background redraws wait while a drag is under way or a text field has focus, so they
+ *  never eat keystrokes or drop a dragged card. What was skipped is still different from what is
+ *  shown, so the next poll (or the blur below) redraws it. */
+const typing = () => { const e = document.activeElement; return !!e && (e.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=range]), textarea, select, [contenteditable]') ?? false); };
+const uiBusy = () => !!drag || typing();
+document.addEventListener('focusout', () => setTimeout(() => { if (!uiBusy()) pollSessions(); }, 250));
+
 /** Background refresh (D19): commits, plan edits and new folders made outside Hot Swap. Only
  *  the cartridges whose data changed are redrawn; a folder added or removed reloads the board. */
 async function refreshBoard() {
-  if (drag || state.editing || document.hidden || state.touring) return;
+  if (uiBusy() || state.editing || document.hidden || state.touring) return;
   let reply;
   try { reply = await api.board(); } catch { return; }
   const same = (a, b) => JSON.stringify({ ...a, pos: 0, pose: 0 }) === JSON.stringify({ ...b, pos: 0, pose: 0 });
@@ -307,7 +320,7 @@ async function loadDetail(quiet = false) {
   const sameLinks = JSON.stringify(links) === JSON.stringify(state.links);
   state.links = links ?? [];
   if (quiet && sameLinks && JSON.stringify(detail) === JSON.stringify(state.detail)) return;
-  if (quiet && (drag || state.editing || state.adding || state.phaseEdit)) return;
+  if (quiet && (uiBusy() || state.editing || state.adding || state.phaseEdit)) return;
   state.detail = detail;
   renderAll();
 }
@@ -487,8 +500,11 @@ function editProjectSettings(card) {
     <div class="small">Board buttons (next to History and Terminal; each starts an agent on a skill)</div>
     <div class="row"><label class="small"><input type="checkbox" id="psCommit" ${st.commit_button ? 'checked' : ''}> Commit all</label>
       <label class="small"><input type="checkbox" id="psDeploy" ${st.deploy_button ? 'checked' : ''}> Deploy</label></div>
+    <div class="small">MCP servers for runs here <span class="dim">(saved as you tick; Settings › MCP sets them up)</span></div>
+    <div class="dim small" id="psMcp">Reading MCP servers…</div>
     <div class="row"><button value="save" class="primary">Save</button><button value="cancel" formnovalidate>Cancel</button></div></form>`;
   document.body.append(dlg);
+  mountMcpProject(dlg.querySelector('#psMcp'), card.id, toast);
   const agent = dlg.querySelector('#psAgent'), model = dlg.querySelector('#psModel');
   agent.onchange = () => { model.innerHTML = modelOptions(agent.value, ''); };
   dlg.onclose = async () => {
@@ -1101,6 +1117,7 @@ function openModal() {
   $('#modal').setAttribute('aria-hidden', 'false');
   $('#tip').hidden = true;
   renderModal();
+  notePage();
 }
 
 function closeModal() {
@@ -1109,11 +1126,13 @@ function closeModal() {
   mobileModal(false);
   $('#modal').setAttribute('aria-hidden', 'true');
   $('#stage').focus();
+  notePage();
   // Once it has slid away, empty it: its terminal views close (their tmux clients detach).
   setTimeout(() => { if (!state.modal) { $('#modal').innerHTML = ''; sweepTerms(); } }, 250);
 }
 
 function renderModal() {
+  notePage();
   withKept($('#modal'), renderModalNow);
   if (mobileOn()) decorateKanban($('#modal'));
 }
@@ -1128,10 +1147,10 @@ function ownerRows(todos, showPhase) {
   }
   return [...groups].map(([phase, tasks]) => `
     <li class="owner-divider">For you${phase ? ' · ' + esc(phase) : ''}</li>
-    ${tasks.map(t => `<li class="owner-task"><label>
-      <input type="checkbox" data-owner="${esc(t.id)}" ${t.done ? 'checked' : ''}>
+    ${tasks.map(t => `<li class="owner-task"><div>
+      <input type="checkbox" data-owner="${esc(t.id)}" ${t.done ? 'checked' : ''} title="${t.done ? 'Untick to move it back to To do' : 'Tick when done: it moves to Done'}" aria-label="Done">
       <span>${esc(t.title)}${t.item ? `<small class="dim">${esc(t.item)}</small>` : ''}</span>
-    </label></li>`).join('')}`).join('');
+    </div></li>`).join('')}`).join('');
 }
 
 function renderModalNow() {
@@ -1313,6 +1332,8 @@ function renderModalNow() {
       const entries = [];
       if (item) phases.filter((x) => x.source === item.source && x.name !== item.phase).forEach((x) => entries.push([`phase:${x.name}`, `Move to ${short(x.name, 40)}`]));
       if (item && ['Ready', 'Blocked'].includes(item.status)) entries.push(item.status === 'Blocked' ? ['unblock', 'Unblock'] : ['block', 'Mark blocked']);
+      // D86: also in the menu, so editing doesn't depend on knowing to double-click (To do and Queued only).
+      if (item && ['Ready', 'Queued'].includes(columnOf(item, ticketFor(squad, item))) && !card.external) entries.push(['edit', 'Edit text']);
       if (item) entries.push(['pref', prefOf(item) ? 'Description & agent…' : 'Add description & agent…']);
       if (item && mobileOn()) entries.unshift(...mobileCardEntries(item, columnOf(item, ticketFor(squad, item))));
       if (item) entries.push(['delete', 'Delete card']);
@@ -1326,6 +1347,7 @@ function renderModalNow() {
         if (cmd === 'newcard') openAdder(c.dataset.col);
         else if (cmd === 'delete') confirmDelete(item, x, y);
         else if (cmd === 'pref') editItemPref(item);
+        else if (cmd === 'edit') editCard(itemKey(item));
         else if (cmd.startsWith('m:')) mobileCardCmd(cmd.slice(2), item);
         else if (cmd === 'block') changeStatus(item, 'Blocked');
         else if (cmd === 'unblock') changeStatus(item, 'Ready');
@@ -1348,6 +1370,7 @@ function renderModalNow() {
       box.disabled = true;
       try {
         await api.setOwnerDone(card.id, box.dataset.owner, box.checked);
+        toast(box.checked ? 'To-do moved to Done (untick it there to bring it back)' : 'To-do back in To do');
         if (state.selected?.id === card.id) await loadDetail();
       } catch (e) {
         box.checked = !box.checked;
@@ -1838,7 +1861,7 @@ function wireCardEdit(m) {
     if (!save || !item || !text || text === before) { renderModal(); return; }
     try {
       const got = await guard(api.setItemTitle({ project_id: state.selected.id, source: item.source, item_id: item.id, line: item.line, title: text }));
-      if (state.console.queue.some(q => q.project_id === state.selected.id && q.item_id === key)) {
+      if ([...state.console.queue, state.console.active, ...(state.console.also ?? [])].some(q => q?.project_id === state.selected.id && q.item_id === key)) {
         state.console = await api.getConsole();
         renderConsole();
       }
@@ -1897,8 +1920,13 @@ function queueInsert(ref, index = state.console.queue.length) {
   return true;
 }
 
+/** H3: a queued or running task in this project that reads almost the same as `ref`. */
+const similarQueued = (ref) => findSimilar(ref, [...state.console.queue, state.console.active, ...(state.console.also ?? [])]);
+
 function queueAdd(card, item = null) {
-  if (queueInsert(makeRef(card, item))) toast(`Queued: ${card.name}`);
+  const ref = makeRef(card, item), dup = !inConsole(ref) && similarQueued(ref);
+  if (dup && !confirm(`Very similar to a task already in the console:\n\n${dup.label}\n\nQueue "${ref.label}" anyway?`)) return;
+  if (queueInsert(ref)) toast(`Queued: ${card.name}`);
 }
 
 /** D59: queue every To do item of a project, then have a lightweight agent set their order.
@@ -1908,10 +1936,18 @@ async function queueAllOrdered(card) {
   const todo = items().filter((i) => columnOf(i, ticketFor(squadOf(card), i)) === 'Ready');
   if (!todo.length) return toast('No To do items to queue');
   const refs = todo.map((i) => makeRef(card, i));
-  const fresh = refs.filter((r) => !inConsole(r));
+  const added = [];
+  // H3: skip items that read almost the same as one already queued, or as one added just now.
+  const similar = [];
+  const fresh = refs.filter((r) => {
+    if (inConsole(r)) return false;
+    if (similarQueued(r) || findSimilar(r, added)) { similar.push(r); return false; }
+    added.push(r);
+    return true;
+  });
   state.console.queue.push(...fresh);
   if (fresh.length) await saveConsole();
-  toast(`Queued ${fresh.length} item${fresh.length === 1 ? '' : 's'}${fresh.length < todo.length ? `; ${todo.length - fresh.length} already in the console` : ''}`);
+  toast(`Queued ${fresh.length} item${fresh.length === 1 ? '' : 's'}${fresh.length < todo.length ? `; ${todo.length - fresh.length} already in the console${similar.length ? ` (${similar.length} skipped as near-duplicates: ${similar.map((r) => short(r.label, 30)).join(', ')})` : ''}` : ''}`);
   if (fresh.length < 2) return;
   try {
     const inv = await guard(loadInventory(state.settings, true));
@@ -2122,6 +2158,26 @@ async function startFromLeft(card, text, item, btn) {
  *  it redraws on refreshes while a note is half typed. Box contents live in state already. */
 function renderConsole() {
   withKept($('#console'), drawConsole);
+  markPermission();
+}
+
+/** D73: a session stuck on a permission prompt gets a yellow highlight and a small periodic bounce
+ *  on its running card (active slot, "also running" row, kanban card). Set on the DOM directly so
+ *  it survives whichever part redrew. */
+const PERM = /permission|approval/i;
+function permWaiting(ref) {
+  const s = ref?.run?.pane ? state.sessions.find((x) => x.pane?.id === ref.run.pane) : null;
+  return !!s && s.status === 'blocked' && PERM.test(s.needs ?? '');
+}
+function markPermission() {
+  const { active, also = [] } = state.console;
+  $('#active')?.classList.toggle('perm', permWaiting(active));
+  document.querySelectorAll('#also li[data-ai]').forEach((li) => li.classList.toggle('perm', permWaiting(also[+li.dataset.ai])));
+  const waiting = [active, ...also].filter(permWaiting).map((r) => `${r.project_id}|${r.item_id}`);
+  document.querySelectorAll('li.card[data-key]').forEach((li) => {
+    const ref = [active, ...also].find((r) => r?.item_id === li.dataset.key && r.project_id === state.selected?.id);
+    li.classList.toggle('perm', !!ref && waiting.includes(`${ref.project_id}|${ref.item_id}`));
+  });
 }
 
 /** Redraw `root` with `redraw()`, keeping its text boxes as they were: the focused one stays
@@ -2337,13 +2393,14 @@ function drawConsole() {
   const vis = queue.map((r, i) => i).filter((i) => !only || queue[i].project_id === openId);
   $('#queue').innerHTML = vis.length
     ? vis.map((i, n) => { const r = queue[i]; return `<li data-qi="${i}" class="${sel.some((x) => sameRef(x, r)) ? 'sel' : ''}" title="Click to select; select two or more to run them together">
-        <span class="t"><span class="proj">${esc(nameOf(r.project_id))}</span> ${esc(r.label)}<small class="route dim" style="display:block"></small></span>
+        <span class="t"><span class="proj">${esc(nameOf(r.project_id))}</span> ${esc(r.label)}<small class="route dim"></small></span>
         <button class="small" data-act="up" data-i="${i}" ${n === 0 ? 'disabled' : ''} title="Move up">↑</button>
         <button class="small" data-act="down" data-i="${i}" ${n === vis.length - 1 ? 'disabled' : ''} title="Move down">↓</button>
         <button class="small" data-act="dock" data-i="${i}" title="Dock in the active slot">▸</button>
         <button class="small" data-act="drop" data-i="${i}" title="Remove">✕</button>
       </li>`; }).join('')
     : `<li class="empty">${only && queue.length ? 'Nothing queued for this project' : 'Empty'}</li>`;
+  vis.forEach((i) => paintHint($(`#queue [data-qi="${i}"] .route`), queueHints.get(prefKey(queue[i].project_id, queue[i].item_id))));
 
   if (scope) scope.onclick = () => {
     state.queueOpenOnly = !state.queueOpenOnly;
@@ -2951,6 +3008,14 @@ async function loadInventory(settings, fresh = false) {
   return inventory;
 }
 const retryAfter = new Map();
+const queueHints = new Map();
+function paintHint(el, h) {
+  if (!el || !h) return;
+  if (el.textContent !== h.text) el.textContent = h.text;
+  el.title = h.title;
+  el.classList.toggle('limit-held', h.limit);
+  el.classList.toggle('waits', h.waits);
+}
 function schedulerStatus(label, tone, detail = '') {
   state.scheduler = { label, tone, detail };
   scheduler.render();
@@ -3007,8 +3072,9 @@ async function dispatchQueue() {
       state.offer = null;
     }
     state.console = structuredClone(snapshot);
-    renderConsole();
+    state.consoleStale = true;
   }
+  if (state.consoleStale && !uiBusy()) { state.consoleStale = false; renderConsole(); }
   const { active, queue } = snapshot;
   const paused = () => settings.auto_route !== state.settings.auto_route || state.touring || state.advancing || state.savingConsole ||
     state.reviewNote || state.reviewItem || queueSel().length > 1 || state.editing || drag || document.querySelector('dialog[open]:not(.paneView, .schedulerView)');
@@ -3028,7 +3094,7 @@ async function dispatchQueue() {
     !limits.paused.some(p => p.session_id === runState(active).session?.session_id);
   for (const [key, until] of retryAfter) if (until <= Date.now()) retryAfter.delete(key);
   const ctx = { ...inventory, busy, runningModels, running, affinity, hierarchy: settings.hierarchy, maxActive: settings.max_active, usage, limits, failed: retryAfter, now: Date.now() / 1000 };
-  let next;
+  const cands = [];
   const holds = new Set();
   for (const [index, ref] of queue.entries()) {
     const card = state.cards.get(ref.project_id);
@@ -3067,18 +3133,19 @@ async function dispatchQueue() {
       : lim ? `Held by the limit guard until ${clock(lim.until)}`
       : !pick.agent ? 'No eligible agent has capacity' : '';
     if (hold) holds.add(hold);
-    const hint = $('#queue [data-qi="' + index + '"] .route');
-    if (hint) {
-      const planned = plan.agent ? plan.agent + ' / ' + (plan.model || 'default') : plan.full ? 'agent cap reached' : 'no agent free yet';
-      hint.textContent = (pick.tier ? pick.tier + ' · ' : '') + (pick.pinned ? 'pinned · ' : '') +
-        (why ? `${why.text} · plan: ${planned}` : pick.full ? `waiting · ${running.size} agents running` : pick.agent ? pick.agent + ' / ' + (pick.model || 'default') : limText || 'waiting for capacity');
-      hint.classList.toggle('limit-held', !!limText);
-      hint.classList.toggle('waits', !!why);
-      hint.title = limText ? 'Held while the limit guard waits for the usage limit to reset'
-        : why ? `Waiting: ${why.long ?? why.text}. Planned pick when it starts: ${planned} (rechecked at start against usage and free agents).` : '';
-    }
-    if (!next && !waiting && pick.agent) next = { index, pick, pref, card };
+    const planned = plan.agent ? plan.agent + ' / ' + (plan.model || 'default') : plan.full ? 'agent cap reached' : 'no agent free yet';
+    // G11: remembered per item, so a redraw of the queue (or a paused check) keeps the line until it changes.
+    queueHints.set(prefKey(ref.project_id, ref.item_id), {
+      text: (pick.tier ? pick.tier + ' · ' : '') + (pick.pinned ? 'pinned · ' : '') +
+        (why ? `${why.text} · plan: ${planned}` : pick.full ? `waiting · ${running.size} agents running` : pick.agent ? pick.agent + ' / ' + (pick.model || 'default') : limText || 'waiting for capacity'),
+      limit: !!limText, waits: !!why,
+      title: limText ? 'Held while the limit guard waits for the usage limit to reset'
+        : why ? `Waiting: ${why.long ?? why.text}. Planned pick when it starts: ${planned} (rechecked at start against usage and free agents).` : '',
+    });
+    paintHint($('#queue [data-qi="' + index + '"] .route'), queueHints.get(prefKey(ref.project_id, ref.item_id)));
+    if (!waiting && pick.agent) cands.push({ index, ref, pick, pref, card });
   }
+  const next = chooseNext(cands, settings.queue_order, { usage: usage ?? (settings.queue_order === 'auto' ? await api.usage() : null), queue });
   if (paused()) return schedulerStatus('Paused', 'wait', 'Waiting for the board to settle');
   if (changed()) return schedulerStatus('Waiting', 'wait', 'Queue changed during the check');
   if (!next) return schedulerStatus('Waiting', 'wait', [...holds].join(' · '));
@@ -3141,7 +3208,7 @@ async function pollSessionsOnce() {
   const firstLoad = !state.sessionsLoaded;
   let fresh = false;
   try { state.sessions = await api.sessions(); state.sessionsLoaded = fresh = true; } catch { /* keep state.sessions */ }
-  if (fresh && state.modal && state.selected && state.modalTab === 'board' && !state.editing && !state.adding &&
+  if (fresh && state.modal && state.selected && state.modalTab === 'board' && !state.editing && !state.adding && !uiBusy() &&
       (firstLoad || waitSignature(state.modalWaits ?? []) !== waitSignature(projectWaits(state.selected, state.sessions, state.console)))) {
     renderModal();
   }
@@ -3179,11 +3246,11 @@ async function pollSessionsOnce() {
     if (rs.ready && state.readyWas?.round === round && !state.readyWas.ready) doneChime();
     state.readyWas = { round, ready: rs.ready };
     // Redraw only when something shown changed, so a half-typed note survives the refresh.
-    if (runSig(rs) !== state.runSig) renderConsole();
+    if (runSig(rs) !== state.runSig && !uiBusy()) renderConsole();
   } else if (state.console.active) {
     const h = idleHere(state.console.active.project_id);
     const sig = h && `${h.session_id}:${h.status}`;
-    if (sig !== state.hereSig) { state.hereSig = sig; renderConsole(); }
+    if (sig !== state.hereSig && !uiBusy()) { state.hereSig = sig; renderConsole(); }
   }
   // On the main board, a Sandbox case lights up while one of its experiments has an agent.
   if (!state.sandbox) {
@@ -3195,6 +3262,7 @@ async function pollSessionsOnce() {
     }
   }
   board.setLive(live);
+  markPermission();
   renderLeftAgents();
   if (state.modal) renderModalAgents();
   sweepTerms(); // terminals whose panel was redrawn away (a hidden tab, a closed kanban)
@@ -3235,7 +3303,7 @@ async function loadQuestions() {
   const el = $('#questions');
   // Redraw only when the list changes, so a half-typed answer survives the refresh.
   const key = state.questions.map((q) => q.id).join();
-  if (el.dataset.key === key) return;
+  if (el.dataset.key === key || uiBusy()) return;
   el.dataset.key = key;
   const drafts = {};
   el.querySelectorAll('form').forEach((f) => { drafts[f.dataset.q] = f.querySelector('input').value; });
@@ -4252,13 +4320,15 @@ async function saveSettings() {
 }
 
 let settingsTab = 'general';
+let mcpBusy = null; // Settings › MCP: 'work' / 'check' while the provider CLIs run
 let unstickRes = null; // Settings › General: the last Unstick report, or 'busy'
 let capturing = null; // action id waiting for a new key
 
 function renderSettings() {
+  notePage();
   const el = $('#settings');
   const cur = state.settings.theme;
-  const tabs = [['appearance', 'Appearance'], ['keys', 'Keybinds'], ['general', 'General'], ['about', 'About']].filter(([k]) => !(k === 'keys' && mobileOn())); // no keyboard on a phone
+  const tabs = [['appearance', 'Appearance'], ['keys', 'Keybinds'], ['general', 'General'], ['mcp', 'MCP'], ['about', 'About']].filter(([k]) => !(k === 'keys' && mobileOn())); // no keyboard on a phone
   const eff = bindings(state.settings.keys);
   const defaults = Object.fromEntries(ACTIONS.map((a) => [a.id, a.key]));
   const groups = [...new Set(ACTIONS.map((a) => a.group))];
@@ -4310,6 +4380,7 @@ function renderSettings() {
       <h3>Agents</h3>
       <label class="small"><input type="checkbox" id="autoRoute" ${state.settings.auto_route ? 'checked' : ''}> Auto-route queued tasks</label>
       <label class="small">Agents at once, all projects <input id="maxActive" type="number" min="1" max="20" style="width:5em" value="${state.settings.max_active ?? ''}" placeholder="${DEFAULT_MAX_ACTIVE}"></label>
+      <label class="small">Scheduler picks <select id="queueOrder">${ORDERS.map(([k, n, t]) => `<option value="${k}" title="${esc(t)}" ${(state.settings.queue_order ?? 'manual') === k ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
       <div class="dim small">Queued tasks start when capacity opens. Enable automatic selection to choose models by complexity and quota, including cloud providers. Cards assigned to different models can run together. Each agent uses its permissions below.</div>
       <div class="agentmodes">${[['claude', 'Claude'], ['codex', 'Codex'], ['ollama', 'Ollama']].map(([a, label]) => `<span class="small">${label} starts with</span>
         <select data-agentmode="${a}" class="small" aria-label="${label} permissions">${[['default', 'your defaults'], ['auto', 'auto'], ['full', 'full access']].map(([v, l]) => `<option value="${v}" ${modeFor(a) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
@@ -4365,6 +4436,7 @@ function renderSettings() {
       <div class="row"><label><input type="checkbox" id="declutterOn" ${state.declutter ? 'checked' : ''}> Automatically nudge idle runs and tidy finished sessions</label></div>
       <div class="dim small">After 5 idle minutes, sends up to two reminders 5 minutes apart. After another idle interval the run is marked stalled and the queue can continue. Closes only the panes of Hot Swap's own sessions that finished their card and sat idle (10 min; an hour if the card waits in Review). Never one with an unfinished card, one you are looking at, or your own sessions. Off by default.</div>
       ${Array.isArray(unstickRes) ? (unstickRes.length ? `<ul class="unstick">${unstickRes.map((f) => `<li class="${f.state}"><b>${esc(f.label)}</b>${f.project ? ` <span class="dim">${esc(f.project)}</span>` : ''} · ${esc(f.state)}: ${esc(f.note)}${f.done ? ` <span class="dim">→ ${esc(f.done)}</span>` : ''}${f.pane ? ` <button class="small" ${f.session_id ? `data-pane="${esc(f.pane)}" data-sid="${esc(f.session_id)}"` : 'disabled'} title="Open this session's terminal to check it">View</button> <button class="small" data-unstick-del="${esc(f.pane)}" title="Close this session's tmux pane">Delete</button>` : ''}</li>`).join('')}</ul>` : '<div class="dim small">No open sessions.</div>') : ''}`,
+    mcp: mcpSettingsHtml(state.mcp, mcpBusy),
     about: `
       <h3>Paths</h3>
       <dl class="info">
@@ -4398,6 +4470,10 @@ function renderSettings() {
   });
   $('#tutorialReplay')?.addEventListener('click', () => { closeSettings(); showTutorial(true); });
   if (settingsTab === 'about') wireServerSettings(el, renderSettings, toast);
+  if (settingsTab === 'mcp') {
+    wireMcpSettings(el, { get: () => state.mcp, set: (st, busy) => { state.mcp = st; mcpBusy = busy; if (settingsOpen() && settingsTab === 'mcp') renderSettings(); }, toast, guard, showPane });
+    if (!state.mcp && !mcpBusy) loadMcp();
+  }
   // Claude Code connections: the first click arms (and says what it will do), the second does it.
   const armed = (btn, what, run) => btn?.addEventListener('click', async () => {
     if (!btn.dataset.armed) {
@@ -4500,6 +4576,10 @@ function renderSettings() {
     saveSettings();
     renderSettings();
     renderConsole();
+  });
+  $('#queueOrder')?.addEventListener('change', (e) => {
+    state.settings.queue_order = e.target.value === 'manual' ? null : e.target.value;
+    saveSettings();
   });
   $('#maxActive')?.addEventListener('change', (e) => {
     const n = Number(e.target.value);
@@ -4609,13 +4689,20 @@ function openSettings(tab) {
   capturing = null;
   renderSettings();
   $('#settings').hidden = false;
+  notePage();
   recheckDeps().then(() => { if (settingsOpen()) renderSettings(); }).catch(() => {});
   api.declutterAuto().then((v) => { state.declutter = v; if (settingsOpen()) renderSettings(); }).catch(() => {});
   api.integrationsStatus().then((g) => { state.integ = g; if (settingsOpen()) renderSettings(); }).catch(() => {});
   api.agentModels().then((m) => { state.models = m; if (settingsOpen()) renderSettings(); }).catch(() => {});
   api.skillStatus().then((k) => { state.skill = k; if (settingsOpen()) renderSettings(); }).catch(() => {});
 }
-function closeSettings() { capturing = null; $('#settings').hidden = true; $('#stage').focus(); }
+// Settings › MCP: read once per opening of the tab (the provider CLIs take a moment).
+function loadMcp() {
+  mcpBusy = 'work';
+  api.mcpOverview(false).then((st) => { state.mcp = st; }).catch((e) => { toast(String(e)); state.mcp = { servers: [], providers: [], checked: false }; })
+    .finally(() => { mcpBusy = null; if (settingsOpen() && settingsTab === 'mcp') renderSettings(); });
+}
+function closeSettings() { capturing = null; state.mcp = null; $('#settings').hidden = true; $('#stage').focus(); notePage(); }
 document.addEventListener('hotswap:open-settings', (e) => openSettings(e.detail)); // the web update button
 $('#settingsBtn').onclick = () => (settingsOpen() ? closeSettings() : openSettings());
 
@@ -4804,6 +4891,60 @@ function phonePick(id) {
   if (state.selected?.id !== id) { state.selected = state.cards.get(id) ?? null; state.detail = null; loadDetail(); }
 }
 
+// ---------- navigation (D106) ----------
+// The page is remembered in localStorage (restored after a refresh) and walked with history
+// entries, so the mouse's back/forward buttons and the browser's own act inside Hot Swap.
+let pageShown = null;   // last page recorded
+let restoring = true;   // no recording until the startup restore has run
+const pageNow = () => cleanPage({
+  sandbox: state.sandbox, card: state.selected?.id, modal: state.modal, mtab: state.modalTab,
+  settings: settingsOpen(), stab: settingsTab,
+});
+function notePage() {
+  if (restoring) return;
+  const p = pageNow();
+  if (pageShown && samePage(p, pageShown)) return;
+  const first = !pageShown;
+  pageShown = p;
+  try {
+    localStorage.setItem('hotswap.page', JSON.stringify(p));
+    if (first) history.replaceState(p, '');
+    else history.pushState(p, '');
+  } catch { /* storage or history unavailable: just no memory */ }
+}
+/** Go to page `p` (history step or startup), without recording it again. */
+function showPage(p) {
+  p = cleanPage(p);
+  restoring = true;
+  try {
+    if (!p.settings && settingsOpen()) closeSettings();
+    if ((state.sandbox ?? null) !== p.sandbox) openSandbox(p.sandbox);
+    if (p.card && state.cards.has(p.card)) { if (state.selected?.id !== p.card) board.select(p.card); }
+    else { p.card = null; p.modal = false; if (state.selected) board.select(null); }
+    if (p.modal && state.selected) { state.modalTab = p.mtab; if (state.modal) renderModal(); else openModal(); }
+    else if (state.modal) closeModal();
+    if (p.settings) { settingsTab = p.stab; openSettings(); }
+  } finally { restoring = false; }
+  pageShown = pageNow();
+  try { localStorage.setItem('hotswap.page', JSON.stringify(pageShown)); } catch { /* fine */ }
+}
+window.addEventListener('popstate', (e) => { if (e.state) showPage(e.state); });
+// Mouse back/forward: stop the webview navigating away, and step our own history instead.
+const stepMouse = (e) => {
+  const step = mouseStep(e.button);
+  if (!step) return false;
+  e.preventDefault();
+  return true;
+};
+window.addEventListener('mousedown', stepMouse, true);
+window.addEventListener('auxclick', stepMouse, true);
+window.addEventListener('mouseup', (e) => {
+  const step = mouseStep(e.button);
+  if (!step) return;
+  e.preventDefault();
+  history.go(step);
+}, true);
+
 (async () => {
   startWebWatch();
   applyMobile();
@@ -4818,6 +4959,8 @@ function phonePick(id) {
   await loadBoard();
   board.fit(false);
   $('#stage').focus();
+  try { showPage(JSON.parse(localStorage.getItem('hotswap.page') || 'null')); } catch { restoring = false; }
+  pageShown = null; notePage(); // the restored page is this history entry
   showTutorial().then(firstStartDepsCheck);
   await Promise.all([pollSessions(), pollUsage()]);
   setInterval(pollSessions, 4000);

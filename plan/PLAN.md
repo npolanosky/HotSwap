@@ -4,7 +4,7 @@ the owner's fork of Seglectic/HotSwap (`origin` = npolanosky/HotSwap, `upstream`
 run as a website on <machine> at <server-url>. Fork-only files: `plan/`, `CLAUDE.md`
 (leave them out of upstream PRs). Working branch: `web-server`.
 
-Active phase: **Phase D: the owner's customizations and upgrades**
+Active phase: **General Functional Changes**
 Objective: racks feel finished, the desktop build is proven, and the fork's work is in upstreamable PRs
 
 ## Phase A: Web server (archived)
@@ -35,7 +35,7 @@ Done when: groups show as display racks with slots, physics off-rack, and a sett
 - [x] C2 Rack board integration: slots, pull out / put back, rack drag, Tidy, persistence (racks.js)
 - [x] C3 Setting: Groups as Racks / Floor areas (Settings › Appearance › Board)
 
-## Phase D: the owner's customizations and upgrades
+## General Functional Changes
 
 Done when: the open items below are done or consciously dropped.
 
@@ -139,12 +139,13 @@ Done when: the open items below are done or consciously dropped.
 - [x] D103 account for subagents when deciding if a sessions' status is idle. Indicate if it's running subagents, and check if they are idle or running. This better informs if something is stalled/waiting on subagents/waiting on me/running normally in main agent
 - [x] D104 Codex agents failing to report back properly to hotswap on task completion.
 - [x] D105 Highlight items in completed column which have been finished since last commit or deploy.
-- [ ] D106 remember last used page on refresh. capture back and forward mouse buttons so they act inside hotswap
-- [ ] D107 Clicking a user to-do just makes it disappear.
+- [x] D106 remember last used page on refresh. capture back and forward mouse buttons so they act inside hotswap
+- [x] D107 Clicking a user to-do just makes it disappear.
 - [x] D108 Improve complexity estimation and model selection in the to-do stage for the scheduler
 - [x] D109 Add scheduler option to queue tasks from simplest to most complex, most complex to simplest, newest to oldest, oldest to newest, grouped by category, or automatic
 - [x] D110 limit guard might not be resetting when limits reset, or holds stale entries. review limit guard code and functionality, and add a visual indicator when a task is held due to limit guard
 - [x] D111 regular deploy failed, herd showing as unavailable for some reason. manually deploy current progress.
+- [ ] D112 status bars - consolidate usage and working indicators for each service, and add ollama/herd connection status and working status in the same style.
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
@@ -176,6 +177,9 @@ Done when:
 - [x] G6 when opening a card pane from the console it's not always showing the right session/pane. Pressing Enable Typing brings it up and shows the in process panes where I can usually find it, but our single pane viewer is flawed
 - [x] G7 Ollama needs to be able to run requests standalone, not through Codex; If codex is unavailable or rate limited then local models can't run which defeats the purpose of them.
 - [x] G8 clicking Deploy button while it's actively deploying should open the relevant terminal. There should be an X button to abort and close that session out, and it should also be able to be right clicked from the queued column and aborted or viewed.
+- [ ] G9 be able to edit or delete the "for you" tasks similar to other cards.
+- [ ] G10 attachments for cards
+- [ ] (review) G11 various refreshes/updates are not smooth and they interrupt trying to type in text fields or drag cards around very frequently right now. scheduler info in queue also pops up and then disappears while scheduler is working. keep it up until there's a change and maintain constant card height
 
 ## scheduler
 

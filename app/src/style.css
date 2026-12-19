@@ -978,8 +978,8 @@ dialog.paneView .term { min-height: 0; margin: 0; }
   margin-top: 14px; padding: 8px 0 2px; border: 0; border-top: 1px solid var(--accent);
   background: none; color: var(--accent); font-size: 12px; font-weight: 600; overflow-wrap: anywhere;
 }
-.owner-task label { display: flex; gap: 6px; align-items: flex-start; cursor: pointer; width: 100%; font-size: 13px; overflow-wrap: anywhere; }
-.owner-task input { flex: none; accent-color: var(--accent); }
+.owner-task > div { display: flex; gap: 6px; align-items: flex-start; width: 100%; font-size: 13px; overflow-wrap: anywhere; }
+.owner-task input { flex: none; cursor: pointer; accent-color: var(--accent); }
 .owner-task small { display: block; margin-top: 3px; }
 .owner-task input:checked + span { text-decoration: line-through; }
 /* D77: a card held long enough to be picked up; no native callout or selection while touching. */
@@ -1054,3 +1054,20 @@ dialog.chainView::backdrop { background: rgba(0, 0, 0, .5); }
 .cnode.st-Done .cid { color: var(--ok); }
 .cnode.st-gone { opacity: .6; border-style: dashed; }
 .cnode .cun { padding: 0 4px; font-size: 10px; margin-left: 4px; }
+
+/* D73: waiting on a permission prompt: yellow, and a small bounce every few seconds */
+#active.perm, #also li.perm, li.card.perm { border-color: #e6c229 !important; background: color-mix(in srgb, #e6c229 18%, var(--panel2, transparent)) !important; box-shadow: 0 0 0 1px #e6c229; animation: permbounce 4s ease-in-out infinite; }
+@keyframes permbounce { 0%, 88%, 100% { transform: translateY(0); } 92% { transform: translateY(-4px); } 96% { transform: translateY(0); } 98% { transform: translateY(-2px); } }
+@media (prefers-reduced-motion: reduce) { #active.perm, #also li.perm, li.card.perm { animation: none; } }
+
+/* Settings › MCP (D75) */
+table.mcp { border-collapse: collapse; width: 100%; margin: 8px 0; }
+table.mcp th { text-align: left; font-weight: 600; font-size: 12px; color: var(--dim); padding: 4px 6px; border-bottom: 1px solid var(--line); }
+table.mcp td { padding: 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+table.mcp .mcptarget { max-width: 22em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: monospace; }
+.badmark { color: var(--bad); }
+.mcpproj { display: flex; flex-direction: column; gap: 2px; max-height: 10em; overflow: auto; }
+
+/* G11: a queue row keeps one line for the scheduler's note (full text in its tooltip), so rows
+   don't change height as the note appears, changes or goes. */
+#queue .route { display: block; min-height: 1.3em; line-height: 1.3em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

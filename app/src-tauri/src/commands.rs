@@ -1369,6 +1369,49 @@ fn install_hook(app: State<'_, App>) -> Res<hotswap_core::integrations::Integrat
     hotswap_core::integrations::install_hook(&home(), &data).map_err(err)
 }
 
+/// MCP servers of every provider (D75). `check`: also run Claude's health check (slow: it
+/// connects to each server), in the project `id`'s folder when given (trust is per folder).
+#[tauri::command]
+async fn mcp_overview(app: State<'_, App>, check: bool, id: Option<String>) -> Res<hotswap_core::mcp::Overview> {
+    let cwd = match id {
+        Some(id) => Some(app.root.join(&app.store.lock().map_err(err)?.by_id(&id).ok_or("unknown project")?.0)),
+        None => Some(home()),
+    };
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::mcp::overview(&home(), cwd.as_deref().filter(|_| check))).await.map_err(err)
+}
+
+/// Copy a server to `to` (`claude` / `codex`) through that provider's CLI, user scope.
+#[tauri::command]
+async fn mcp_copy(name: String, to: String) -> Res<()> {
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::mcp::copy(&home(), &name, &to)).await.map_err(err)?.map_err(err)
+}
+
+#[tauri::command]
+async fn mcp_remove(name: String, from: String) -> Res<()> {
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::mcp::remove(&name, &from)).await.map_err(err)?.map_err(err)
+}
+
+/// Sign in to a server in a tmux pane (returns its id, for the pane viewer).
+#[tauri::command]
+async fn mcp_login(name: String, provider: String) -> Res<String> {
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::mcp::login_pane(&name, &provider)).await.map_err(err)?.map_err(err)
+}
+
+/// The servers a run in project `id` could get, and which are off there.
+#[tauri::command]
+async fn mcp_project(app: State<'_, App>, id: String) -> Res<hotswap_core::mcp::ProjectMcp> {
+    let dir = app.root.join(&app.store.lock().map_err(err)?.by_id(&id).ok_or("unknown project")?.0);
+    let data = data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::mcp::project(&home(), &data, &dir)).await.map_err(err)
+}
+
+#[tauri::command]
+async fn mcp_set_project(app: State<'_, App>, id: String, name: String, on: bool) -> Res<hotswap_core::mcp::ProjectMcp> {
+    let dir = app.root.join(&app.store.lock().map_err(err)?.by_id(&id).ok_or("unknown project")?.0);
+    let data = data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::mcp::set_project(&home(), &data, &dir, &name, on)).await.map_err(err)?.map_err(err)
+}
+
 /// Plan usage for Claude (status line side file) and Codex (its session logs).
 #[tauri::command]
 fn get_usage(app: State<'_, App>) -> Res<hotswap_core::usage::AllUsage> {
@@ -1794,8 +1837,16 @@ async fn set_item_title(app: State<'_, App>, change: TitleChange) -> Res<records
     let item = records::set_title(&app.root.join(name), &change.source, &change.item_id, change.line, &change.title).map_err(err)?;
     follow_id(&mut store, &change.project_id, &change.source, &change.item_id, &item.id)?;
     let key = format!("{}#{}", item.source, item.id);
-    if let Some(q) = store.state.queue.iter_mut().find(|q| q.project_id == change.project_id && q.item_id.as_ref() == Some(&key)) {
-        q.label = item.title.clone();
+    // Console refs cache the title: refresh wherever this item sits (queue, active slot, runs beside it).
+    let st = &mut store.state;
+    let mut renamed = false;
+    for q in st.queue.iter_mut().chain(st.active.iter_mut()).chain(st.also.iter_mut()) {
+        if q.project_id == change.project_id && q.item_id.as_ref() == Some(&key) {
+            q.label = item.title.clone();
+            renamed = true;
+        }
+    }
+    if renamed {
         store.save().map_err(err)?;
     }
     Ok(item)
