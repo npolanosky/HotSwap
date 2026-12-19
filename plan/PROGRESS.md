@@ -1,5 +1,16 @@
 # Progress
 
+## 2026-12-19 C5 Empty groups drag and tidy
+
+- Floor-area mode: an empty group's area (it is drawn at its own `card.pos`) had no carts to grab, so a press only selected it, and `tidyLayout` never placed it, so Tidy left it where it was, over other groups. Now a press-drag on an empty group's area or tab moves `card.pos` (saved through `onMoved` like a rack's spot; a click still selects). `tidyLayout` gives empty groups a block of their own (`lay.empty`: key → centre), packed with the rest, and `Board.tidy` writes those to `card.pos` and saves them.
+- Test: `groups.test.js` (empty groups get distinct spots clear of carts). JS 67 pass, front end builds. Not checked in a browser (no WebGL screenshot run), so the drag feel and the saved position through the server are untested. Rack mode already handled empty racks via its own blocks. Not committed.
+
+## 2026-12-19 Deploy of 2d44c86 (side task)
+
+- Committed the accepted H14+H15 work as 2d44c86 after checks passed: core + web Rust tests, 66 JS tests, front-end build.
+- Published via tools/web/publish.sh as release 0.7.5+20261219075819.2d44c86; the server's `current` symlink and latest.json point at it (auto-update verified).
+- Rollback: switch to the previous release (0.7.5+20261219074145.9fcd92b) in Settings › About › Server. This log entry is uncommitted.
+
 ## 2026-12-19 H15 Ollama permissions for Commit all and Deploy
 
 - The built-in Ollama runner was receiving Default mode from the project buttons when no mode was saved. These workflows now select Auto in that case and tell the model to use `run_command` for the authorized steps, from inspection through verification and handoff. Auto still asks for commands such as `git push`. The copied Deploy skill now links to the copied Commit all skill.
@@ -903,3 +914,14 @@ Handoff: next is Phase D in PLAN.md. Install the racks release and try it on the
 - Read the paths: double-click editing (`editCard`, D46) already allows To do and Queued cards, and `toColumn` dequeues and sets Ready, so a card moved out of the queue should edit. I did not reproduce a case where it doesn't (no browser run), so the cause of the original report isn't confirmed. Candidates I ruled out by reading: the dblclick guard (only running/done/review cards are refused) and `records::set_title` (only refuses a moved line).
 - Changes anyway: right-click a To do or Queued card → "Edit text" (the double-click was the only desktop route); `set_item_title` (commands.rs) now refreshes the cached title on the active slot and runs beside it, not only the queue, and the front end reloads the console in those cases too.
 - Tests: JS 48, core ok, web and front end build. Not checked in a browser. Not committed.
+
+## 2026-12-19 D115 Double-click a done card opens its history
+
+- `main.js`: the kanban dblclick handler, for a Done card, calls `openCardHistory(key)`: History tab, that card's entries get `histhl` (style.css), first scrolled into view. `state.histFocus` is cleared right after the render.
+- Tests: JS 67 pass, front end builds. Not checked in a browser.
+
+## 2026-12-19 H16 Sessions stuck with "no plan card"
+
+- Cause: `strayAgents` (main.js) accounts for a project's live agents by count (the `(doing)` cards, console panes and running tickets each cover one session; the rest are strays). A run that has handed off moves its card to Review and leaves the console slot, so its session (idle at the prompt, kept up to 60 min for send-back, or indefinitely when "Tidy up automatically" is off, its default) no longer matched anything and appeared as "no plan card" in Running. The count also pairs by order, so a stray can displace a real run's slot.
+- Fix: `phonemodel.handedOff(s, items)`: an idle session named `Hot Swap: <id> …` whose card is in Review or Done is excluded from the strays. Test in `phone.test.js`. JS 68 pass, front end builds.
+- Not done: the idle panes still linger until Unstick or Tidy closes them (Tidy is off by default); side tasks and codex sessions named differently still count by number. Not checked in a browser or against live sessions. Not committed.

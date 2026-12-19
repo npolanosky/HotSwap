@@ -82,3 +82,15 @@ test('status words and ages', () => {
   assert.equal(since(new Date(Date.now() - 3 * 60000).toISOString()), '3m');
   assert.equal(since(Date.now() / 1000 - 7200), '2h');
 });
+
+test('H16 handedOff: an idle session of a card in Review or Done is not a stray', async () => {
+  const { handedOff } = await import('../src/phonemodel.js');
+  const items = [{ id: 'D1', status: 'Review' }, { id: 'D2', status: 'InProgress' }, { id: 'D3', status: 'Done' }];
+  const s = (name, status = 'idle') => ({ name, status });
+  assert.equal(handedOff(s('Hot Swap: D1 thing'), items), true);
+  assert.equal(handedOff(s('Hot Swap: D3 thing'), items), true);
+  assert.equal(handedOff(s('Hot Swap: D2 thing'), items), false); // still running
+  assert.equal(handedOff(s('Hot Swap: D1 thing', 'busy'), items), false);
+  assert.equal(handedOff(s('Hot Swap: myproject'), items), false); // deploy or side task
+  assert.equal(handedOff(s(undefined), items), false);
+});

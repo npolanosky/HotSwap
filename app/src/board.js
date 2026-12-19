@@ -952,6 +952,14 @@ export class Board {
       const racks = this.racks.active() ? this.racks.prepareTidy(animate) : null;
       const lay = tidyLayout(list, [...this.zones.nodes.values()].filter((n) => (this.showHidden || !this.zones.hiddenChain(n)) && this.groupActive(n)).map((n) => n.card), this.dims(), racks);
       let maxZ = 0;
+      const emptied = [];
+      for (const [key, xz] of lay.empty ?? []) {
+        const card = this.zones.nodes.get(key)?.card;
+        if (!card) continue;
+        card.pos = xz; emptied.push({ id: card.id, x: xz[0], z: xz[1], pose: null });
+        maxZ = Math.max(maxZ, xz[1] + D / 2);
+      }
+      if (emptied.length) this.h.onMoved?.(emptied);
       for (const [c, xz] of lay) {
         if (typeof c === 'string') { this.racks.placeTidy(c, xz, animate); maxZ = Math.max(maxZ, xz[1] + racks.get(c).h); continue; }
         spots.set(c, xz); maxZ = Math.max(maxZ, xz[1]);
@@ -1400,7 +1408,16 @@ export class Board {
         this.h.onHover?.(null);
         return;
       }
-      if (zone.tab) { this.h.onGroupPick?.(zone.card, false); return; } // an empty group: just select it
+      if (!add) {
+        // An empty group has no carts to drag: its own spot (card.pos) moves instead.
+        const p = this.floorPoint(), at = zone.card.pos;
+        if (p && at) {
+          this.press = { empty: zone.card, x: e.clientX, y: e.clientY, dragging: false, offset: [at[0] - p.x, at[1] - p.z] };
+          this.h.onHover?.(null);
+          return;
+        }
+      }
+      if (zone.tab) { this.h.onGroupPick?.(zone.card, false); return; } // an empty group without a spot: just select it
     }
     if (e.button === 0 && ((add && !dragGroup) || !cart)) {
       // Left-drag on the table draws a selection box; with Ctrl it adds to the selection.
@@ -1449,6 +1466,13 @@ export class Board {
       }
       const p = pr.dragging && this.floorPoint();
       if (p) { this.racks.moveRack(pr.rack, p.x + pr.offset.x, p.z + pr.offset.z); this.invalidate(); }
+      return;
+    }
+    if (this.press?.empty) {
+      const pr = this.press;
+      if (!pr.dragging && Math.hypot(e.clientX - pr.x, e.clientY - pr.y) > 4) { this.commit(); pr.dragging = true; this.h.onGroupPick?.(pr.empty, false); }
+      const p = pr.dragging && this.floorPoint();
+      if (p) { pr.empty.pos = [p.x + pr.offset[0], p.z + pr.offset[1]]; this.invalidate(true); }
       return;
     }
     if (this.press) {
@@ -1512,6 +1536,13 @@ export class Board {
       this.press = null;
       if (pr.dragging) { this.racks.putDown(pr.rack); this.click(); }
       else this.h.onGroupPick?.(pr.card, false);
+      return;
+    }
+    if (this.press?.empty) {
+      const pr = this.press, [x, z] = pr.empty.pos;
+      this.press = null;
+      if (pr.dragging) { this.h.onMoved?.([{ id: pr.empty.id, x, z, pose: null }]); this.click(); }
+      else this.h.onGroupPick?.(pr.empty, false);
       return;
     }
     if (this.press) {

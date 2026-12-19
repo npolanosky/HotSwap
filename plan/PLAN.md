@@ -207,3 +207,4 @@ Done when:
 - [x] H13 figure out how to set ollama to auto permissions/always allow the actions needed for commit and deploy
 - [x] H14 Deploy tasks don't always close their card, especially ollama ones.
 - [x] H15 Ollama needs to be told it can specifically execute all of the commands needed for the basic commit or deploy workflows; It's not running in auto mode now. Research how to do it and implement it or make me a task with directions
+- [x] H16 investigate why sessions keep getting stuck and have "no plan card" marked on them

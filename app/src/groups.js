@@ -51,6 +51,7 @@ export function tidyLayout(carts, groupCards, dims, blocks = null) {
   const loose = [];
   for (const c of carts) (members.get(c.card.parent) ?? loose).push(c);
   const out = new Map();
+  out.empty = new Map(); // empty group key → [x, z] centre of its stand-in area (zoneRects draws it at card.pos)
 
   const grid = (list) => {
     list.sort((a, b) => stamp(b.card) - stamp(a.card) || byName(a.card.name, b.card.name));
@@ -100,6 +101,8 @@ export function tidyLayout(carts, groupCards, dims, blocks = null) {
     if (own.length) parts.push(grid(own));
     for (const k of node.kids.sort((a, b) => byName(a.key, b.key))) parts.push(block(k));
     const inner = pack(parts, ZONE.SPACING);
+    if (!parts.length) return { active: stamp(node.card), w: inner.w + 2 * ZONE.PAD, h: inner.h + 2 * ZONE.PAD + ZONE.LABEL,
+      place: (x0, z0) => out.empty.set(node.key, [x0 + ZONE.PAD + W / 2, z0 + ZONE.PAD + ZONE.LABEL + D / 2]) };
     return { active: Math.max(inner.active ?? 0, stamp(node.card)), w: inner.w + 2 * ZONE.PAD, h: inner.h + 2 * ZONE.PAD + ZONE.LABEL, place: (x0, z0) => inner.place(x0 + ZONE.PAD, z0 + ZONE.PAD + ZONE.LABEL) };
   };
 

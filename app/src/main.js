@@ -17,6 +17,7 @@ import { reassign } from './reassign.js';
 import { neighbours, tree as linkTree } from './links.js';
 import { stranded, target as failoverTarget, note as failoverNote } from './failover.js';
 import { showPane, confirmPaneClose, onPaneClosed } from './pane.js';
+import { handedOff } from './phonemodel.js';
 import { wantMobile, renderMobileList, decorateKanban, setMobileBadge, mobileModal, initBackStack } from './mobile.js';
 import { initPhone, setPhone } from './phone.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
@@ -822,10 +823,10 @@ function strayAgents(squad, deploy) {
   if (!card || !state.sessionsLoaded) return [];
   const panes = new Set([state.console.active, ...(state.console.also ?? [])].map((r) => r?.run?.pane).filter(Boolean));
   const name = card.name;
-  const live = state.sessions.filter((s) => s.pane && ['busy', 'idle', 'blocked'].includes(s.status) && workingIn(s) === name &&
-    !panes.has(s.pane.id) && !deploy?.finished?.includes(s.session_id));
-  const activeDeploy = deploySessionFor(deploy?.run, live);
   const items = state.detail?.records?.items ?? [];
+  const live = state.sessions.filter((s) => s.pane && ['busy', 'idle', 'blocked'].includes(s.status) && workingIn(s) === name &&
+    !panes.has(s.pane.id) && !deploy?.finished?.includes(s.session_id) && !handedOff(s, items));
+  const activeDeploy = deploySessionFor(deploy?.run, live);
   const loose = items.filter((i) => i.status === 'InProgress' && consoleSpot(i) == null && !ticketFor(squad, i)).length;
   const tickets = (squad?.tickets ?? []).filter((tk) => tk.stage === 'running').length;
   const strays = live.filter(s => s !== activeDeploy).slice(loose + tickets).filter(s => s.status !== 'blocked');

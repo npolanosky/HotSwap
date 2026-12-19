@@ -27,3 +27,16 @@ test('a group with recent work sits more central than a stale one', () => {
   const d = (c) => Math.hypot(...lay.get(c));
   assert.ok(d(carts[1]) < d(carts[0]));
 });
+
+test('tidy gives empty groups their own spot, clear of the other groups', () => {
+  const groups = ['e1', 'e2', 'g'].map((name) => ({ name, parent: null }));
+  const carts = ['a', 'b', 'c'].map((n) => cart(n, 1, 'g'));
+  const lay = tidyLayout(carts, groups, dims);
+  assert.deepEqual([...lay.empty.keys()].sort(), ['e1', 'e2']);
+  const [a, b] = [...lay.empty.values()];
+  assert.ok(Math.abs(a[0] - b[0]) >= 1 || Math.abs(a[1] - b[1]) >= 1);
+  const xs = carts.map((c) => lay.get(c));
+  for (const [x, z] of lay.empty.values()) {
+    assert.ok(xs.every(([cx, cz]) => Math.abs(cx - x) >= 1 || Math.abs(cz - z) >= 1));
+  }
+});

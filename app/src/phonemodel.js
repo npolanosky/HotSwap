@@ -17,6 +17,15 @@ export function runOf(s, con) {
   return s.pane ? runsOf(con).find((r) => r.run.pane === s.pane.id) ?? null : null;
 }
 
+/** H16: an idle session named for a card that has already left Running (handed off to Review,
+ *  or done) is that card's finished run, not a stray "no plan card". Names read `Hot Swap: D82 …`. */
+export function handedOff(s, items) {
+  if (s.status !== 'idle') return false;
+  const id = /^\s*hot swap:\s*(\S+)/i.exec(s.name ?? '')?.[1];
+  const it = id && items.find((i) => i.id === id);
+  return !!it && (it.status === 'Review' || it.status === 'Done');
+}
+
 /** How much a session needs you: waiting on you, then working, idle, parked. Stale ones last. */
 export const NEED = { blocked: 4, busy: 3, idle: 2, parked: 1 };
 
