@@ -138,7 +138,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D102 scheduler should manage number of active agents and balance productivity and task grouping and token consumption/rates of reaching limit.
 - [x] D103 account for subagents when deciding if a sessions' status is idle. Indicate if it's running subagents, and check if they are idle or running. This better informs if something is stalled/waiting on subagents/waiting on me/running normally in main agent
 - [x] D104 Codex agents failing to report back properly to hotswap on task completion.
-- [ ] D105 Highlight items in completed column which have been finished since last commit or deploy.
+- [x] D105 Highlight items in completed column which have been finished since last commit or deploy.
 - [ ] D106 remember last used page on refresh. capture back and forward mouse buttons so they act inside hotswap
 - [ ] D107 Clicking a user to-do just makes it disappear.
 - [ ] D108 Improve complexity estimation and model selection in the to-do stage for the scheduler
