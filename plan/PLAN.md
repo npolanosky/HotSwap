@@ -141,7 +141,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D105 Highlight items in completed column which have been finished since last commit or deploy.
 - [ ] D106 remember last used page on refresh. capture back and forward mouse buttons so they act inside hotswap
 - [ ] D107 Clicking a user to-do just makes it disappear.
-- [ ] D108 Improve complexity estimation and model selection in the to-do stage for the scheduler
+- [x] D108 Improve complexity estimation and model selection in the to-do stage for the scheduler
 - [ ] D109 Add scheduler option to queue tasks from simplest to most complex, most complex to simplest, newest to oldest, oldest to newest, grouped by category, or automatic
 - [x] D110 limit guard might not be resetting when limits reset, or holds stale entries. review limit guard code and functionality, and add a visual indicator when a task is held due to limit guard
 - [x] D111 regular deploy failed, herd showing as unavailable for some reason. manually deploy current progress.
