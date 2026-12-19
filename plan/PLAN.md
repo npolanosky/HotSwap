@@ -35,7 +35,7 @@ Done when: groups show as display racks with slots, physics off-rack, and a sett
 - [x] C2 Rack board integration: slots, pull out / put back, rack drag, Tidy, persistence (racks.js)
 - [x] C3 Setting: Groups as Racks / Floor areas (Settings › Appearance › Board)
 - [x] C4 Racks collide and fall over when tidying.
-- [ ] C5 cannot drag empty groups; empty groups overlap other groups on Tidy
+- [x] C5 cannot drag empty groups; empty groups overlap other groups on Tidy
 
 ## General Functional Changes
 
