@@ -8,7 +8,7 @@ import { findSimilar } from './similar.js';
 import { chooseNext, ORDERS } from './order.js';
 import { clean as cleanPage, same as samePage, mouseStep } from './nav.js';
 import { route, capacity, preview, selection, assigned, waitReason, warmSessions, DEFAULT_MAX_ACTIVE } from './router.js';
-import { readyAdmin, deployActive, hierarchyHtml, readRow, levels, describe, ROWS } from './hierarchy.js';
+import { readyAdmin, updateDeploy, deploySessionFor, hierarchyHtml, readRow, levels, describe, ROWS } from './hierarchy.js';
 import { modelExclusionsHtml } from './model-exclusions.js';
 import { projectWaits, waitSignature } from './decisions.js';
 import { api } from './api.js';
@@ -807,26 +807,43 @@ function ticketCard(tk) {
  *  agent on one item, an agent whose item is no longer `(doing)`. Panes the console started are
  *  matched exactly; each `(doing)` card with no console run or squad ticket, and each running
  *  squad ticket, accounts for one more session (they carry no pane link). The rest get a card. */
-function strayAgents(squad) {
+function strayAgents(squad, deploy) {
   const card = state.selected;
   if (!card || !state.sessionsLoaded) return [];
   const panes = new Set([state.console.active, ...(state.console.also ?? [])].map((r) => r?.run?.pane).filter(Boolean));
   const name = card.name;
-  const live = state.sessions.filter((s) => s.pane && ['busy', 'idle', 'blocked'].includes(s.status) && workingIn(s) === name && !panes.has(s.pane.id));
+  const live = state.sessions.filter((s) => s.pane && ['busy', 'idle', 'blocked'].includes(s.status) && workingIn(s) === name &&
+    !panes.has(s.pane.id) && !deploy?.finished?.includes(s.session_id));
+  const activeDeploy = deploySessionFor(deploy?.run, live);
   const items = state.detail?.records?.items ?? [];
   const loose = items.filter((i) => i.status === 'InProgress' && consoleSpot(i) == null && !ticketFor(squad, i)).length;
   const tickets = (squad?.tickets ?? []).filter((tk) => tk.stage === 'running').length;
-  return live.slice(Math.min(live.length, loose + tickets)).filter(s => s.status !== 'blocked');
+  const strays = live.filter(s => s !== activeDeploy).slice(loose + tickets).filter(s => s.status !== 'blocked');
+  return activeDeploy && activeDeploy.status !== 'blocked' ? [activeDeploy, ...strays] : strays;
 }
 
 // Track the launched pane. Other idle agents can outlive a failed deploy.
 const deployRec = () => { try { return JSON.parse(localStorage.getItem('hotswap.deploys') || '{}'); } catch { return {}; } };
-function deployRunning(card) {
-  const rec = deployRec()[card?.id];
-  if (!rec) return false;
-  if (!state.sessionsLoaded || deployActive(rec, state.sessions, Date.now())) return true;
-  const r = deployRec(); delete r[card.id]; localStorage.setItem('hotswap.deploys', JSON.stringify(r));
-  return false;
+function saveDeploy(card, entry) {
+  localStorage.setItem('hotswap.deploys', JSON.stringify({ ...deployRec(), [card.id]: entry }));
+}
+
+function deployState(card) {
+  const entry = deployRec()[card?.id];
+  if (!entry) return {};
+  // Migrate the old pane/time record on its next update.
+  const current = entry.finished ? entry : { run: entry, finished: [] };
+  if (!state.sessionsLoaded) return current;
+  const history = state.selected?.id === card.id ? state.detail?.history : undefined;
+  const updated = updateDeploy(current, state.sessions, Date.now(), history, state.questions);
+  if (updated !== current) saveDeploy(card, updated);
+  return updated;
+}
+const deployRunning = card => !!deployState(card).run;
+
+function deploySignature(deploy) {
+  const session = deploySessionFor(deploy.run, state.sessions);
+  return JSON.stringify([!!deploy.run, session?.session_id, session?.status, deploy.finished]);
 }
 
 /** Start an agent on Commit all or Deploy (D41); Deploy is tracked so its card shows it running. */
@@ -836,13 +853,13 @@ async function launchSkill(card, deploy) {
   const pick = await guard(readyAdmin(state.settings.hierarchy, { ...inv, ollamaModel: modelFor('ollama') }, prefer, api.ollamaReady));
   if (!pick) return toast('No enabled provider is ready for this task. Check the scheduler hierarchy and model server.');
   const { agent, model } = pick;
-  const started = await guard(api.startSide({ project_id: card.id, agent, model: model || null, track: deploy, mode: modeFor(agent), objective: deploy
+  const started = await guard(api.startSide({ project_id: card.id, agent, model: model || null, track: deploy, workflow: deploy ? 'deploy' : 'commit', mode: modeFor(agent), objective: deploy
     ? 'Deploy this project: commit any uncommitted work first, then follow the hotswap-deploy skill (if you do not have it, read {deploy_skill}).'
     : 'Commit all the uncommitted work in this project: follow the hotswap-commit-all skill (if you do not have it, read {commit_skill}). Do not push.' }));
   toast((pick.localFailed ? 'Ollama inference unavailable. ' : '') + (started.message ?? started));
   if (deploy) {
-    const record = { pane: started.pane, at: Date.now() };
-    localStorage.setItem('hotswap.deploys', JSON.stringify({ ...deployRec(), [card.id]: record }));
+    const finished = deployState(card).finished ?? [];
+    saveDeploy(card, { run: { pane: started.pane, item: started.item, at: Date.now() }, finished });
     renderModal();
   }
   setTimeout(pollSessions, 2500);
@@ -864,14 +881,13 @@ async function deployAfterAccept(projectId, itemKey) {
   } catch (e) { toast(`Deploy after complete failed: ${e}`); }
 }
 
-function deployBtn(card) {
-  const run = deployRunning(card);
+function deployBtn(run) {
   // While deploying, the button opens the deploy's terminal and the X aborts it (G8).
   const main = `<button class="act${run ? ' running' : ''}" data-act="deploy" title="${run ? 'Deploying: click to open its terminal' : 'An agent commits the uncommitted work, then deploys the project the way its docs say, following the hotswap-deploy skill'}">${run ? '<span class="spin"></span>Deploying…' : 'Deploy'}</button>`;
   return run ? `${main}<button class="act" data-deploy-abort title="Abort the deploy and close its session">✕</button>` : main;
 }
 
-const deploySession = (card) => { const pane = deployRec()[card?.id]?.pane; return pane ? state.sessions.find((s) => s.pane?.id === pane) ?? null : null; };
+const deploySession = card => deploySessionFor(deployState(card).run, state.sessions);
 function viewDeploy(card) {
   const s = deploySession(card);
   if (s) openSessionPane(s.session_id, s.pane.id); else toast('The deploy session is still starting');
@@ -880,8 +896,9 @@ async function abortDeploy(card) {
   const s = deploySession(card);
   if (!s) { toast('The deploy session is still starting'); return; }
   try {
-    if (!(await confirmPaneClose(s.pane.id, () => !!deploySession(card)))) return;
-    const r = deployRec(); delete r[card.id]; localStorage.setItem('hotswap.deploys', JSON.stringify(r));
+    if (!(await confirmPaneClose(s.pane.id, () => deploySession(card)?.session_id === s.session_id))) return;
+    const { run, finished } = deployState(card);
+    if (run?.sessionId === s.session_id) saveDeploy(card, { run: null, finished: [...finished, s.session_id] });
     toast('Deploy aborted');
     if (state.modal) renderModal();
     setTimeout(pollSessions, 1000);
@@ -1216,6 +1233,9 @@ function renderModalNow() {
   if (state.phaseFilter === 'archived' && !archived.length) state.phaseFilter = 'active';
   const filter = state.phaseFilter === 'active' && !p ? 'all' : state.phaseFilter;
   state.modalWaits = projectWaits(card, state.sessions, state.console);
+  const deploy = deployState(card);
+  const deployAgent = deploySessionFor(deploy.run, state.sessions);
+  state.modalDeploy = deploySignature(deploy);
   const squad = squadOf(card);
   // Decisions remain visible across phase filters. A missing or retired item
   // leaves its waiting session a standalone card instead of hiding the prompt.
@@ -1239,7 +1259,7 @@ function renderModalNow() {
     // Queued is in line order: the active slot first, then the queue.
     if (status === 'Queued') list.sort((a, b) => (consoleSpot(a) ?? 1e9) - (consoleSpot(b) ?? 1e9));
     const mine = visible.filter(t => status === (t.done ? 'Done' : 'Ready'));
-    const strays = status === 'InProgress' ? strayAgents(squad) : [];
+    const strays = status === 'InProgress' ? strayAgents(squad, deploy) : [];
     const waiting = status === 'Decisions' ? unlinked : [];
     const asks = status === 'Decisions' ? strayQs : [];
     const total = list.length + strays.length + waiting.length + asks.length;
@@ -1256,7 +1276,7 @@ function renderModalNow() {
     return `<div class="col drop" data-col="${status}">
       <h3>${label} <span class="n">${total + mine.length}</span>${status === 'Done' && total > 1 ? `<button class="small addcard" id="doneOrder" title="${state.doneAsc ? 'Oldest first: show newest first' : 'Newest first: show oldest first'} (by when each was ticked)">${state.doneAsc ? '↑' : '↓'}</button>` : ''}${canAdd ? `<button class="small addcard" data-add="${status}" title="New card in ${esc(label)}">＋</button>` : ''}</h3>
       ${state.adding === status && canAdd ? `<form class="adder">${cardIdentity() ? `<div class="small dim">Creating as ${esc(creatorLabel(cardIdentity()))}</div>` : ''}${state.addFollows ? `<div class="small follows">↳ follows ${esc(linkLabel(state.addFollows))} <button type="button" class="small" data-unfollow title="Make it a plain card">✕</button></div>` : ''}<input type="text" placeholder="Title. Then details, a sentence each…" title="New card in ${esc(short(target.phase ?? target.source, 40))}: the first sentence is its title, each further sentence a bullet" maxlength="300" autocomplete="off" aria-label="New card title"></form>` : ''}
-      <ul class="items">${list.map((i) => itemCard(i, { ticket: ticketFor(squad, i), kanban: true, fresh: isFresh(i) })).join('')}${waiting.map(waitCard).join('')}${asks.map((q) => `<li class="card"><div class="ch"><span class="hd">${esc(q.actor)} asks</span></div>${questionForm(q, true)}</li>`).join('')}${strays.map(s => strayCard(s, deployRec()[card.id]?.pane === s.pane.id && deployRunning(card))).join('')}${(squad?.tickets ?? []).filter((tk) => !tk.item_id && (SQUAD_COLUMN[tk.stage] ?? (tk.worktree ? 'Done' : null)) === status).map(ticketCard).join('')}${ownerRows(mine, filter === 'all' || mine.some(t => !phases.some(x => x.name === t.phase)))}</ul>
+      <ul class="items">${list.map((i) => itemCard(i, { ticket: ticketFor(squad, i), kanban: true, fresh: isFresh(i) })).join('')}${waiting.map(waitCard).join('')}${asks.map((q) => `<li class="card"><div class="ch"><span class="hd">${esc(q.actor)} asks</span></div>${questionForm(q, true)}</li>`).join('')}${strays.map(s => strayCard(s, s === deployAgent)).join('')}${(squad?.tickets ?? []).filter((tk) => !tk.item_id && (SQUAD_COLUMN[tk.stage] ?? (tk.worktree ? 'Done' : null)) === status).map(ticketCard).join('')}${ownerRows(mine, filter === 'all' || mine.some(t => !phases.some(x => x.name === t.phase)))}</ul>
       ${status === 'Done' && total > list.length ? `<div class="dim small">latest ${list.length} shown</div>` : ''}
     </div>`;
   };
@@ -1270,7 +1290,7 @@ function renderModalNow() {
         <button data-mtab="history" class="${state.modalTab === 'history' ? 'on' : ''}">History</button>
         <button data-mtab="assets" class="${state.modalTab === 'assets' ? 'on' : ''}" title="Files and images attached to cards, for reference">Assets</button>
         <button data-mtab="agents" id="modalAgentsTab" class="${state.modalTab === 'agents' ? 'on' : ''}">Terminal</button>
-        ${card.settings?.commit_button ? '<button class="act" data-act="commit" title="An agent commits all the uncommitted work, following the hotswap-commit-all skill (never pushes)">Commit all</button>' : ''}${card.settings?.deploy_button ? deployBtn(card) : ''}${locked ? '' : '<button class="act" data-qall title="Queue every To do item, then a lightweight agent orders them so tasks do not step on each other: what must run in sequence and what can run in parallel">Add all to queue</button>'}
+        ${card.settings?.commit_button ? '<button class="act" data-act="commit" title="An agent commits all the uncommitted work, following the hotswap-commit-all skill (never pushes)">Commit all</button>' : ''}${card.settings?.deploy_button ? deployBtn(deploy.run) : ''}${locked ? '' : '<button class="act" data-qall title="Queue every To do item, then a lightweight agent orders them so tasks do not step on each other: what must run in sequence and what can run in parallel">Add all to queue</button>'}
       </nav>
       <button class="icon" id="mClose" title="Close (Esc)">✕</button>
     </div>
@@ -3381,10 +3401,6 @@ async function pollSessionsOnce() {
   const firstLoad = !state.sessionsLoaded;
   let fresh = false;
   try { state.sessions = await api.sessions(); state.sessionsLoaded = fresh = true; } catch { /* keep state.sessions */ }
-  if (fresh && state.modal && state.selected && state.modalTab === 'board' && !state.editing && !state.adding && !uiBusy() &&
-      (firstLoad || waitSignature(state.modalWaits ?? []) !== waitSignature(projectWaits(state.selected, state.sessions, state.console)))) {
-    renderModal();
-  }
   adoptAgents();
   try { state.hookInstalled = await api.inboxHookInstalled(); } catch { state.hookInstalled = false; }
   const live = new Map();
@@ -3397,6 +3413,11 @@ async function pollSessionsOnce() {
   }
   renderServiceBars();
   await loadQuestions();
+  if (fresh && state.modal && state.selected && !state.editing && !state.adding && !uiBusy() &&
+      (state.modalDeploy !== deploySignature(deployState(state.selected)) || (state.modalTab === 'board' &&
+        (firstLoad || waitSignature(state.modalWaits ?? []) !== waitSignature(projectWaits(state.selected, state.sessions, state.console)))))) {
+    renderModal();
+  }
   await loadSquad();
   for (const q of state.questions) if (state.cards.has(q.project_id)) live.set(q.project_id, 'blocked');
   if (!fresh) schedulerStatus('Unavailable', 'error', 'Could not refresh sessions');

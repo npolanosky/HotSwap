@@ -106,6 +106,7 @@ fn main() {
     };
 
     let pane = env("TMUX_PANE");
+    let side_item = env("HOTSWAP_SIDE_ITEM");
     let nick = match worker {
         Some((_, job)) => crate::chat::worker_nick(&job),
         None => crate::chat::nick(&actor, session.as_deref().or(pane.as_deref())),
@@ -144,7 +145,7 @@ fn main() {
             let tried = get("tried").or_else(|| Some(words.join(" ")).filter(|w| !w.is_empty())).unwrap_or_else(|| die("say what was tried: --tried TEXT"));
             // The active run's item, unless --item says otherwise: a card reviewed later finds
             // its handoffs by item (F7).
-            let requested = get("item");
+            let requested = get("item").or_else(|| side_item.clone());
             let active = match requested.as_deref() {
                 Some(key) => store.state.active.iter().chain(&store.state.also).find(|a| {
                     a.project_id == id && a.run.is_some() && a.item_id.as_deref().is_some_and(|k| k == key || k.rsplit_once('#').is_some_and(|(_, short)| short == key))
@@ -171,7 +172,7 @@ fn main() {
             })
         }
         "ask" => {
-            let item = get("item").map(|k| full_key(&root.join(&name), &k)).or_else(|| running(&store, &id).and_then(|a| a.item_id.clone()));
+            let item = get("item").or(side_item).map(|k| full_key(&root.join(&name), &k)).or_else(|| running(&store, &id).and_then(|a| a.item_id.clone()));
             store.ask(&id, &actor, session.as_deref(), item.as_deref(), &words.join(" ")).map(|_| {
                 crate::chat::event(store.dir(), &id, &nick, &format!("{} waiting for the user. Claims released.", item.as_deref().unwrap_or("Project task")), true);
                 format!("Asked on {name}. The answer will be sent to you.")

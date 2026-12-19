@@ -507,6 +507,10 @@ pub fn rename_window(pane: &str, project: &str, item: Option<&str>, label: &str)
 
 /// Start the agent in `dir`, on the plan item `item` (a key like `plan/PLAN.md#D82`) and its
 /// title `label`. Returns where it runs.
+pub fn side_key() -> String {
+    format!("side-{}", uuid::Uuid::new_v4())
+}
+
 pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: Agent, mode: Mode, prompt: &str, model: Option<&str>, ollama_host: Option<&str>) -> io::Result<Run> {
     let harness = agent.harness();
     if harness != "ollama" && !has_program(harness) {
@@ -538,6 +542,9 @@ pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: 
         let at = cmd.iter().position(|a| a == "codex").map_or(1, |i| i + 1);
         cmd.splice(at..at, off);
     }
+    if let Some(side) = item.filter(|key| key.starts_with("side-") && !key.contains('#')) {
+        cmd.splice(0..0, ["env".into(), format!("HOTSWAP_SIDE_ITEM={side}")]);
+    }
     let dir_s = dir.to_string_lossy();
     let started_at = crate::store::now_utc();
     let base = crate::check::head(dir);
@@ -548,7 +555,8 @@ pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: 
             return Err(io::Error::other("Codex and Ollama runs need tmux (they have no background mode)"));
         }
         let mut bg = cmd.clone();
-        bg.insert(1, "--bg".into());
+        let claude = bg.iter().position(|arg| arg == "claude").unwrap_or(0);
+        bg.insert(claude + 1, "--bg".into());
         let out = Command::new(&bg[0]).args(&bg[1..]).current_dir(dir).output()?;
         if !out.status.success() {
             return Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_string()));

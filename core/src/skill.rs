@@ -32,11 +32,14 @@ pub fn render(cli: &str) -> String {
 }
 
 /// Write a button's skill into the data folder and return its path, so a run can follow it
-/// whether or not the skill is installed for the agent. Its text may name other skills' copies
-/// ({commit_skill}, {deploy_skill}); whoever renders the objective substitutes those after this one.
+/// whether or not the skill is installed for the agent. Deploy links to the commit skill copy
+/// so the built-in agent can follow both files.
 pub fn ensure_copy(name: &str, cli: &str) -> io::Result<String> {
     let path = crate::store::default_data_dir().join("skills").join(name).join("SKILL.md");
-    let text = render_skill(name, cli);
+    let mut text = render_skill(name, cli);
+    if name == "hotswap-deploy" {
+        text = text.replace("{commit_skill}", &ensure_copy("hotswap-commit-all", cli)?);
+    }
     if !fs::read_to_string(&path).is_ok_and(|t| t == text) {
         fs::create_dir_all(path.parent().expect("has a parent"))?;
         fs::write(&path, text)?;

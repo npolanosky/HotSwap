@@ -35,6 +35,7 @@ Done when: groups show as display racks with slots, physics off-rack, and a sett
 - [x] C2 Rack board integration: slots, pull out / put back, rack drag, Tidy, persistence (racks.js)
 - [x] C3 Setting: Groups as Racks / Floor areas (Settings › Appearance › Board)
 - [x] C4 Racks collide and fall over when tidying.
+- [ ] C5 cannot drag empty groups; empty groups overlap other groups on Tidy
 
 ## General Functional Changes
 
@@ -147,6 +148,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D112 status bars - consolidate usage and working indicators for each service, and add ollama/herd connection status and working status in the same style.
 - [x] D113 check why ollama wasn't working earlier. it was giving a 502 even though the test in settings said it was working.
 - [x] D114 when writing a card, pressing tab should switch from entering title to the add description/model screen
+- [ ] D115 double clicking a completed card should bring up it's history
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
@@ -203,3 +205,5 @@ Done when:
 - [x] H11 Add a queue option for "deploy after complete" for a given card, so once it's work wraps up I can trigger the deploy automatically
 - [x] H12 Few review and decision items making it into the decisions or review columns; Check on why
 - [x] H13 figure out how to set ollama to auto permissions/always allow the actions needed for commit and deploy
+- [x] H14 Deploy tasks don't always close their card, especially ollama ones.
+- [x] H15 Ollama needs to be told it can specifically execute all of the commands needed for the basic commit or deploy workflows; It's not running in auto mode now. Research how to do it and implement it or make me a task with directions

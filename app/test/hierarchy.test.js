@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { levels, fromGrid, deployActive, readyAdmin, adminPick, localModel, describe, DEFAULTS } from '../src/hierarchy.js';
+import { levels, fromGrid, deployActive, deploySessionFor, updateDeploy, readyAdmin, adminPick, localModel, describe, DEFAULTS } from '../src/hierarchy.js';
 import { route, preview } from '../src/router.js';
 
 const list = (...ids) => ids.map(id => ({ id }));
@@ -76,4 +76,30 @@ test('only the deploy pane or its active children extend the launch grace', () =
   assert.equal(deployActive(record, [{ ...s, status: 'blocked' }], 100000), true);
   assert.equal(deployActive(record, [{ ...s, subagents: { running: 1 } }], 100000), true);
   assert.equal(deployActive(100, [s], 100000), false);
+});
+
+test('only this deploy handoff closes a busy pane, even during launch grace', () => {
+  const record = { pane: '%12', at: 100, item: 'side-this' };
+  const sessions = [{ pane: { id: '%12' }, session_id: 'local', status: 'busy' }];
+  assert.equal(deployActive(record, sessions, 200, [{ item_id: 'side-other' }]), true);
+  assert.equal(deployActive(record, sessions, 200, [{ item_id: 'side-this' }]), false);
+});
+
+test('an unanswered deploy question keeps its idle pane, and a reused pane belongs to another run', () => {
+  const record = { pane: '%12', at: 100, item: 'side-this', sessionId: 'local' };
+  const session = { pane: { id: '%12' }, session_id: 'local', status: 'idle' };
+  const pending = [{ item_id: record.item }];
+  assert.equal(deployActive(record, [session], 100000, [], pending), true);
+  assert.equal(deployActive(record, [session], 100000), false);
+  const replacement = { ...session, session_id: 'next', status: 'busy' };
+  assert.equal(deploySessionFor(record, [replacement]), undefined);
+  assert.equal(deployActive(record, [replacement], 100000, [], pending), false);
+});
+
+test('an idle Ollama deploy leaves Running even while its session stays open', () => {
+  const entry = { run: { pane: '%12', at: 100 }, finished: ['earlier'] };
+  const session = { pane: { id: '%12' }, session_id: 'local', status: 'idle' };
+  const result = updateDeploy(entry, [session], 100000);
+  assert.deepEqual(result, { run: null, finished: ['earlier', 'local'] });
+  assert.equal(updateDeploy(result, [session], 100001), result);
 });

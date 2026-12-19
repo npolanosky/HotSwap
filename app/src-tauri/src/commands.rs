@@ -1043,16 +1043,44 @@ fn finish_start(store: &mut Store, active: QueueRef, mut run: hotswap_core::star
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SideWorkflow {
+    Commit,
+    Deploy,
+}
+
+#[derive(Deserialize)]
 struct SideRun {
     #[serde(default)]
     track: bool,
     project_id: String,
     agent: hotswap_core::start::Agent,
     mode: hotswap_core::start::Mode,
+    workflow: Option<SideWorkflow>,
     objective: String,
     /// D85: the model the scheduler hierarchy picked; None = the agent's default in Settings.
     #[serde(default)]
     model: Option<String>,
+}
+
+impl SideRun {
+    fn launch_mode(&self, harness: &str) -> hotswap_core::start::Mode {
+        use hotswap_core::start::Mode;
+        match (harness, &self.workflow, self.mode) {
+            ("ollama", Some(_), Mode::Default) => Mode::Auto,
+            _ => self.mode,
+        }
+    }
+
+    fn workflow_guidance(&self, harness: &str) -> &'static str {
+        match (harness, &self.workflow) {
+            ("ollama", Some(SideWorkflow::Commit)) =>
+                "The user authorized this commit workflow. Call run_command to inspect the changes, run the documented checks, stage the intended files with git add, commit with git commit, verify the result, and report it with hotswap. Run these steps without asking the user to confirm them again. Follow the skill's rules for blockers and never push.",
+            ("ollama", Some(SideWorkflow::Deploy)) =>
+                "The user authorized this deploy workflow. Call run_command to inspect the changes, run the documented checks, stage and commit the intended files, then run the project's documented deploy procedure and verification commands. Use hotswap to report progress and hand off the result. Run these steps without asking the user to confirm them again. Follow the skill's rules for blockers and any approval the runner requires.",
+            _ => "",
+        }
+    }
 }
 
 /// D59: where the ordering agent writes its plan for "Add all to queue" (outside the project, so nothing to commit).
@@ -1087,26 +1115,28 @@ async fn start_side(app: State<'_, App>, req: SideRun) -> Res<serde_json::Value>
     };
     let dir = app.root.join(&name);
     let cli = cli_path();
+    let harness = req.agent.harness();
     let skill = {
         let st = hotswap_core::skill::status(&home(), &cli);
         // Hot Swap's own Ollama loop (G7) has no skill folder: its prompt carries the conventions.
-        st.current && match req.agent.harness() { "codex" => st.codex, "claude" => st.claude, _ => false }
+        st.current && match harness { "codex" => st.codex, "claude" => st.claude, _ => false }
     };
     let _ = hotswap_core::skill::ensure_template();
     // The Commit all / Deploy buttons (D41) point at their skill's text, written to the data folder, so it works whether or not the skill is installed.
-    // The deploy skill commits first (D55), so its copy gets the commit-all text too.
     let copy = |n: &str| hotswap_core::skill::ensure_copy(n, &cli).unwrap_or_default();
-    // D55: the deploy skill commits first and its text points at the commit-all copy, so
-    // {deploy_skill} goes in first and {commit_skill} is filled in what it brought along.
     let objective = req.objective.replace("{template}", &hotswap_core::skill::template_path())
         .replace("{deploy_skill}", &copy("hotswap-deploy")).replace("{commit_skill}", &copy("hotswap-commit-all"))
         .replace("{order_file}", &order_file(&data_dir(&app)?, &req.project_id).to_string_lossy());
-    let prompt = format!("[Hot Swap] {}\nThis is a side task. Include --item side-{} when using log or ask so a parallel plan card keeps its own status.",
-        start::prompt(&name, &objective, None, external, &cli, None, skill), now_utc());
+    let item = start::side_key();
+    let prompt = format!("[Hot Swap] {}\nThis is a side task. Include --item \"{item}\" when using log or ask so a parallel plan card keeps its own status.{}\n{}",
+        start::prompt(&name, &objective, None, external, &cli, None, skill),
+        if req.track { " Use chat for progress. Call log once, after deploy verification or for a final blocker." } else { "" },
+        req.workflow_guidance(harness));
     // No plan item: the window keeps the project's name (D82).
-    let (n, agent, mode) = (name.clone(), req.agent, req.mode);
+    let (n, agent, mode) = (name.clone(), req.agent, req.launch_mode(harness));
     let ollama = app.store.lock().map_err(err)?.state.settings.ollama_host.clone();
-    let run = tauri::async_runtime::spawn_blocking(move || start::start(&dir, &n, None, "", agent, mode, &prompt, model.as_deref(), ollama.as_deref())).await.map_err(err)?.map_err(err)?;
+    let launch_item = item.clone();
+    let run = tauri::async_runtime::spawn_blocking(move || start::start(&dir, &n, Some(&launch_item), "", agent, mode, &prompt, model.as_deref(), ollama.as_deref())).await.map_err(err)?.map_err(err)?;
     let who = req.agent.key();
     hotswap_core::chat::event(&data_dir(&app)?, &req.project_id, "hotswap", &format!("Started {who} on a side task"), false);
     app.store
@@ -1124,7 +1154,7 @@ async fn start_side(app: State<'_, App>, req: SideRun) -> Res<serde_json::Value>
         })
         .map_err(err)?;
     let message = format!("Started {who} in tmux {}", run.target);
-    Ok(if req.track { serde_json::json!({"message": message, "pane":run.pane}) } else { serde_json::json!(message) })
+    Ok(if req.track { serde_json::json!({"message": message, "pane":run.pane, "item":item}) } else { serde_json::json!(message) })
 }
 
 /// The `hotswap` command agents use: this binary (it runs `log`/`ask` and exits).

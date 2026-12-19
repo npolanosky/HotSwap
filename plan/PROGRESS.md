@@ -1,5 +1,23 @@
 # Progress
 
+## 2026-12-19 H15 Ollama permissions for Commit all and Deploy
+
+- The built-in Ollama runner was receiving Default mode from the project buttons when no mode was saved. These workflows now select Auto in that case and tell the model to use `run_command` for the authorized steps, from inspection through verification and handoff. Auto still asks for commands such as `git push`. The copied Deploy skill now links to the copied Commit all skill.
+- Rust and frontend tests and builds passed. The sandbox blocked loopback sockets on the first attempt. The isolated fixture then passed with loopback access and a mock Ollama server. Both workflows made real commits in temporary repos, the deploy ran and verified its fixture script, and a generic side task and a `git push` call still prompted for approval.
+- Handoff for Review. The installed server and live model were not exercised.
+
+## 2026-12-19 H14 Deploy cards close after handoff
+
+- The Deploy button stopped tracking idle panes after launch grace, but the Running column then showed the same pane as a generic agent card. The board now remembers finished deploy sessions and leaves their terminals accessible from the Terminal tab.
+- Side runs have a unique item ID that `log` and `ask` use by default. The board closes a tracked Deploy on its own handoff, keeps an idle deploy with an unanswered question available, and falls back to session status if no handoff arrives. The deploy skill posts a single final handoff after the commit and deploy steps.
+- Verified the Rust and JS suites, the web and frontend builds, and an isolated CLI fixture where a deploy question and handoff left a parallel plan card running. A live Ollama deploy and browser interaction were not exercised. Handoff for Review.
+
+## 2026-12-19 Deploy of 9fcd92b (side task)
+
+- Committed the accepted H10 work as 9fcd92b after checks passed: production build, core 141 + web 5 Rust tests, JS tests all pass.
+- Published via tools/web/publish.sh as release 0.7.5+20261219074145.9fcd92b; the server's `current` symlink and latest.json point at it (auto-update verified).
+- Rollback: switch to the previous release (0.7.5+20261219070230.e762cd6) in Settings › About › Server. This log entry is uncommitted.
+
 ## 2026-12-19 H10 Idle sessions take the next matching queued task
 
 - `core/src/warm.rs` (new): a routed start (`start_run`) first looks for a finished, idle Hot Swap session of the project launched with the same agent, permission mode and model (`State.launches`, recorded at each cold start; squad leads excluded) whose context is under 100k tokens (and 40% of a reported window). It types the task in with a short "previous task is done, re-read files" preface and renames the tmux window. Sessions whose card waits in review are taken only when nothing else fits; panes someone is looking at, paused ones, and sessions idle 50+ min are skipped. A failed hand-over retries the card, not the model. The board sends `warm` with the route; if the session it saw can't take the task, the start is retried instead of going cold beside the agent's other work.

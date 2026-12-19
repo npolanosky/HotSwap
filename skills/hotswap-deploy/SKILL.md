@@ -7,7 +7,7 @@ description: Commit the project's uncommitted work, then deploy it the way its o
 
 Hot Swap started you from its "Deploy" button, so the user has asked for this project to be deployed now. That is permission to commit the project's uncommitted work first, and to run the project's own deploy procedure, and for nothing beyond it.
 
-Report through Hot Swap: `{cli} log --tried "…" --outcome "…" --next "…"` at the end, `{cli} ask "…"` for a question (then stop and wait).
+Use project chat for progress through both the commit and deploy. Run `{cli} log --tried "…" --outcome "…" --next "…"` once, after verifying the deploy or reaching a final blocker. If the commit-all skill calls for a log at the end of the commit step, include that information in the deploy handoff. Use `{cli} ask "…"` for a question, then stop and wait.
 
 ## Coordinate with the project
 

@@ -93,9 +93,29 @@ export function readRow(tr) {
   return fromGrid(grid);
 }
 
+export function deploySessionFor(record, sessions) {
+  return record?.pane && sessions.find(s => s.pane?.id === record.pane &&
+    (!record.sessionId || record.sessionId === s.session_id));
+}
+
+// A handoff can land before the agent exits its turn. A question keeps an idle pane available.
 // Older clients saved just the start time. Keep their launch grace as well.
-export function deployActive(record, sessions, now) {
+export function deployActive(record, sessions, now, history = [], questions = []) {
+  if (record.item && history.some(h => h.item_id === record.item)) return false;
   if (now - (record.at ?? record) < 90000) return true;
-  return !!record.pane && sessions.some(s => s.pane?.id === record.pane &&
-    (['busy', 'blocked'].includes(s.status) || s.subagents?.running > 0));
+  const s = deploySessionFor(record, sessions);
+  return !!s && (['busy', 'blocked'].includes(s.status) || s.subagents?.running > 0 ||
+    (s.status === 'idle' && !!record.item && questions.some(q => q.item_id === record.item)));
+}
+
+export function updateDeploy(entry, sessions, now, history, questions) {
+  const { run, finished } = entry;
+  if (!run) return entry;
+  const session = deploySessionFor(run, sessions);
+  if (!deployActive(run, sessions, now, history, questions)) {
+    const id = run.sessionId ?? session?.session_id;
+    return { run: null, finished: id ? [...finished, id] : finished };
+  }
+  if (session && !run.sessionId) return { run: { ...run, sessionId: session.session_id }, finished };
+  return entry;
 }
