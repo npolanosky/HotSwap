@@ -144,7 +144,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D108 Improve complexity estimation and model selection in the to-do stage for the scheduler
 - [ ] D109 Add scheduler option to queue tasks from simplest to most complex, most complex to simplest, newest to oldest, oldest to newest, grouped by category, or automatic
 - [x] D110 limit guard might not be resetting when limits reset, or holds stale entries. review limit guard code and functionality, and add a visual indicator when a task is held due to limit guard
-- [ ] (doing) D111 regular deploy failed, herd showing as unavailable for some reason. manually deploy current progress.
+- [x] D111 regular deploy failed, herd showing as unavailable for some reason. manually deploy current progress.
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
