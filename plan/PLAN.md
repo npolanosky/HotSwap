@@ -178,7 +178,7 @@ Done when:
 - [x] G7 Ollama needs to be able to run requests standalone, not through Codex; If codex is unavailable or rate limited then local models can't run which defeats the purpose of them.
 - [x] G8 clicking Deploy button while it's actively deploying should open the relevant terminal. There should be an X button to abort and close that session out, and it should also be able to be right clicked from the queued column and aborted or viewed.
 - [ ] G9 be able to edit or delete the "for you" tasks similar to other cards.
-- [ ] G10 attachments for cards
+- [x] G10 attachments for cards
 - [x] G11 various refreshes/updates are not smooth and they interrupt trying to type in text fields or drag cards around very frequently right now. scheduler info in queue also pops up and then disappears while scheduler is working. keep it up until there's a change and maintain constant card height
 
 ## scheduler
