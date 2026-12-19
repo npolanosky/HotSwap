@@ -67,6 +67,7 @@ const state = {
   paneClosed: new Set(), // Terminal tab: sessions whose pane view is folded
   openSession: null,    // session id whose feed is expanded in the left panel
   focusKey: null,       // kanban card to keep focused across re-renders
+  histFocus: null,      // card key whose History entries are marked (D115)
   leftTab: 'agents',    // left panel tab: agents | overview | squad
   squad: null,          // the selected project's Squad: { id, tickets, events }
   queueOpenOnly: localStorage.getItem('hotswap.queueOpenOnly') === '1', // queue list: open project only (D89)
@@ -660,6 +661,15 @@ function linkBadge(item) {
 }
 
 /** Show a card on the Board tab: its phase, opened, focused. */
+/** D115: a done card opens the History tab, with its own entries marked and the first in view. */
+function openCardHistory(key) {
+  state.modalTab = 'history';
+  state.histFocus = key;
+  renderModal();
+  $('#modal')?.querySelector('.log li.histhl')?.scrollIntoView({ block: 'center' });
+  state.histFocus = null;
+}
+
 function goToCard(key) {
   const it = itemByKey(key);
   if (!it) { toast(`${key.split('#').pop()} is no longer in the plan`); return; }
@@ -1324,7 +1334,8 @@ function renderModalNow() {
         </form>
         ${d?.history.length ? `<ul class="log">${[...d.history].reverse().map((h) => {
           const failed = /^(fail|didn.?t|broke|no luck)/i.test(h.outcome);
-          return `<li><div class="when">${esc(h.at.replace('T', ' ').slice(0, 16))} · ${esc(h.actor)}</div><div>${esc(h.tried)}</div>
+          const hl = state.histFocus && h.item_id && (h.item_id === state.histFocus || h.item_id.endsWith(`#${state.histFocus.split('#').pop()}`)); // D115
+          return `<li${hl ? ' class="histhl"' : ''}><div class="when">${esc(h.at.replace('T', ' ').slice(0, 16))} · ${esc(h.actor)}</div><div>${esc(h.tried)}</div>
             ${h.outcome ? `<div class="out ${failed ? 'failed' : ''}">→ ${esc(h.outcome)}</div>` : ''}${h.next ? `<div class="body">Next: ${esc(h.next)}</div>` : ''}${h.item_id && !locked && itemByKey(h.item_id) ? `<div class="histlink"><button class="small linkchip" data-chain="${esc(h.item_id)}" title="Show its card">${esc(linkLabel(h.item_id))}</button> <button class="small followup" data-follow="${esc(h.item_id)}" title="New To do card that follows this one: its run starts with this card's work as context">↳ Follow up…</button></div>` : ''}</li>`;
         }).join('')}</ul>` : '<div class="dim small">None yet.</div>'}
       </section>
@@ -2826,6 +2837,7 @@ document.addEventListener('dblclick', (e) => {
     const col = columnOf(item, ticketFor(state.squad, item));
     if (col === 'InProgress' || (col === 'Decisions' && waitsFor(item).length)) openRunningTerminal(item);
     else if (col !== 'Done') editCard(li.dataset.key);
+    else openCardHistory(li.dataset.key); // D115
     return;
   }
   const h = e.target.closest('[data-resize]');
