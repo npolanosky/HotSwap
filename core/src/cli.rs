@@ -151,13 +151,15 @@ fn main() {
                 }),
                 None => running(&store, &id),
             };
-            let item = active.and_then(|a| a.item_id.clone()).or(requested);
+            // H12: --item may be short (`H12`) or name a run that already left the queue: resolve it
+            // against the plan so the handoff is found by item and the card still reaches Review.
+            let item = active.and_then(|a| a.item_id.clone()).or_else(|| requested.as_deref().map(|k| full_key(&root.join(&name), k)));
             let status = format!("Handoff {}. Claims released.", item.as_deref().unwrap_or("project task"));
             store.append_history(&HistoryEntry {
                 at: now_utc(),
                 actor,
                 project_id: id.clone(),
-                item_id: item,
+                item_id: item.clone(),
                 tried,
                 outcome: get("outcome").unwrap_or_default(),
                 next: get("next").unwrap_or_default(),
@@ -165,11 +167,11 @@ fn main() {
             }).map(|()| {
                 crate::chat::event(store.dir(), &id, &nick, &status, true);
                 snapshot(&store, &id, &root.join(&name), active);
-                format!("Logged to {name}.{}", to_review(active, &root.join(&name)))
+                format!("Logged to {name}.{}", to_review(item_for_review(active, item.as_deref()), &root.join(&name)))
             })
         }
         "ask" => {
-            let item = get("item").or_else(|| running(&store, &id).and_then(|a| a.item_id.clone()));
+            let item = get("item").map(|k| full_key(&root.join(&name), &k)).or_else(|| running(&store, &id).and_then(|a| a.item_id.clone()));
             store.ask(&id, &actor, session.as_deref(), item.as_deref(), &words.join(" ")).map(|_| {
                 crate::chat::event(store.dir(), &id, &nick, &format!("{} waiting for the user. Claims released.", item.as_deref().unwrap_or("Project task")), true);
                 format!("Asked on {name}. The answer will be sent to you.")
@@ -234,14 +236,28 @@ fn snapshot(store: &Store, id: &str, dir: &std::path::Path, active: Option<&crat
     let _ = store.append_review(&crate::review::Snapshot { at: now_utc(), project_id: id.into(), item, review });
 }
 
+/// The plan item key (`source#id`) for a short id like `H12` or a full key; as given if not found.
+fn full_key(dir: &std::path::Path, k: &str) -> String {
+    let k = k.trim();
+    let id = k.rsplit_once('#').map_or(k, |(_, s)| s);
+    crate::records::read(dir).items.iter().find(|i| format!("{}#{}", i.source, i.id) == k || i.id == id)
+        .map_or_else(|| k.to_string(), |i| format!("{}#{}", i.source, i.id))
+}
+
+/// What `log` moves to Review: the active run's item (always), else the resolved --item (if still running).
+fn item_for_review<'a>(active: Option<&crate::QueueRef>, item: Option<&'a str>) -> Option<(&'a str, bool)> {
+    item.map(|k| (k, active.is_some()))
+}
+
 /// A handoff from the active run moves its plan item to Review (unless it's already there or
 /// done), so the card shows where the user reviews it whether or not the agent edited the line.
-fn to_review(active: Option<&crate::QueueRef>, dir: &std::path::Path) -> String {
+fn to_review(key: Option<(&str, bool)>, dir: &std::path::Path) -> String {
     use crate::records::{self, Status};
-    let Some(a) = active else { return String::new() };
-    let Some((source, iid)) = a.item_id.as_deref().and_then(|k| k.split_once('#')) else { return String::new() };
+    let Some((key, any_open)) = key else { return String::new() };
+    let Some((source, iid)) = key.split_once('#') else { return String::new() };
     match records::read(dir).items.into_iter().find(|i| i.source == source && i.id == iid) {
-        Some(i) if !matches!(i.status, Status::Review | Status::Done) => match records::set_status(dir, source, iid, i.line, Status::Review, None) {
+        // A run no longer in the queue only moves a card the plan still marks running.
+        Some(i) if !matches!(i.status, Status::Review | Status::Done) && (any_open || matches!(i.status, Status::InProgress)) => match records::set_status(dir, source, iid, i.line, Status::Review, None) {
             Ok(_) => format!(" {iid} moved to Review."),
             Err(e) => format!(" Couldn't move {iid} to Review: {e}"),
         },

@@ -1,5 +1,30 @@
 # Progress
 
+## 2026-12-19 H13 Ollama auto permissions for commit and deploy
+
+- Nothing new was needed: Settings › "Ollama starts with" › **auto** (`agent_modes.ollama = auto`, passed as `hotswap agent --mode auto`) already runs commit and deploy commands unasked. Auto only asks for `risky()` commands: `git push`, `systemctl`, `rm -rf`, `kill`, `sudo`, `npm/cargo publish`, `| sh`. Default mode asks for every non-read-only command, `git commit` included, which is why it kept stopping. "full access" never asks.
+- Added to `approvals_follow_mode` (local_agent.rs): `git add && git commit`, `tools/web/publish.sh`, build + test, and a deploy script need no approval in Auto. Test passes.
+- Limits: a deploy that pushes (`git push`) or restarts a service still asks in Auto, on purpose; answer "always" at that prompt to stop asking for the rest of the session, or use full access. Applies to runs started after the setting changes. Not checked with a live Ollama run. Not committed.
+
+## 2026-12-19 H12 Few cards reaching Decisions / Review
+
+- Causes found by reading (not reproduced live): (1) the board only put a `hotswap ask` in Decisions when its item matched a card by exact `source#id`; a short id (`--item H12`), or no item with several runs going, matched nothing and showed only in the Waiting-on-you panel. (2) `hotswap log --item X` moved a card to Review only when X matched a run still in the queue; a run already closed out (idle close-out, H9) or a short id left the card in Running, so nothing reached Review.
+- Fixes: `core/src/cli.rs` `full_key` resolves `--item` (short or full) against the plan for `ask` and `log`; `to_review` also moves a resolved item whose run left the queue, but only if the plan still has it running. `main.js`: asks matching no card get their own card in Decisions (`strayQs`).
+- Tests: core 137, JS 60 pass. No new test for the CLI path; not checked in a browser or with a live agent. Not committed.
+
+## 2026-12-19 H11 Deploy after complete, per card
+
+- `ItemPref.deploy_after` (core/store.rs, saved by `set_item_pref`): right-click a card › Description & agent has a "Deploy after complete" box (shown for own projects with the Deploy button on in Project settings).
+- `main.js`: `launchSkill` (the Commit all/Deploy start, pulled out of the button handler) and `deployAfterAccept`: when the card is accepted (console review, item review, squad ticket accepted with Done ticked) the mark is cleared, then the project's Deploy starts unless one is already running. It runs from the open board, like the Deploy button.
+- Tests: core 137 + web 5 + JS 60 pass, web and front end build. Not checked in a browser or against a live accept.
+- Handoff for Review. Not committed.
+
+## 2026-12-19 Deploy of ca0c11c (side task)
+
+- Committed the accepted H9+D114 work as ca0c11c after checks passed: production build, core 137 + web 5 Rust tests, JS 60 pass.
+- Published via tools/web/publish.sh as release 0.7.5+20261219065357.ca0c11c; the server's `current` symlink and latest.json point at it (auto-update verified).
+- Rollback: switch to the previous release (0.7.5+20261219062606.2d64635) in Settings › About › Server. This log entry is uncommitted.
+
 ## 2026-12-19 D114 Tab in the new-card box opens the description/model dialog
 
 - `main.js`: in the add-card title box, Tab (with a non-empty title) saves the card, then opens its Description & agent dialog (`editItemPref`). An empty title keeps normal Tab; Enter and Escape are unchanged.

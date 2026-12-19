@@ -936,6 +936,10 @@ mod tests {
         ctx.mode = Mode::Auto;
         assert!(approval(&ctx, "run_command", &run("cargo test")).is_none());
         assert!(approval(&ctx, "run_command", &run("git push")).is_some());
+        // Commit and deploy (the hotswap-commit-all / hotswap-deploy steps) run unasked in Auto.
+        for c in ["git add -A && git commit -m 'x'", "tools/web/publish.sh --note x", "npm run build && cargo test", "./deploy.sh"] {
+            assert!(approval(&ctx, "run_command", &run(c)).is_none(), "{c}");
+        }
         ctx.mode = Mode::Full;
         assert!(approval(&ctx, "run_command", &run("git push")).is_none());
     }

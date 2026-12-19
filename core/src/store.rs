@@ -200,11 +200,14 @@ pub struct ItemPref {
     /// `claude`, `codex` or `ollama`.
     pub agent: Option<String>,
     pub model: Option<String>,
+    /// H11: start the project's Deploy once this card is accepted; cleared when it fires.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub deploy_after: bool,
 }
 
 impl ItemPref {
     pub fn is_empty(&self) -> bool {
-        self.detail.is_none() && self.agent.is_none() && self.model.is_none()
+        self.detail.is_none() && self.agent.is_none() && self.model.is_none() && !self.deploy_after
     }
 }
 

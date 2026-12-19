@@ -443,7 +443,7 @@ fn get_item_prefs(app: State<'_, App>) -> Res<std::collections::BTreeMap<String,
 #[tauri::command]
 fn set_item_pref(app: State<'_, App>, project_id: String, item_key: String, pref: hotswap_core::ItemPref) -> Res<()> {
     let clean = |v: Option<String>| v.map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-    let pref = hotswap_core::ItemPref { detail: clean(pref.detail), agent: clean(pref.agent), model: clean(pref.model) };
+    let pref = hotswap_core::ItemPref { detail: clean(pref.detail), agent: clean(pref.agent), model: clean(pref.model), deploy_after: pref.deploy_after };
     let mut store = app.store.lock().map_err(err)?;
     let key = format!("{project_id}|{item_key}");
     if pref.is_empty() { store.state.item_prefs.remove(&key); } else { store.state.item_prefs.insert(key, pref); }
@@ -2312,7 +2312,7 @@ mod routing_tests {
         req.mode = hotswap_core::start::Mode::Full;
         assert!(req.target(&store).is_err());
         req.mode = hotswap_core::start::Mode::Default;
-        let pref = hotswap_core::ItemPref { agent: Some("claude".into()), model: Some("sonnet".into()), detail: Some("saved".into()) };
+        let pref = hotswap_core::ItemPref { agent: Some("claude".into()), model: Some("sonnet".into()), detail: Some("saved".into()), deploy_after: false };
         store.state.item_prefs.insert(format!("{id}|plan#A"), pref.clone());
         assert!(req.target(&store).is_err());
         req.route.as_mut().unwrap().pref = Some(pref.clone());

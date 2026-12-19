@@ -476,13 +476,14 @@ function editItemPref(item) {
       <textarea id="prefDetail" rows="10" placeholder="Context, constraints, links, acceptance criteria…">${esc(pref.detail ?? '')}</textarea></label>
     <div class="row"><label class="small">Agent <select id="prefAgent">${agents.map(([v, l]) => `<option value="${v}" ${v === (pref.agent ?? '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
       <label class="small">Model <select id="prefModel">${modelOptions(pref.agent ?? '', pref.model ?? '', true)}</select></label></div>
+    ${state.selected?.external || !state.selected?.settings?.deploy_button ? '' : `<label class="small"><input type="checkbox" id="prefDeploy" ${pref.deploy_after ? 'checked' : ''}> Deploy after complete: start the project's Deploy once this card is accepted</label>`}
     <div class="row"><button value="save" class="primary">Save</button><button value="cancel" formnovalidate>Cancel</button></div></form>`;
   document.body.append(dlg);
   const agent = dlg.querySelector('#prefAgent'), model = dlg.querySelector('#prefModel');
   agent.onchange = () => { model.innerHTML = modelOptions(agent.value, '', true); };
   dlg.onclose = async () => {
     const save = dlg.returnValue === 'save';
-    const next = { detail: dlg.querySelector('#prefDetail').value, agent: agent.value || null, model: agent.value ? model.value || null : null };
+    const next = { detail: dlg.querySelector('#prefDetail').value, agent: agent.value || null, model: agent.value ? model.value || null : null, deploy_after: !!dlg.querySelector('#prefDeploy')?.checked };
     dlg.remove();
     if (!save) return;
     try {
@@ -828,6 +829,41 @@ function deployRunning(card) {
   return false;
 }
 
+/** Start an agent on Commit all or Deploy (D41); Deploy is tracked so its card shows it running. */
+async function launchSkill(card, deploy) {
+  const prefer = card.settings?.agent || startPick().agent;
+  const inv = await guard(loadInventory(state.settings, true));
+  const pick = await guard(readyAdmin(state.settings.hierarchy, { ...inv, ollamaModel: modelFor('ollama') }, prefer, api.ollamaReady));
+  if (!pick) return toast('No enabled provider is ready for this task. Check the scheduler hierarchy and model server.');
+  const { agent, model } = pick;
+  const started = await guard(api.startSide({ project_id: card.id, agent, model: model || null, track: deploy, mode: modeFor(agent), objective: deploy
+    ? 'Deploy this project: commit any uncommitted work first, then follow the hotswap-deploy skill (if you do not have it, read {deploy_skill}).'
+    : 'Commit all the uncommitted work in this project: follow the hotswap-commit-all skill (if you do not have it, read {commit_skill}). Do not push.' }));
+  toast((pick.localFailed ? 'Ollama inference unavailable. ' : '') + (started.message ?? started));
+  if (deploy) {
+    const record = { pane: started.pane, at: Date.now() };
+    localStorage.setItem('hotswap.deploys', JSON.stringify({ ...deployRec(), [card.id]: record }));
+    renderModal();
+  }
+  setTimeout(pollSessions, 2500);
+}
+
+/** H11: a card marked "Deploy after complete" starts the project's Deploy once it is accepted.
+ *  The mark is cleared first, so a failed or repeated accept never deploys twice. */
+async function deployAfterAccept(projectId, itemKey) {
+  const pref = state.itemPrefs?.[prefKey(projectId, itemKey)];
+  if (!pref?.deploy_after) return;
+  try {
+    await api.setItemPref(projectId, itemKey, { ...pref, deploy_after: false });
+    await loadItemPrefs();
+    const card = state.cards.get(projectId);
+    if (!card) return;
+    if (deployRunning(card)) return toast(`${card.name} is already deploying`);
+    toast(`Deploying ${card.name}: ${itemKey} was accepted`);
+    await launchSkill(card, true);
+  } catch (e) { toast(`Deploy after complete failed: ${e}`); }
+}
+
 function deployBtn(card) {
   const run = deployRunning(card);
   // While deploying, the button opens the deploy's terminal and the X aborts it (G8).
@@ -913,7 +949,11 @@ function wireDecide(root, card) {
           if (state.squadNotes) delete state.squadNotes[job];
           toast(msg);
           await loadSquad();
-          if (action === 'accept') { await loadDetail(); loadBoard(); }
+          if (action === 'accept') {
+            await loadDetail(); loadBoard();
+            const tk = state.squad?.tickets.find((t) => t.job === job);
+            if (tk?.item_id && box.querySelector('[data-done]')?.checked) deployAfterAccept(card.id, tk.item_id);
+          }
         } catch (err) { toast(String(err)); b.disabled = false; }
       };
     });
@@ -1191,6 +1231,9 @@ function renderModalNow() {
     : t.phase === filter));
   const unlinked = state.modalWaits.filter(w => !w.key || !shown.some(i =>
     itemKey(i) === w.key && columnOf(i, ticketFor(squad, i)) === 'Decisions'));
+  // H12: a question whose item matches no card (a short or retired id, or none with several runs
+  // going) still needs its own Decisions card, or it only shows in the Waiting-on-you panel.
+  const strayQs = state.questions.filter((q) => q.project_id === card.id && !all.some((i) => questionsFor(i).includes(q)));
   const col = ([status, label]) => {
     let list = shown.filter((i) => columnOf(i, ticketFor(squad, i)) === status);
     // Queued is in line order: the active slot first, then the queue.
@@ -1198,7 +1241,8 @@ function renderModalNow() {
     const mine = visible.filter(t => status === (t.done ? 'Done' : 'Ready'));
     const strays = status === 'InProgress' ? strayAgents(squad) : [];
     const waiting = status === 'Decisions' ? unlinked : [];
-    const total = list.length + strays.length + waiting.length;
+    const asks = status === 'Decisions' ? strayQs : [];
+    const total = list.length + strays.length + waiting.length + asks.length;
     // Done is in the order items were ticked (D29), newest first unless flipped; never by hand.
     if (status === 'Done') {
       const at = (i) => d?.done_at?.[itemKey(i)] ?? 0;
@@ -1212,7 +1256,7 @@ function renderModalNow() {
     return `<div class="col drop" data-col="${status}">
       <h3>${label} <span class="n">${total + mine.length}</span>${status === 'Done' && total > 1 ? `<button class="small addcard" id="doneOrder" title="${state.doneAsc ? 'Oldest first: show newest first' : 'Newest first: show oldest first'} (by when each was ticked)">${state.doneAsc ? '↑' : '↓'}</button>` : ''}${canAdd ? `<button class="small addcard" data-add="${status}" title="New card in ${esc(label)}">＋</button>` : ''}</h3>
       ${state.adding === status && canAdd ? `<form class="adder">${cardIdentity() ? `<div class="small dim">Creating as ${esc(creatorLabel(cardIdentity()))}</div>` : ''}${state.addFollows ? `<div class="small follows">↳ follows ${esc(linkLabel(state.addFollows))} <button type="button" class="small" data-unfollow title="Make it a plain card">✕</button></div>` : ''}<input type="text" placeholder="Title. Then details, a sentence each…" title="New card in ${esc(short(target.phase ?? target.source, 40))}: the first sentence is its title, each further sentence a bullet" maxlength="300" autocomplete="off" aria-label="New card title"></form>` : ''}
-      <ul class="items">${list.map((i) => itemCard(i, { ticket: ticketFor(squad, i), kanban: true, fresh: isFresh(i) })).join('')}${waiting.map(waitCard).join('')}${strays.map(s => strayCard(s, deployRec()[card.id]?.pane === s.pane.id && deployRunning(card))).join('')}${(squad?.tickets ?? []).filter((tk) => !tk.item_id && (SQUAD_COLUMN[tk.stage] ?? (tk.worktree ? 'Done' : null)) === status).map(ticketCard).join('')}${ownerRows(mine, filter === 'all' || mine.some(t => !phases.some(x => x.name === t.phase)))}</ul>
+      <ul class="items">${list.map((i) => itemCard(i, { ticket: ticketFor(squad, i), kanban: true, fresh: isFresh(i) })).join('')}${waiting.map(waitCard).join('')}${asks.map((q) => `<li class="card"><div class="ch"><span class="hd">${esc(q.actor)} asks</span></div>${questionForm(q, true)}</li>`).join('')}${strays.map(s => strayCard(s, deployRec()[card.id]?.pane === s.pane.id && deployRunning(card))).join('')}${(squad?.tickets ?? []).filter((tk) => !tk.item_id && (SQUAD_COLUMN[tk.stage] ?? (tk.worktree ? 'Done' : null)) === status).map(ticketCard).join('')}${ownerRows(mine, filter === 'all' || mine.some(t => !phases.some(x => x.name === t.phase)))}</ul>
       ${status === 'Done' && total > list.length ? `<div class="dim small">latest ${list.length} shown</div>` : ''}
     </div>`;
   };
@@ -1302,23 +1346,7 @@ function renderModalNow() {
       if (deploy && deployRunning(card)) return viewDeploy(card);
       if (deploy && !confirm(`Commit the uncommitted work and deploy ${card.name}?`)) return;
       b.disabled = true;
-      try {
-        const prefer = card.settings?.agent || startPick().agent;
-        const inv = await guard(loadInventory(state.settings, true));
-        const pick = await guard(readyAdmin(state.settings.hierarchy, { ...inv, ollamaModel: modelFor('ollama') }, prefer, api.ollamaReady));
-        if (!pick) return toast('No enabled provider is ready for this task. Check the scheduler hierarchy and model server.');
-        const { agent, model } = pick;
-        const started = await guard(api.startSide({ project_id: card.id, agent, model: model || null, track: deploy, mode: modeFor(agent), objective: deploy
-          ? 'Deploy this project: commit any uncommitted work first, then follow the hotswap-deploy skill (if you do not have it, read {deploy_skill}).'
-          : 'Commit all the uncommitted work in this project: follow the hotswap-commit-all skill (if you do not have it, read {commit_skill}). Do not push.' }));
-        toast((pick.localFailed ? 'Ollama inference unavailable. ' : '') + (started.message ?? started));
-        if (deploy) {
-          const record = { pane: started.pane, at: Date.now() };
-          localStorage.setItem('hotswap.deploys', JSON.stringify({ ...deployRec(), [card.id]: record }));
-          renderModal();
-        }
-        setTimeout(pollSessions, 2500);
-      } catch { /* guard showed it */ }
+      try { await launchSkill(card, deploy); } catch { /* guard showed it */ }
       finally { if (!deploy || !deployRunning(card)) b.disabled = false; }
     };
   });
@@ -1612,6 +1640,7 @@ function wireItemReview(rv) {
       renderConsole();
       await loadDetail();
       loadBoard();
+      if (accept) deployAfterAccept(rv.project_id, rv.key);
     } catch { btn.disabled = false; }
   };
   $('#irAccept').onclick = (e) => decide(true, e.target);
@@ -2392,7 +2421,7 @@ function drawConsole() {
         promoteRun();
         renderConsole();
         toast(msg);
-        if (accept) { loadBoard(); if (state.selected?.id === active.project_id) loadDetail(true); }
+        if (accept) { loadBoard(); if (state.selected?.id === active.project_id) loadDetail(true); if (active.item_id) deployAfterAccept(active.project_id, active.item_id); }
       } catch { btn.disabled = false; }
     };
     $('#reviewAccept')?.addEventListener('click', (e) => {
