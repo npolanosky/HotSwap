@@ -208,5 +208,5 @@ Done when:
 
 Done when:
 
-- [ ] I1 confirm standalone mac/linux build still work
+- [x] I1 confirm standalone mac/linux build still work
 - [ ] I2 set up github CI or look into compiling locally if that is allowed
