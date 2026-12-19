@@ -253,3 +253,10 @@ test('D108 classification weighs breadth, hedges and send-backs, not just keywor
   assert.equal(t('implement search', { feedback: 'missed the empty case' }), 'high');
   assert.equal(t('database race condition in encryption'), 'expert');
 });
+
+test('H8: a provider within two points of the cap is skipped, not started and paused at once', () => {
+  const c = context();
+  c.usage.claude = meter(95.5, 0, 0);
+  c.usage.codex = meter(10);
+  assert.equal(pick('fix typo', { ...c, models: { ...c.models, ollama: [] } }).agent, 'codex');
+});

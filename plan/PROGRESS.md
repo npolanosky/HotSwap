@@ -1,5 +1,29 @@
 # Progress
 
+## 2026-12-19 Deploy of H7+H8 (side task)
+
+- Committed the uncommitted H7+H8 work (model shown on the unstick screen; long usage-reset pauses reported instead of held open) after checks passed: production build, core 136 + web 5 Rust tests, JS tests all pass.
+- Publish procedure per CLAUDE.md: tools/web/publish.sh (only when asked — the Deploy button asked).
+
+## 2026-12-19 H7 Show the active model on the unstick screen
+
+- `Session.model` (new) is filled from the newest `message.model` in a Claude transcript (`<synthetic>` ignored), the latest `turn_context` model in a Codex rollout, and the state file's model for Hot Swap's Ollama agent. `unstick::Finding` carries `agent` and `model`; Settings › General › Unstick shows them as a tag after the project.
+- Tests: new core tests for the transcript model and the finding; core 136, JS 60 pass; web and front end build. Not checked on a live board. A fresh session with no reply yet shows the agent only.
+- Handoff for Review. Not committed (the tree also holds the uncommitted H8 work).
+
+## 2026-12-19 H8 Don't hold sessions open for a long usage reset
+
+- Router (`router.js` `pressure`): a provider within 2 points of the guard's cap (0.5 for the weekly window) is skipped for new starts, so a run isn't started only to be paused at once and held for the window.
+- Unstick (`unstick.rs`): `assess` now gets each paused session's reset time; one paused for a reset more than 3 h away (a weekly window) is reported as stuck with an owner todo to move its card to another provider, instead of "ok, resumes after the reset". Short pauses are unchanged. Panes are never closed (the watchdog resumes by typing into them).
+- Tests: new router and unstick tests; JS 61, core 134 pass; web builds. Not checked on a live board. The existing failover (D80) still handles only the active slot. Not committed.
+- Handoff for Review.
+
+## 2026-12-19 Deploy of cb244c2 (side task)
+
+- Committed the accepted but uncommitted work (C4, D113, G2, G13, H4, H5, H6) as cb244c2 on web-server after checks passed: production build, 133 core + 5 web Rust tests, 59 JS tests.
+- Published via tools/web/publish.sh as release 0.7.5+20261219055502.cb244c2. Auto-update is on; the server's `current` symlink and latest.json point at the new release, which is the project's own verification path.
+- Rollback: switch to the previous release in Settings › About › Server.
+
 ## 2026-12-19 H6 Send-to only reaches truly idle agents
 
 - Already enforced before this run: `idleHere` (UI) and the backend `idle_for_card` / `deliver_checked` refuse any session that is working, waiting on you, has running or stalled subagents, owns an unfinished card, is limit-paused or has undelivered messages. The server rechecks at send time, so a stale click can't land on a busy agent.

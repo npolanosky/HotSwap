@@ -195,3 +195,5 @@ Done when:
 - [x] H4 when agent limit met, message about auto-start deferred pops up repeatedly. Show it only once and then have that status remain in scheduler.
 - [x] H5 allow disabling models from automatic selection. Still allow user to specifically override it for that card/task
 - [x] H6 When a task is manually started using the *send to X* function in the queue, make sure it is not possible for it to step on a task which is running or has subagents running. Only ones which are truly idle.
+- [x] H7 indicate active model on unstick screen
+- [x] H8 improve scheduling and unstick when one provider is nearly out or out of usage so it doesn't hold sessions open for the whole reset window

@@ -22,6 +22,9 @@ const FINISHED: i64 = 10 * 60;
 /// ...but one whose card still waits for your review keeps its session this long (a send-back
 /// types into it; with the session gone, Start again carries the note instead).
 const REVIEW_HOLD: i64 = 60 * 60;
+/// A session the limit guard paused for a reset further off than this (a weekly window) is not
+/// worth keeping open: it is reported so the owner can switch its card to another provider.
+const LONG_PAUSE: i64 = 3 * 60 * 60;
 
 /// An active card's run, as the checks need it.
 #[derive(Debug, Clone)]
@@ -67,6 +70,12 @@ pub struct Finding {
     /// periodic declutter (D68) carries out by itself.
     #[serde(default)]
     pub auto: bool,
+    /// The model the session runs (H7), for the report.
+    #[serde(default)]
+    pub model: Option<String>,
+    /// `claude`, `codex` or `ollama`.
+    #[serde(default)]
+    pub agent: Option<String>,
 }
 
 fn secs(updated: &Option<String>) -> Option<i64> {
@@ -85,8 +94,8 @@ fn name(s: &Session) -> String {
     s.name.clone().unwrap_or_else(|| s.id.clone())
 }
 
-/// `paused`: session ids the limit guard holds. `now`: unix seconds.
-pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[String], now: i64) -> Vec<Finding> {
+/// `paused`: session ids the limit guard holds, with the reset each waits for. `now`: unix seconds.
+pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[(String, i64)], now: i64) -> Vec<Finding> {
     let mut out = Vec::new();
     let find = |s: &Session, state, note: &str, plan| Finding {
         project: s.working_in.clone().or(s.project.clone()),
@@ -98,13 +107,20 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[String], now: i6
         pane: s.pane.as_ref().map(|p| p.id.clone()),
         session_id: Some(s.session_id.clone()),
         auto: false,
+        model: s.model.clone(),
+        agent: Some(s.agent.to_string()),
     };
     for s in sessions {
         let idle_for = secs(&s.updated).map(|t| now - t);
         let pane = s.pane.as_ref().map(|p| p.id.clone());
         let in_review = pane.is_some() && runs.iter().any(|r| r.finished && r.pane == pane);
         let open_run = pane.is_some() && runs.iter().any(|r| !r.finished && r.pane == pane);
-        let f = if paused.contains(&s.session_id) {
+        let hold = paused.iter().find(|(id, _)| *id == s.session_id).map(|(_, until)| *until);
+        let f = if let Some(until) = hold.filter(|u| u - now > LONG_PAUSE) {
+            let hrs = (until - now) / 3600;
+            let why = format!("Session {} is paused for a usage limit that resets in about {hrs} h. Move its card to another provider (Start again with another agent) instead of holding it open.", name(s));
+            find(s, "stuck", &format!("paused for the usage limit, reset in about {hrs} h"), Plan::Owner(why))
+        } else if hold.is_some() {
             find(s, "ok", "paused for the usage limit; resumes after the reset", Plan::None)
         } else if matches!(s.status.as_str(), "parked" | "stale") {
             let why = format!("Session {} has no process left ({}). Resume or close it.", name(s), s.status);
@@ -157,7 +173,7 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[String], now: i6
                 ("running per the card, but no live pane or session".into(), Plan::Owner(why))
             }
         };
-        out.push(Finding { project: Some(r.project.clone()), label: r.label.clone(), state: "orphaned", note, plan, done: None, pane: r.pane.clone(), session_id: None, auto: false });
+        out.push(Finding { project: Some(r.project.clone()), label: r.label.clone(), state: "orphaned", note, plan, done: None, pane: r.pane.clone(), session_id: None, auto: false, model: None, agent: None });
     }
     out
 }
@@ -195,7 +211,7 @@ pub fn declutter(data: &Path, root: &Path) -> usize {
     }
     let Ok(store) = crate::store::Store::open(data) else { return 0 };
     let now = crate::store::parse_utc(&crate::store::now_utc()).unwrap_or_default();
-    let paused: Vec<String> = crate::limits::list_paused(data).into_iter().map(|p| p.session_id).collect();
+    let paused: Vec<(String, i64)> = crate::limits::list_paused(data).into_iter().map(|p| (p.session_id, p.until)).collect();
     let sessions = crate::sessions::list(root, 100);
     if let Err(e) = crate::recovery::check(&store, &sessions, now, None) {
         eprintln!("Idle recovery: {e}");
@@ -278,8 +294,25 @@ mod tests {
             status: status.into(), cwd: "/x".into(), project: Some("p".into()), working_in: None, touched: vec![],
             started_at: Some(1_000_000), pid: None,
             pane: pane.map(|i| Pane { id: i.into(), target: "h:1.1".into(), label: "1.1".into() }),
-            updated: Some(updated.into()), needs: None, suggested_reply: None, feed: vec![], messages: vec![], subagents: Default::default(),
+            updated: Some(updated.into()), needs: None, suggested_reply: None, feed: vec![], messages: vec![], subagents: Default::default(), model: Some("claude-opus-5-5".into()),
         }
+    }
+
+    #[test]
+    fn finding_names_agent_and_model() {
+        let now = crate::store::parse_utc("2026-01-01T12:00:00Z").unwrap();
+        let f = assess(&[session("a", "busy", Some("%1"), "2026-01-01T11:59:00Z")], &[], &[], now);
+        assert_eq!((f[0].agent.as_deref(), f[0].model.as_deref()), (Some("claude"), Some("claude-opus-5-5")));
+    }
+
+    #[test]
+    fn long_pause_is_reported_short_pause_is_left() {
+        let now = crate::store::parse_utc("2026-01-01T12:00:00Z").unwrap();
+        let s = [session("e", "idle", Some("%5"), "2026-01-01T11:59:00Z")];
+        let f = assess(&s, &[], &[("sid-e".into(), now + 2 * 24 * 3600)], now);
+        assert_eq!(f[0].state, "stuck");
+        assert!(matches!(f[0].plan, Plan::Owner(_)));
+        assert_eq!(assess(&s, &[], &[("sid-e".into(), now + 3600)], now)[0].state, "ok");
     }
 
     #[test]
@@ -297,7 +330,7 @@ mod tests {
             session("f", "busy", Some("%6"), fresh),
         ];
         let runs = [run("%1", false), run("%2", true), run("%9", false)];
-        let f = assess(&sessions, &runs, &["sid-e".into()], now);
+        let f = assess(&sessions, &runs, &[("sid-e".into(), now + 600)], now);
         let got: Vec<_> = f.iter().map(|f| (f.state, matches!(f.plan, Plan::None))).collect();
         assert_eq!(f[0].plan, Plan::Nudge("%1".into()));
         assert_eq!(got[1], ("idle", true)); // card finished: left alone

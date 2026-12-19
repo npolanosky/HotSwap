@@ -217,6 +217,7 @@ pub fn parse_feed(text: &str, keep: usize, root: Option<&Path>) -> Tail {
     let mut updated = None;
     let mut tools: Vec<Vec<String>> = Vec::new();
     let mut busy = false;
+    let mut model = None;
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         let p = &v["payload"];
@@ -226,6 +227,11 @@ pub fn parse_feed(text: &str, keep: usize, root: Option<&Path>) -> Tail {
             updated = at.clone();
         }
         match (v["type"].as_str().unwrap_or(""), kind) {
+            ("turn_context", _) => {
+                if let Some(m) = p["model"].as_str() {
+                    model = Some(m.to_string());
+                }
+            }
             ("event_msg", "task_started") => busy = true,
             ("event_msg", "task_complete" | "turn_aborted") => busy = false,
             ("response_item", "message") => {
@@ -253,7 +259,7 @@ pub fn parse_feed(text: &str, keep: usize, root: Option<&Path>) -> Tail {
         }
     }
     let skip = out.len().saturating_sub(keep);
-    Tail { feed: out.split_off(skip), updated, touched: rank_projects(&tools), busy }
+    Tail { feed: out.split_off(skip), updated, touched: rank_projects(&tools), busy, model }
 }
 
 fn session(root: &Path, id: &str, cwd: PathBuf, kind: &str, status: &str) -> Session {
@@ -278,6 +284,7 @@ fn session(root: &Path, id: &str, cwd: PathBuf, kind: &str, status: &str) -> Ses
         feed: Vec::new(),
         messages: Vec::new(),
         subagents: Default::default(),
+        model: None,
     }
 }
 
@@ -285,6 +292,7 @@ fn add_log(s: &mut Session, log: &Path, keep: usize, root: &Path) -> bool {
     let Some(t) = tail_cached(log, keep, root, parse_feed) else { return false };
     s.feed = t.feed;
     s.updated = t.updated;
+    s.model = t.model;
     s.touched = t.touched.into_iter().filter(|(n, _)| root.join(n).is_dir()).collect();
     if let Some((top, _)) = s.touched.first() {
         s.working_in = Some(top.clone());

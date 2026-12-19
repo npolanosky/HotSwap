@@ -80,6 +80,8 @@ pub struct Session {
     pub messages: Vec<crate::inbox::MessageStatus>,
     /// Subagents this session spawned (D103). Claude's own `idle` can mean "waiting on subagents".
     pub subagents: Subagents,
+    /// The model it is running (H7): the newest one its transcript names; empty when unknown.
+    pub model: Option<String>,
 }
 
 /// A subagent that wrote nothing for this long isn't running, though it never finished.
@@ -328,6 +330,8 @@ pub struct Tail {
     pub touched: Vec<(String, usize)>,
     /// A turn was still running at the end (only Codex logs say).
     pub busy: bool,
+    /// The newest model the log names.
+    pub model: Option<String>,
 }
 
 /// How many recent tool calls decide where a session is working.
@@ -339,6 +343,7 @@ pub fn parse_feed(text: &str, keep: usize, root: Option<&Path>) -> Tail {
     let mut out: Vec<FeedLine> = Vec::new();
     let mut updated = None;
     let mut tool_projects: Vec<Vec<String>> = Vec::new();
+    let mut model = None;
     for line in text.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
         let kind = v.get("type").and_then(Value::as_str).unwrap_or("");
@@ -351,6 +356,10 @@ pub fn parse_feed(text: &str, keep: usize, root: Option<&Path>) -> Tail {
         let at = v.get("timestamp").and_then(Value::as_str).map(str::to_string);
         if at.is_some() {
             updated = at.clone();
+        }
+        // Claude writes `<synthetic>` for its own notices: not a model.
+        if let Some(m) = v.pointer("/message/model").and_then(Value::as_str).filter(|m| !m.starts_with('<')) {
+            model = Some(m.to_string());
         }
         let content = v.pointer("/message/content");
         let mut push = |who, text: String| {
@@ -383,7 +392,7 @@ pub fn parse_feed(text: &str, keep: usize, root: Option<&Path>) -> Tail {
         }
     }
     let skip = out.len().saturating_sub(keep);
-    Tail { feed: out.split_off(skip), updated, touched: rank_projects(&tool_projects), busy: false }
+    Tail { feed: out.split_off(skip), updated, touched: rank_projects(&tool_projects), busy: false, model }
 }
 
 /// Projects by how many of the recent tool calls touched them.
@@ -435,6 +444,7 @@ pub fn parse_agents(json: &str, root: &Path) -> Vec<Session> {
                 updated: None,
                 messages: Vec::new(),
                 subagents: Subagents::default(),
+                model: None,
                 needs: None,
                 suggested_reply: None,
                 feed: Vec::new(),
@@ -549,6 +559,7 @@ fn claude_list(root: &Path, feed_lines: usize) -> Vec<Session> {
         if let Some(t) = transcript_path(&s.session_id).and_then(|p| tail_cached(&p, feed_lines, root, parse_feed)) {
             s.feed = t.feed;
             s.updated = t.updated;
+            s.model = t.model;
             // Only folders that exist on the board count (paths can name files or old folders).
             s.touched = t.touched.into_iter().filter(|(n, _)| root.join(n).is_dir()).collect();
             if let Some((top, _)) = s.touched.first() {
@@ -704,6 +715,14 @@ mod tests {
         assert_eq!((s[1].status.as_str(), s[1].project.as_deref(), s[1].pid), ("busy", Some("homeAssistant"), Some(42)));
         assert_eq!((s[2].status.as_str(), s[2].project.as_deref()), ("unknown", None));
         assert!(parse_agents("not json", Path::new("/p")).is_empty());
+    }
+
+    #[test]
+    fn model_is_the_newest_real_one() {
+        let log = r#"{"type":"assistant","timestamp":"t1","message":{"model":"claude-sonnet-5-5","content":[{"type":"text","text":"a"}]}}
+{"type":"assistant","timestamp":"t2","message":{"model":"claude-opus-5-5","content":[{"type":"text","text":"b"}]}}
+{"type":"assistant","timestamp":"t3","message":{"model":"<synthetic>","content":[{"type":"text","text":"c"}]}}"#;
+        assert_eq!(parse_feed(log, 10, None).model.as_deref(), Some("claude-opus-5-5"));
     }
 
     #[test]

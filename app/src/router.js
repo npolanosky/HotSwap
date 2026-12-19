@@ -50,7 +50,10 @@ function pressure(agent, tier, ctx) {
     const pace = u.pace?.[key];
     const hours = Math.min((w.resets_at - now) / 3600, [0.05, 0.1, 0.3, 0.75, 1.5][tier]);
     const reserve = cost[tier] / (key === 'seven_day' ? 5 : 1);
-    const expected = w.used_percentage + Math.max(reserve, (pace?.rate_per_hour ?? 0) * hours);
+    // H8: never start into the last couple of points before the cap: the run would be paused
+    // at once and sit open for the whole reset window.
+    const margin = key === 'seven_day' ? 0.5 : 2;
+    const expected = w.used_percentage + Math.max(reserve, margin, (pace?.rate_per_hour ?? 0) * hours);
     if (expected >= cap) return Infinity;
     risk = Math.max(risk, expected / 5 + Math.max(0, (pace?.projected ?? 0) - cap) / 2);
   }

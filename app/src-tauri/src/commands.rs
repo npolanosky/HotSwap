@@ -2323,7 +2323,7 @@ async fn unstick(app: State<'_, App>) -> Res<Vec<hotswap_core::unstick::Finding>
         tauri::async_runtime::spawn_blocking(move || hotswap_core::sessions::list(&root, 0)).await.map_err(err)?
     };
     let now = hotswap_core::store::parse_utc(&now_utc()).unwrap_or_default();
-    let paused: Vec<String> = hotswap_core::limits::list_paused(&data).into_iter().map(|p| p.session_id).collect();
+    let paused: Vec<(String, i64)> = hotswap_core::limits::list_paused(&data).into_iter().map(|p| (p.session_id, p.until)).collect();
     let mut findings = {
         let store = app.store.lock().map_err(err)?;
         unstick::assess(&sessions, &unstick::runs_of(&store), &paused, now)
