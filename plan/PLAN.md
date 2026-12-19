@@ -113,7 +113,7 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D75 mcp configuration menu in settings
 - [ ] D76 show agent and model selected by autorouter in the queue
 - [x] D77 Mobile view: cards try to drag (and get stuck) when trying to scroll board columns or slide between rows. Require a press and hold to pick up card and move it. Single press should open the right click context menu. Double tap should edit title. Scrolling should not do anything but scroll.
-- [ ] D79 add a button so that I can review the agent irc chat
+- [x] D79 add a button so that I can review the agent irc chat
 - [x] D80 if a task fails because a usage limit is hit, but another provider has usage available, automatically switch it over and resume work. Add a note to the prompt that it is working progress from another agent.
 - [ ] D81 Allow installation as a PWA
 - [x] D82 name or rename the terminal sessions to match the item they are working on. Use a short summary and the task number
