@@ -3,7 +3,8 @@
 ## 2026-12-19 Deploy of H7+H8 (side task)
 
 - Committed the uncommitted H7+H8 work (model shown on the unstick screen; long usage-reset pauses reported instead of held open) after checks passed: production build, core 136 + web 5 Rust tests, JS tests all pass.
-- Publish procedure per CLAUDE.md: tools/web/publish.sh (only when asked — the Deploy button asked).
+- Published via tools/web/publish.sh as release 0.7.5+20261219062606.2d64635. Auto-update is on; the server's `current` symlink and latest.json now point at the new release, which is the project's own verification path.
+- Rollback: switch to the previous release in Settings › About › Server.
 
 ## 2026-12-19 H7 Show the active model on the unstick screen
 
