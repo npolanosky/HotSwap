@@ -8,6 +8,18 @@ const item = (id, status) => ({ id, title: `${id} title`, status, source: 'plan/
 const sess = (id, status, o = {}) => ({ session_id: id, agent: 'claude', status, project: 'Proj', feed: [], pane: { id: `%${id}` }, ...o });
 const empty = { active: null, queue: [], also: [] };
 
+test('the phone lists experiments only inside their Sandbox case', () => {
+  const projects = new Map([...cards,
+    card('box', 'Sandbox', { case: true }),
+    card('toy', 'Sandbox/toy', { group: 'Sandbox' }),
+    card('secret', 'Sandbox/hidden', { group: 'Sandbox', hidden: true }),
+    card('other', 'sandbox/sketch', { group: 'sandbox' }),
+  ]);
+  assert.deepEqual(projectList(projects).map((c) => c.id), ['q', 'p']);
+  assert.deepEqual(projectList(projects, { sandbox: 'Sandbox' }).map((c) => c.id), ['toy']);
+  assert.deepEqual(projectList(projects, { sandbox: 'sandbox' }).map((c) => c.id), ['other']);
+});
+
 test('agents sort by need, and a session with a question counts as waiting on you', () => {
   const sessions = [sess('1', 'idle', { updated: '2026-01-01' }), sess('2', 'busy'), sess('3', 'idle', { updated: '2026-02-01' }), sess('4', 'stale')];
   const list = agentList({ sessions, console: empty, cards, questions: [{ session_id: '1', project_id: 'p' }] });

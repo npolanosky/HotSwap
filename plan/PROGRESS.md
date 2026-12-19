@@ -1,5 +1,59 @@
 # Progress
 
+## 2026-12-19 H6 Send-to only reaches truly idle agents
+
+- Already enforced before this run: `idleHere` (UI) and the backend `idle_for_card` / `deliver_checked` refuse any session that is working, waiting on you, has running or stalled subagents, owns an unfinished card, is limit-paused or has undelivered messages. The server rechecks at send time, so a stale click can't land on a busy agent.
+- New: with two or more truly idle agents in the project, the active slot shows a picker for which one gets the card, plus "close the other idle" which closes their tmux panes after the card was delivered (keeps the project within its agent limit). `main.js` `idleAll`; `idleHere` is its first entry; the redraw signature covers all idle agents.
+- JS suite and front end build pass. Not checked in a browser or with live panes; the close path uses the existing `capturePane` identity + `closePane` check, and failure only toasts.
+- Handoff for Review.
+
+## 2026-12-19 H5 Exclude models from automatic task routing
+
+- Settings › General › Models for automatic routing lists models by provider. Unchecking a model excludes it from automatic queue picks, estimates, and limit-triggered reassignment. A model selected explicitly under a card's Description & agent is eligible for that card.
+- The web and desktop backends store exclusions separately from other settings writes, so a stale tab saving its camera or theme preserves the exclusions. The launch handler rechecks model eligibility before starting a queued task or switching providers.
+- JavaScript and Rust suites and the production build passed. A loopback fixture checked older settings, persistence, stale saves, and re-enabling a model. Chromium checked changing the queue preview, reloading, and saving an excluded model as a card override. The browser fixture initially needed a complete project log and a selector scoped to the kanban.
+- Handoff for Review. Native Tauri and live agent launches were outside verification.
+
+## 2026-12-19 D113 Diagnose Ollama 502 despite a successful Settings test
+
+- Earlier diagnostics recorded 12 models from Herd’s catalog (HTTP 200) while Codex generation at `/v1/responses` returned HTTP 502 with “All connection attempts failed.” The old Settings test treated catalog availability as success. The available logs identify an upstream generation failure, with no record of the specific worker or connection failure.
+- Settings now checks the catalog and sends a short generation request through the configured runner’s API. It reports the model, route, and HTTP error separately from the catalog result. Commit all and Deploy use the matching runner’s generation route for readiness. The periodic service check stays catalog-only.
+- Rust core and web tests, the JavaScript suite, and the production build passed. A loopback fixture verified HTTP 200 catalogs alongside generation 502s, recovery on all three runner APIs, and empty catalogs. Chromium verified the warning, recovery, an unsaved host, and Settings redraws. Loopback and Chromium needed execution outside the shell sandbox.
+- A direct check initially hit the shell sandbox’s DNS restriction. Outside the sandbox, the configured Herd returned HTTP 200 for its 12-model catalog and short generations through both `/api/chat` and `/v1/responses`. Native Tauri compilation stopped at the missing dbus-1 development files.
+- Handoff for Review.
+
+## 2026-12-19 G2 Refresh documentation and in-app wording
+
+- Updated the README for phone card actions, the interactive terminal, service bars, standalone Ollama, card identity, and parallel handoffs. Corrected the plan template's description of what the board writes, updated the build and release guidance, and added the existing `--item` option to CLI help for questions.
+- Updated the welcome tour, dependency notice, and Settings About to match the current agent and terminal behavior. Matched the source installer’s Node version check to Vite’s supported range.
+- The JavaScript and Rust core/web suites, production build, shell syntax check, Node version boundary checks, local Markdown link check, and mocked Chromium walkthrough passed. An initial edit script hit a quoting error before making changes and was rerun successfully. A fresh native installation and a live provider run were outside this pass.
+- Handoff for Review.
+
+## 2026-12-19 G13 Restore Sandbox access on the phone
+
+- The upstream Sandbox is discovered from a top-level folder named `Sandbox` under the projects root, with case-insensitive matching. The 3D board still opens its case. The phone now has a Sandbox entry under Tasks → Projects. Its experiment list has a New experiment action that reuses the existing form and writes into the selected case. The README explains how to find or set up the Sandbox.
+- The production build, JavaScript suite, and Rust sandbox scan and project creation tests passed. Chromium checked keyboard entry and return on the 3D board, opening an existing experiment by touch, an empty case, and creating an on-disk experiment and starter plan in the selected case. It also checked that the main Tasks plus button still targets the projects root. The isolated loopback fixture ran outside the shell sandbox.
+- Handoff for Review. The checks used desktop and mobile emulation in Chromium.
+
+## 2026-12-19 H4 Keep agent-limit deferrals in the Scheduler
+
+- Auto-start now shows one toast per project while a project agent-limit deferral persists. The Scheduler keeps the reason visible during retry cooldowns. A successful start or removal of the project's remaining queued work clears the deferral.
+- The production build and all 13 JavaScript test files passed. Before the fix, Chromium reproduced the Scheduler losing the reason after the toast. After the fix, mocked route calls verified repeated failures, a persistent reason, one toast, queue removal, successful retry, and a fresh toast after requeue.
+- Handoff for Review. The browser check used mocked starts and launched no live agents.
+
+## 2026-12-19 C4 Racks topple during Tidy
+
+- Reproduced two racks crossing during Tidy in Chromium. The drag collision solver knocked one over, spilled cartridges, and changed the packed layout.
+- Tidy now puts racks and their seated cartridges directly in their packed positions. Loose members still fly into their slots. Undo and Redo restore rack positions without running a collision path, while manually dragged racks still transmit impacts and can topple. Rebuilding a rack removes the old model from the scene before replacing it.
+- The production build and all JavaScript test files passed. The Chromium fixture verified crossed paths, upright and disjoint racks, reseated cartridges, saved positions and orientation, one model per rack, Undo and Redo, and manual toppling. The browser used mocked save APIs. The native Tauri webview was outside verification.
+- Handoff for Review.
+
+## 2026-12-19 Deploy of be611dc (side task)
+
+- Committed the accepted but uncommitted work (D66, D81, D93, F2, plus new plan items C4/D113/G13/G14/H4) as be611dc on web-server. Checks first: production build, 133 core tests, 57 JS tests all passed.
+- Published via tools/web/publish.sh as release 0.7.5+20261219045818.be611dc. Auto-update is on; the running server's `current` symlink points at the new release, which is the project's own verification path.
+- Handoff for Review. Rollback: switch to the previous release in Settings › About › Server.
+
 ## 2026-12-18 F2 Add and edit cards in the mobile view
 
 - The project screen has an Add card form that defaults to the active phase and offers a phase picker for plans with multiple destinations. Adding to another phase shows all phases so the new card is visible. For projects that need a plan, the screen points to setup in the full board.

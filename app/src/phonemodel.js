@@ -165,10 +165,11 @@ export function hotProjects({ cards, console: con, questions, sessions }, max = 
 
 /** The projects list: real projects (not groups or the Sandbox case), filtered by `query`,
  *  those with something going on first, then by last activity. */
-export function projectList(cards, { query = '', busy = new Set(), hidden = false } = {}) {
+export function projectList(cards, { query = '', busy = new Set(), hidden = false, sandbox = null } = {}) {
   const q = query.trim().toLowerCase();
   return [...cards.values()]
     .filter((c) => !c.is_group && !c.case && (hidden || !c.hidden))
+    .filter((c) => (c.group ?? null) === sandbox)
     .filter((c) => !q || c.name.toLowerCase().includes(q) || (c.next_step ?? '').toLowerCase().includes(q) || (c.description ?? '').toLowerCase().includes(q))
     .sort((a, b) => (busy.has(b.id) - busy.has(a.id)) || (b.last_active ?? 0) - (a.last_active ?? 0) || a.name.localeCompare(b.name));
 }

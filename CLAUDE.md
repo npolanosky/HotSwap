@@ -33,15 +33,16 @@ the surrounding style (terse comments that say why).
   `/api/_server*` (releases, install, restart, auto-update).
 - `app/src/`: front end. `api.js` = transport (Tauri or HTTP). `board.js` = Three.js scene.
   `groups.js` = group floor areas + tidy layout. `rack.js` = rack model (its header comment is a
-  contract). `racks.js` = racks on the board. `web.js` = browser-only Settings › Server.
+  contract). `racks.js` = racks on the board. `web.js` = browser-only Settings › About › Server.
 - `tools/web/`: `install.sh` (first install), `publish.sh` (make a release).
 
 ## Build and test
 
-    cd app && npm ci && npm run build          # front end → app/dist
-    cargo build -p hotswap-web                 # web server (debug)
-    cargo test -p hotswap-core                 # 78 tests, ~2 s; safe since the kill fix
-    cd app && npx tauri build --no-bundle      # desktop: needs libwebkit2gtk-4.1-dev, not installed here
+    npm --prefix app ci && npm --prefix app run build  # front end → app/dist
+    node --test app/test/*.test.js                     # front-end tests
+    cargo build -p hotswap-web                         # web server (debug)
+    cargo test -p hotswap-core -p hotswap-web           # Rust tests
+    cd app && npx tauri build --no-bundle               # requires Tauri's native libraries
 
 Dev server on a fixture (port of your own, not the live port):
 
@@ -58,7 +59,7 @@ gives WebGL here). See `_harness/README.md`.
 ## Releases (manual)
 
 `tools/web/publish.sh --note "what changed"` builds the checkout into
-`~/.local/share/hotswap-web/releases/<id>` and marks it latest. Auto-update is OFF: the owner
+`~/.local/share/hotswap-web/releases/<id>` and marks it latest. If auto-update is enabled, the server installs it automatically. Otherwise, the owner
 installs it from Settings › About › Server. Only publish when asked. Commit before publishing,
 or the release id gets `-dirty`. Commit messages end with
 `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; git identity for this repo is

@@ -193,3 +193,5 @@ Done when:
 - [x] H2 automatically create additional agents when tasks can be run in parallel, up to the limit, and being mindful of the other rule respecting completion of items as the priority especially when approaching usage limits.
 - [x] H3 have scheduler check new items to see if they are the same as/extremely similar to ones already in the queue
 - [x] H4 when agent limit met, message about auto-start deferred pops up repeatedly. Show it only once and then have that status remain in scheduler.
+- [x] H5 allow disabling models from automatic selection. Still allow user to specifically override it for that card/task
+- [x] H6 When a task is manually started using the *send to X* function in the queue, make sure it is not possible for it to step on a task which is running or has subagents running. Only ones which are truly idle.

@@ -647,6 +647,9 @@ impl StartReq {
             if agent.as_deref().is_some_and(|a| a != self.agent.key()) || model.is_some() && model != &self.model {
                 return Err("Pinned agent or model changed".into());
             }
+            if r.auto_route && !st.settings.allows_auto_model(self.agent.key(), self.model.as_deref(), pref.and_then(|p| p.model.as_deref())) {
+                return Err("Automatic model eligibility changed".into());
+            }
             if !r.auto_route && model.is_none() {
                 let default = project.model.as_ref().filter(|_| project.agent.as_deref().is_none_or(|a| a == self.agent.key()))
                     .or_else(|| st.settings.agent_models.get(self.agent.key()));
@@ -766,6 +769,14 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         }
         let old = active.run.as_ref().unwrap();
         let change = req.reassign.as_ref().unwrap();
+        if change.auto {
+            let card_model = active.item_id.as_ref()
+                .and_then(|id| store.state.item_prefs.get(&format!("{}|{id}", active.project_id)))
+                .and_then(|pref| pref.model.as_deref());
+            if !store.state.settings.allows_auto_model(agent.key(), model.as_deref(), card_model) {
+                return Err("Automatic model eligibility changed".into());
+            }
+        }
         change.stop(&store, &active)?;
         let run = start::start(&dir, &name, active.item_id.as_deref(), &active.label, agent, req.mode,
             &format!("[Hot Swap] {prompt}"), model.as_deref(), host.as_deref())
@@ -1050,15 +1061,20 @@ async fn agent_models(app: State<'_, App>) -> Res<hotswap_core::models::Models> 
 async fn ollama_ready(app: State<'_, App>, model: String) -> Res<bool> {
     let host = app.store.lock().map_err(err)?.state.settings.ollama_host.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let codex = hotswap_core::start::Agent::Ollama.harness() == "codex";
-        hotswap_core::models::ollama_ready(host.as_deref(), &model, codex)
+        hotswap_core::models::ollama_ready(host.as_deref(), &model, hotswap_core::start::Agent::Ollama.harness())
     }).await.map_err(err)
 }
 
 /// Settings › Ollama server › Test connection (D39): ask the address as typed, saved or not.
 #[tauri::command]
-async fn test_ollama(host: Option<String>, status_only: Option<bool>) -> Res<hotswap_core::models::OllamaTest> {
-    tauri::async_runtime::spawn_blocking(move || hotswap_core::models::ollama_test(host.as_deref(), status_only.unwrap_or(false))).await.map_err(err)
+async fn test_ollama(app: State<'_, App>, host: Option<String>, status_only: Option<bool>) -> Res<hotswap_core::models::OllamaTest> {
+    let model = if status_only == Some(true) { None } else {
+        app.store.lock().map_err(err)?.state.settings.agent_models.get("ollama").cloned()
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let inference = (status_only != Some(true)).then(|| (hotswap_core::start::Agent::Ollama.harness(), model.as_deref()));
+        hotswap_core::models::ollama_test(host.as_deref(), inference)
+    }).await.map_err(err)
 }
 
 /// Whether the `hotswap` agent skill is installed for Claude Code and Codex, and current.
@@ -1534,8 +1550,34 @@ fn set_settings(app: State<'_, App>, mut settings: hotswap_core::Settings, routi
     let mut store = app.store.lock().map_err(err)?;
     // A stale tab saving its camera must never re-enable automatic starts.
     settings.auto_route = routing.unwrap_or(store.state.settings.auto_route);
+    settings.excluded_auto_models = store.state.settings.excluded_auto_models.clone();
     store.state.settings = settings;
     store.save().map_err(err)
+}
+
+#[tauri::command]
+fn set_model_excluded(app: State<'_, App>, agent: String, model: String, excluded: bool) -> Res<()> {
+    let model = model.trim();
+    if !matches!(agent.as_str(), "claude" | "codex" | "ollama") || model.is_empty() || model.chars().any(char::is_control) {
+        return Err("Choose a provider and model".into());
+    }
+    let mut store = app.store.lock().map_err(err)?;
+    let previous = store.state.settings.excluded_auto_models.clone();
+    let models = &mut store.state.settings.excluded_auto_models;
+    let ids = models.entry(agent.clone()).or_default();
+    ids.retain(|id| id != model);
+    if excluded {
+        ids.push(model.to_owned());
+        ids.sort();
+    }
+    if ids.is_empty() {
+        models.remove(&agent);
+    }
+    if let Err(e) = store.save() {
+        store.state.settings.excluded_auto_models = previous;
+        return Err(err(e));
+    }
+    Ok(())
 }
 
 /// What was logged on a card before (its handoffs, sent-backs, reopenings), newest last, so a
@@ -2246,6 +2288,11 @@ mod routing_tests {
         assert!(req.target(&store).is_err());
         store.state.settings.auto_route = true;
         assert_eq!(req.target(&store).unwrap(), item);
+        store.state.settings.excluded_auto_models.insert("claude".into(), vec!["opus".into(), "sonnet".into()]);
+        assert_eq!(req.target(&store).unwrap_err(), "Automatic model eligibility changed");
+        req.model = None;
+        assert_eq!(req.target(&store).unwrap_err(), "Automatic model eligibility changed");
+        req.model = Some("haiku".into());
         req.mode = hotswap_core::start::Mode::Full;
         assert!(req.target(&store).is_err());
         req.mode = hotswap_core::start::Mode::Default;

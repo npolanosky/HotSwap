@@ -1,6 +1,6 @@
 //! `hotswap log|ask|questions|chat`: how agents post back to Hot Swap. The app binary runs this
 //! instead of opening its window when given one of these commands. Appends to the project
-//! history and the question list in Hot Swap's data dir; it never touches a repo or `state.json`.
+//! history and questions in Hot Swap's data dir. A handoff can move a running card to Review.
 
 use std::collections::HashMap;
 use std::process::exit;
@@ -17,8 +17,8 @@ const USAGE: &str = "hotswap: post back to Hot Swap (the user's project board)
   hotswap chat claim PATH... | release [PATH...]
       Coordinate project-relative edits. Refresh claims within 15 minutes.
   hotswap log --tried TEXT [--outcome TEXT] [--next TEXT] [--item ID] [--link REF]
-      Add to the project's history: what you tried or changed, what happened, what's next.
-  hotswap ask TEXT
+      Record a handoff in the project's history and move the matching run to Review.
+  hotswap ask TEXT [--item ID]
       Put a question on the board under \"Waiting on you\". The answer is sent to your session.
   hotswap questions
       This project's questions and their answers.

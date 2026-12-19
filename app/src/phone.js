@@ -53,7 +53,11 @@ export function initPhone(bridge) {
     <nav class="ptabs" aria-label="Sections">${TABS.map(([k, l]) => `<button type="button" data-tab="${k}"><i class="pico pico-${k}"></i><span>${l}</span><b class="pbadge"></b></button>`).join('')}</nav>`;
   document.body.append(root);
   root.addEventListener('click', onClick);
-  root.addEventListener('input', (e) => { const k = e.target.dataset?.k; if (k) ui.drafts[k] = e.target.value; });
+  root.addEventListener('input', (e) => {
+    const k = e.target.dataset?.k;
+    if (k) ui.drafts[k] = e.target.value;
+    if (k === 'search:projects') redraw();
+  });
   root.addEventListener('submit', (e) => {
     e.preventDefault();
     const b = e.submitter ?? e.target.querySelector('[data-act]');
@@ -125,7 +129,7 @@ function signature() {
     s.console, top().kind === 'tasks' && s.console.queue.map(B.queuePick),
     s.questions.map((q) => q.id), s.review?.handoffs?.length, s.hookInstalled,
     s.sessions.map((x) => [x.session_id, x.agent, x.ollama, x.status, x.updated, x.feed.length, x.needs, x.subagents, x.pane?.id, x.messages?.length]),
-    [...s.cards.values()].map((c) => [c.id, c.last_active, c.open_items, c.next_step, c.active_phase]),
+    [...s.cards.values()].map((c) => [c.id, c.name, c.case, c.group, c.hidden, c.last_active, c.open_items, c.next_step, c.active_phase]),
     [...ui.detailAt.values()], s.usage, s.ollamaConnection, s.limits?.guard, s.limits?.paused?.length, s.settings?.max_active, s.scheduler,
   ]);
 }
@@ -192,7 +196,7 @@ function paint(el, html) {
   el.scrollTop = y;
 }
 
-const SCREENS = { inbox: inboxScreen, agents: agentsScreen, agent: agentScreen, tasks: tasksScreen, project: projectScreen, more: moreScreen };
+const SCREENS = { inbox: inboxScreen, agents: agentsScreen, agent: agentScreen, tasks: tasksScreen, sandbox: sandboxScreen, project: projectScreen, more: moreScreen };
 
 function redraw(fresh = false) {
   if (!on()) return;
@@ -427,13 +431,28 @@ function composer(s) {
 
 // ---------- Tasks ----------
 
+function projectRows({ query, sandbox } = {}) {
+  const con = S().console;
+  const busy = new Set([...M.runsOf(con), ...con.queue].map((r) => r.project_id));
+  for (const s of S().sessions) if (s.status !== 'stale') { const c = [...S().cards.values()].find((x) => x.name === M.workingIn(s)); if (c) busy.add(c.id); }
+  return M.projectList(S().cards, { query, busy, sandbox }).map((c) => {
+    const d = ui.details.get(c.id);
+    const cols = d ? M.projectColumns(c, d, ctx()) : null;
+    const tags = cols ? [['Decisions', 'needs you', 'hot'], ['InProgress', 'running', 'busy'], ['Review', 'review', 'warn'], ['Queued', 'queued', 'dim']]
+      .filter(([k]) => cols[k].length).map(([k, l, cl]) => `<span class="ptag ${cl}">${cols[k].length} ${l}</span>`).join('') : '';
+    return `<button type="button" class="prow-item proj" data-act="project" data-p="${esc(c.id)}">
+      <span class="pmain"><b>${esc(base(c.name))}</b>${c.parent ? `<small class="dim">${esc(c.parent)}</small>` : ''}
+      <small>${c.active_phase ? esc(short(c.active_phase, 50)) + ' · ' : ''}${c.open_items} open${c.git?.dirty && !c.git.plan_only ? ' · uncommitted' : ''}</small>
+      ${tags ? `<span class="ptags">${tags}</span>` : ''}</span><span class="pwhen">${c.last_active ? M.since(c.last_active) : ''}</span></button>`;
+  }).join('');
+}
+
 function tasksScreen() {
   const con = S().console;
   const runs = M.runsOf(con);
-  const busy = new Set([...runs, ...con.queue].map((r) => r.project_id));
-  for (const s of S().sessions) if (s.status !== 'stale') { const c = [...S().cards.values()].find((x) => x.name === M.workingIn(s)); if (c) busy.add(c.id); }
-  const q = ui.drafts['search:projects'] ?? '';
-  const projects = M.projectList(S().cards, { query: q, busy });
+  const rows = projectRows({ query: ui.drafts['search:projects'] });
+  const cases = [...S().cards.values()].filter((c) => c.case && !c.hidden).map((c) =>
+    btn('sandbox', `<span class="pmain"><b>${esc(c.name)}</b><small>Experiments</small></span><span aria-hidden="true">›</span>`, { p: c.id }, 'prow-item')).join('');
   const cap = S().settings?.max_active || 4;
   const running = runs.map((r) => {
     const s = r.run.pane ? S().sessions.find((x) => x.pane?.id === r.run.pane) : null;
@@ -447,16 +466,6 @@ function tasksScreen() {
       <span class="pnum">${i + 1}</span><button type="button" class="pmain plain" data-act="qmenu" data-i="${i}"><b>${esc(short(r.label, 90))}</b><small>${esc(nameOf(r.project_id))}${r.feedback ? ' · sent back' : ''}</small>${pick ? `<small>${esc(pick)}</small>` : ''}</button>
       ${btn('qup', '↑', { i }, `ptiny${i === 0 ? ' off' : ''}`)}${btn('qmenu', '⋯', { i }, 'ptiny')}</div>`;
   }).join('');
-  const rows = projects.map((c) => {
-    const d = ui.details.get(c.id);
-    const cols = d ? M.projectColumns(c, d, ctx()) : null;
-    const tags = cols ? [['Decisions', 'needs you', 'hot'], ['InProgress', 'running', 'busy'], ['Review', 'review', 'warn'], ['Queued', 'queued', 'dim']]
-      .filter(([k]) => cols[k].length).map(([k, l, cl]) => `<span class="ptag ${cl}">${cols[k].length} ${l}</span>`).join('') : '';
-    return `<button type="button" class="prow-item proj" data-act="project" data-p="${esc(c.id)}">
-      <span class="pmain"><b>${esc(base(c.name))}</b>${c.parent ? `<small class="dim">${esc(c.parent)}</small>` : ''}
-      <small>${c.active_phase ? esc(short(c.active_phase, 50)) + ' · ' : ''}${c.open_items} open${c.git?.dirty && !c.git.plan_only ? ' · uncommitted' : ''}</small>
-      ${tags ? `<span class="ptags">${tags}</span>` : ''}</span><span class="pwhen">${c.last_active ? M.since(c.last_active) : ''}</span></button>`;
-  }).join('');
   return {
     title: 'Tasks',
     sub: `${runs.length} running · ${con.queue.length} queued · up to ${cap} at once`,
@@ -465,7 +474,17 @@ function tasksScreen() {
       ${runs.length ? `<h3>Running <b>${runs.length}</b></h3><div class="plist">${running}</div>` : ''}
       <h3>Up next <b>${con.queue.length}</b></h3>${queue ? `<div class="plist">${queue}</div>` : '<div class="dim small pnote">Queue a card from a project and it starts when there’s room.</div>'}
       <h3>Projects</h3><input type="search" class="psearch" data-k="search:projects" placeholder="Search projects" aria-label="Search projects" autocomplete="off">
-      <div class="plist">${rows || '<div class="dim pnote">No projects match.</div>'}</div>`,
+      <div class="plist">${cases}${rows || '<div class="dim pnote">No projects match.</div>'}</div>`,
+  };
+}
+
+function sandboxScreen({ id }) {
+  const card = S().cards.get(id);
+  if (!card?.case || card.hidden) return { title: 'Sandbox', body: '<div class="dim pnote">This Sandbox is unavailable.</div>' };
+  return {
+    title: esc(card.name),
+    tools: btn('newexperiment', 'New experiment', { p: id }, 'ptool'),
+    body: `<div class="plist">${projectRows({ sandbox: card.name }) || '<div class="dim pnote">No experiments yet.</div>'}</div>`,
   };
 }
 
@@ -695,6 +714,7 @@ async function act(a, o, b) {
     case 'showdone': ui.showDone = true; redraw(); return;
     case 'phases': ui.allPhases = !!o.all; redraw(); return;
     case 'agent': closeSheet(); if (ui.tab !== 'agents') { ui.tab = 'agents'; ui.stacks.agents = [ui.stacks.agents[0]]; } push({ kind: 'agent', sid: o.sid, seg: o.seg }); return;
+    case 'sandbox': push({ kind: 'sandbox', id: o.p }); return;
     case 'project': closeSheet(); push({ kind: 'project', id: o.p }); loadDetail(o.p, true).then(() => redraw()); return;
     case 'seg': top().seg = o.seg; redraw(true); return;
     case 'item': ui.armed = null; await loadDetail(o.p); itemSheet(o.p, o.key); return;
@@ -909,6 +929,11 @@ async function act(a, o, b) {
     case 'ctx': closeSheet(); B.projectMenu(o.p); return;
     case 'refresh': closeSheet(); await loadDetail(o.p, true); redraw(); return;
     case 'newproject': B.newProject(); return;
+    case 'newexperiment': {
+      const card = S().cards.get(o.p);
+      if (card?.case && !card.hidden) B.newProject(card.name);
+      return;
+    }
     case 'settings': B.openSettings(); return;
     case 'unstick': await busy(b, async () => { const r = await api.unstick(); toast(typeof r === 'string' ? r : 'Unstick ran'); }); return;
     case 'desktop': location.search = '?m=0'; return;

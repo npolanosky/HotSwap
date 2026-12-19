@@ -128,6 +128,7 @@ fn main() {
             reorder_item,
             get_settings,
             set_settings,
+            set_model_excluded,
             get_sessions,
             send_message,
             get_questions,

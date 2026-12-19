@@ -58,6 +58,28 @@ test('wait on a pin, keep it across resets and never alter user preferences', ()
   assert.equal(pick('edit docs', c, pref).agent, undefined);
 });
 
+test('H5 skips models by provider and lets a card explicitly use an excluded model', () => {
+  const c = context();
+  c.excludedAutoModels = { ollama: ['qwen4:32b'], claude: ['sonnet'] };
+  assert.equal(pick('fix typo', c).model, 'llama:8b');
+  assert.equal(pick('implement search', c, { agent: 'claude' }).model, 'haiku');
+  const project = { agent: 'claude', model: 'sonnet' };
+  const ref = { label: 'implement search' };
+  const estimate = (pref, project) => preview(ref, pref, project, c.models, c.hierarchy, c.excludedAutoModels);
+  assert.equal(pick(ref.label, c, {}, project).model, undefined);
+  assert.equal(estimate({}, project), 'medium · claude');
+  assert.equal(pick(ref.label, c, project).model, 'sonnet');
+  assert.equal(estimate(project), 'medium · sonnet');
+  c.models.codex = list('gpt-mini');
+  c.excludedAutoModels.claude.push('gpt-mini');
+  assert.equal(pick(ref.label, c, { agent: 'codex' }).model, 'gpt-mini');
+  c.excludedAutoModels.codex = ['gpt-mini'];
+  assert.equal(pick(ref.label, c, { agent: 'codex' }).agent, undefined);
+  c.models.codex = [];
+  assert.equal(pick(ref.label, c, { agent: 'codex' }).agent, undefined);
+  assert.equal(pick(ref.label, c, { agent: 'codex', model: 'gpt-mini' }).model, 'gpt-mini');
+});
+
 test('projected exhaustion, expected run duration and weekly headroom can each change the route', () => {
   const c = context();
   c.usage.claude = meter(8, 200);

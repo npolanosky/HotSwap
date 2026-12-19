@@ -132,6 +132,18 @@ export function assigned(pref, project, settings, fallback, ctx) {
   return pick;
 }
 
+function modelChoices(agent, models, tier, pin, cardModel, exclusions) {
+  const excluded = exclusions?.[agent] ?? [];
+  const fixed = pin?.model;
+  if (fixed) {
+    if (fixed !== cardModel && excluded.includes(fixed)) return [];
+    // An explicit cloud ID can be newer than the picker. Local models must be online.
+    return (agent !== 'ollama' && pin.agent) || models.some(m => m.id === fixed) ? [fixed] : [];
+  }
+  if (agent === 'codex' && !models.length && !excluded.length) return [''];
+  return equivalents(agent, models.filter(m => !excluded.includes(m.id)), tier);
+}
+
 export function route(ref, pref, project, ctx) {
   const tier = classify(ref, pref);
   if (full(ctx)) return { tier: tiers[tier], pinned: (pref?.agent || pref?.model ? pref : project)?.agent || null, full: true };
@@ -144,12 +156,7 @@ export function route(ref, pref, project, ctx) {
     const level = pin?.agent ? 0 : rank(row, agent);
     if (level < 0) continue;
     if (!ctx.available.has(agent) || occupiedModel(ctx, agent, pin?.model)) continue;
-    const models = ctx.models[agent] ?? [];
-    const fixed = pin?.model;
-    // An explicit cloud ID can be newer than the picker. Local models must be online.
-    if (fixed && (agent === 'ollama' || !pin.agent) && !models.some(m => m.id === fixed)) continue;
-    const ids = fixed ? [fixed] : equivalents(agent, models, tier);
-    if (!ids.length && agent === 'codex' && !models.length) ids.push('');
+    const ids = modelChoices(agent, ctx.models[agent] ?? [], tier, pin, pref?.model, ctx.excludedAutoModels);
     const model = ids.find(id => !ctx.failed.has(agent + '/' + id));
     if (model === undefined) continue;
     let score = pressure(agent, tier, ctx) + (paced(agent, tier, ctx) ? 0 : Infinity);
@@ -223,11 +230,10 @@ export function waitReason(ref, { card, squad, question, retryMs, runs = [], ses
 }
 
 // Preview never samples load or writes preferences. It follows title/detail edits.
-export function preview(ref, pref, project, models, hierarchy) {
+export function preview(ref, pref, project, models, hierarchy, excludedAutoModels) {
   const tier = classify(ref, pref);
   const pin = pref?.agent || pref?.model ? pref : project;
-  const agent = pin?.agent;
-  const model = pin?.model || (agent ? equivalents(agent, models[agent] ?? [], tier)[0] :
-    levels(hierarchy, tiers[tier]).flat().map(a => equivalents(a, models[a] ?? [], tier)[0]).find(Boolean));
-  return [tiers[tier], model || agent].filter(Boolean).join(' · ');
+  const agents = pin?.agent ? [pin.agent] : levels(hierarchy, tiers[tier]).flat();
+  const model = agents.map(a => modelChoices(a, models[a] ?? [], tier, pin, pref?.model, excludedAutoModels)[0]).find(Boolean);
+  return [tiers[tier], model || pin?.agent].filter(Boolean).join(' · ');
 }

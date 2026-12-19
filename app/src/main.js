@@ -9,6 +9,7 @@ import { chooseNext, ORDERS } from './order.js';
 import { clean as cleanPage, same as samePage, mouseStep } from './nav.js';
 import { route, capacity, preview, selection, assigned, waitReason, DEFAULT_MAX_ACTIVE } from './router.js';
 import { readyAdmin, deployActive, hierarchyHtml, readRow, levels, describe, ROWS } from './hierarchy.js';
+import { modelExclusionsHtml } from './model-exclusions.js';
 import { projectWaits, waitSignature } from './decisions.js';
 import { api } from './api.js';
 import { cardIdentity, creatorLabel, editIdentity, saveCardIdentity } from './identity.js';
@@ -474,11 +475,11 @@ function editItemPref(item) {
     <label class="small">Description (Markdown), sent to the agent with the card
       <textarea id="prefDetail" rows="10" placeholder="Context, constraints, links, acceptance criteria…">${esc(pref.detail ?? '')}</textarea></label>
     <div class="row"><label class="small">Agent <select id="prefAgent">${agents.map(([v, l]) => `<option value="${v}" ${v === (pref.agent ?? '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <label class="small">Model <select id="prefModel">${modelOptions(pref.agent ?? '', pref.model ?? '')}</select></label></div>
+      <label class="small">Model <select id="prefModel">${modelOptions(pref.agent ?? '', pref.model ?? '', true)}</select></label></div>
     <div class="row"><button value="save" class="primary">Save</button><button value="cancel" formnovalidate>Cancel</button></div></form>`;
   document.body.append(dlg);
   const agent = dlg.querySelector('#prefAgent'), model = dlg.querySelector('#prefModel');
-  agent.onchange = () => { model.innerHTML = modelOptions(agent.value, ''); };
+  agent.onchange = () => { model.innerHTML = modelOptions(agent.value, '', true); };
   dlg.onclose = async () => {
     const save = dlg.returnValue === 'save';
     const next = { detail: dlg.querySelector('#prefDetail').value, agent: agent.value || null, model: agent.value ? model.value || null : null };
@@ -620,7 +621,7 @@ function itemCard(item, { edit = false, ticket = null, kanban = false, fresh = f
     <div class="ch"><span class="hd">${inlineMd(head)}</span>${edit ? '<button class="small" data-edit-next title="Set your own next step (N)">✎</button>' : ''}${id ? `<span class="cid">${esc(id)}</span>` : ''}</div>
     ${state.detail?.attribution?.[itemKey(item)] ? `<div class="small dim">By ${esc(creatorLabel(state.detail.attribution[itemKey(item)]))}</div>` : ''}
     ${rest && !cut ? `<div class="rest">${inlineMd(rest)}</div>` : ''}
-    ${state.settings.auto_route && kanban && columnOf(item, ticket) === 'Ready' ? '<div class="small dim">Estimate · ' + esc(preview({ label: item.title }, prefOf(item), state.selected?.settings, state.models, state.settings.hierarchy)) + '</div>' : ''}
+    ${state.settings.auto_route && kanban && columnOf(item, ticket) === 'Ready' ? '<div class="small dim">Estimate · ' + esc(preview({ label: item.title }, prefOf(item), state.selected?.settings, state.models, state.settings.hierarchy, state.settings.excluded_auto_models)) + '</div>' : ''}
     ${kanban ? linkBadge(item) : ''}
     ${prefOf(item)?.agent ? `<div class="small dim prefbadge">▸ ${esc(prefOf(item).agent)}${prefOf(item).model ? ` · ${esc(prefOf(item).model)}` : ''}</div>` : ''}
     <div class="full">${rest ? detailHtml(rest) : ''}${prefOf(item)?.detail ? `<div class="md prefdetail">${renderMarkdown(prefOf(item).detail)}</div>` : ''}<div class="src">${esc(item.source)}:${item.line}${item.phase ? ` · ${esc(short(item.phase, 60))}` : ''}</div>${kanban && ['Done', 'Review'].includes(item.status) && !state.selected?.external ? `<button class="small followup" data-follow="${key}" title="New To do card that follows this one: its run starts with this card's work as context">↳ Follow up…</button>` : ''}${ticket && kanban && state.selected ? decideBox(ticket, state.selected) : ''}</div>
@@ -2169,11 +2170,13 @@ function quietFor(rs) {
 /** The permissions an agent starts with unless changed for the run (Settings › General › Agents). */
 const modeFor = (agent) => state.settings.agent_modes?.[agent] ?? 'default';
 /** `<option>`s for an agent's models, with "default" first and any other current value kept so it isn't lost. */
-function modelOptions(agent, value = '') {
+function modelOptions(agent, value = '', cardOverride = false) {
   const list = state.models?.[agent] ?? [];
   const extra = value && !list.some((x) => x.id === value) ? [{ id: value, label: value }] : [];
+  const excluded = cardOverride ? state.settings.excluded_auto_models?.[agent] ?? [] : [];
+  for (const id of excluded) if (id !== value && !list.some(x => x.id === id)) extra.push({ id, label: id });
   return [{ id: '', label: 'default' }, ...list, ...extra]
-    .map((x) => `<option value="${esc(x.id)}" ${x.id === value ? 'selected' : ''}>${esc(x.label)}</option>`).join('');
+    .map((x) => `<option value="${esc(x.id)}" ${x.id === value ? 'selected' : ''}>${esc(x.label)}${excluded.includes(x.id) ? ' (card override)' : ''}</option>`).join('');
 }
 const modelFor = (agent) => state.settings.agent_models?.[agent] ?? '';
 /** An agent / permissions pair of dropdowns: picking the agent puts its default permissions in. */
@@ -2299,7 +2302,9 @@ function drawConsole() {
     const rs = runState(active);
     const run = rs?.run;
     const runSession = rs?.session;
-    const here = run ? null : idleHere(active.project_id);
+    const idles = run ? [] : idleAll(active.project_id);
+    // H6: choose which idle agent gets the card; it may replace the others to stay in the session limit.
+    const here = idles.find((s) => s.pane.id === state.hereChoice) ?? idles[0] ?? null;
     state.runSig = runSig(rs);
     // The card's own agent / model first, then the project's, then your last pick.
     const saved = selection(prefOfRef(active), state.cards.get(active.project_id)?.settings, state.settings, startPick().agent);
@@ -2315,6 +2320,8 @@ function drawConsole() {
         : `${active.feedback ? `<div class="small sentback">Sent back: ${esc(active.feedback)}</div>` : ''}
         ${here ? `<div class="run st-${esc(here.status)}"><i class="dot"></i>
             ${esc(here.agent)} · ${esc(statusWord(here))} · ${esc(here.name ?? here.pane.label)} ${paneButton(here)}</div>
+          ${idles.length > 1 ? `<div class="row"><select id="hereAgent" class="small" aria-label="Send to which agent">${idles.map((s) => `<option value="${esc(s.pane.id)}" ${s === here ? 'selected' : ''}>${esc(s.agent)} · ${esc(s.name ?? s.pane.label)}</option>`).join('')}</select>
+            <label class="small" title="After sending, close the other idle agents' panes so the project stays within its agent limit"><input type="checkbox" id="closeOthers"> close the other idle</label></div>` : ''}
           <div class="row"><button id="sendHere" class="primary" title="Give this card to the ${esc(here.agent)} already running in ${esc(here.pane.label)}">Send to ${esc(here.agent)} ▸</button></div>` : ''}
         <div class="row startrow">
           <select id="startAgent" class="small" aria-label="Agent"><option value="claude" ${pick.agent === 'claude' ? 'selected' : ''}>Claude</option><option value="codex" ${pick.agent === 'codex' ? 'selected' : ''}>Codex</option><option value="ollama" ${pick.agent === 'ollama' ? 'selected' : ''}>Ollama</option></select>
@@ -2412,10 +2419,19 @@ function drawConsole() {
     };
     // With an agent already here, Start means a new one; "Send to it" hands the card to that one.
     $('#startRun')?.addEventListener('click', (e) => start(e.target, here || saved.pinned || $('#startModel').value ? 'new' : null));
+    $('#hereAgent')?.addEventListener('change', (e) => { state.hereChoice = e.target.value; renderConsole(); });
     $('#sendHere')?.addEventListener('click', async (e) => {
       e.target.disabled = true;
+      const others = $('#closeOthers')?.checked ? idles.filter((s) => s !== here) : [];
       state.offer = { pane: here.pane.id };
-      try { await startActive(here.agent, $('#startMode').value, 'send'); } catch { e.target.disabled = false; }
+      try {
+        const { run } = await startActive(here.agent, $('#startMode').value, 'send');
+        // Close only after the card was delivered; an identity mismatch just leaves that pane open.
+        if (run) for (const s of others) {
+          try { await api.closePane(s.pane.id, (await api.capturePane(s.pane.id)).identity); }
+          catch (err) { toast(`Could not close ${s.name ?? s.pane.label}: ${err}`); }
+        }
+      } catch { e.target.disabled = false; }
     });
     a.querySelectorAll('[data-offer]').forEach((b) => { b.onclick = () => start(b, b.dataset.offer); });
   } else {
@@ -3043,6 +3059,8 @@ async function loadInventory(settings, fresh = false) {
   return inventory;
 }
 const retryAfter = new Map();
+// Keep a project-limit deferral visible through its cooldown and retry attempts.
+const projectLimitDeferrals = new Map();
 let queueHints = new Map();
 const queuePick = (ref) => state.settings.auto_route ? queueHints.get(prefKey(ref.project_id, ref.item_id))?.pick : '';
 function paintQueueHints() {
@@ -3062,7 +3080,7 @@ function paintQueueHints() {
   }
 }
 function schedulerStatus(label, tone, detail = '') {
-  state.scheduler = { label, tone, detail };
+  state.scheduler = { label, tone, detail: [detail, ...projectLimitDeferrals.values()].filter(Boolean).join(' · ') };
   scheduler.render();
 }
 
@@ -3078,7 +3096,8 @@ async function failOver(settings, snapshot) {
   await loadInventory(settings);
   const card = state.cards.get(ref.project_id);
   const pick = failoverTarget(found, prefOfRef(ref), card?.settings, { ...inventory, busy: new Set(), runningModels: new Map(), running: new Map(),
-    hierarchy: settings.hierarchy, maxActive: settings.max_active, usage: await api.usage(), limits, failed: retryAfter, now: Date.now() / 1000 });
+    hierarchy: settings.hierarchy, excludedAutoModels: settings.excluded_auto_models,
+    maxActive: settings.max_active, usage: await api.usage(), limits, failed: retryAfter, now: Date.now() / 1000 });
   if (!pick) return false;
   // One try per run: a failed switch must not close more panes or loop.
   retryAfter.set(key, Date.now() + 10 * 60000);
@@ -3103,6 +3122,7 @@ async function failOver(settings, snapshot) {
 
 async function dispatchQueue() {
   const settings = await api.getSettings();
+  state.settings.excluded_auto_models = settings.excluded_auto_models;
   if (state.settings.auto_route !== settings.auto_route) {
     state.settings.auto_route = settings.auto_route;
     renderConsole();
@@ -3121,6 +3141,10 @@ async function dispatchQueue() {
   }
   if (state.consoleStale && !uiBusy()) { state.consoleStale = false; renderConsole(); }
   const { active, queue } = snapshot;
+  const queuedProjects = new Set(queue.map(ref => ref.project_id));
+  for (const id of projectLimitDeferrals.keys()) {
+    if (!queuedProjects.has(id)) projectLimitDeferrals.delete(id);
+  }
   const paused = () => settings.auto_route !== state.settings.auto_route || state.touring || state.advancing || state.savingConsole ||
     state.reviewNote || state.reviewItem || queueSel().length > 1 || state.editing || drag || document.querySelector('dialog[open]:not(.paneView, .schedulerView)');
   if (settings.auto_route && !paused() && await failOver(settings, snapshot)) return;
@@ -3139,7 +3163,8 @@ async function dispatchQueue() {
   const quiet = active && !settings.auto_route && quietFor(runState(active)) > STUCK_AFTER &&
     !limits.paused.some(p => p.session_id === runState(active).session?.session_id);
   for (const [key, until] of retryAfter) if (until <= Date.now()) retryAfter.delete(key);
-  const ctx = { ...inventory, busy, runningModels, running, affinity, hierarchy: settings.hierarchy, maxActive: settings.max_active, usage, limits, failed: retryAfter, now: Date.now() / 1000 };
+  const ctx = { ...inventory, busy, runningModels, running, affinity, hierarchy: settings.hierarchy,
+    excludedAutoModels: settings.excluded_auto_models, maxActive: settings.max_active, usage, limits, failed: retryAfter, now: Date.now() / 1000 };
   const cands = [];
   const holds = new Set();
   const hints = new Map();
@@ -3179,7 +3204,7 @@ async function dispatchQueue() {
     const hold = why ? why.hold : pick.full ? `Agent cap reached (${running.size} running)`
       : lim ? `Held by the limit guard until ${clock(lim.until)}`
       : !pick.agent ? 'No eligible agent has capacity' : '';
-    if (hold) holds.add(hold);
+    if (hold && (hold !== 'Retry delay' || !projectLimitDeferrals.has(ref.project_id))) holds.add(hold);
     const planned = plan.agent ? plan.agent + ' / ' + (plan.model || 'default') : plan.full ? 'agent cap reached' : 'no agent free yet';
     // G11: remembered per item, so a redraw of the queue (or a paused check) keeps the line until it changes.
     const choice = settings.auto_route && card && !ref.squad && plan.agent
@@ -3203,22 +3228,27 @@ async function dispatchQueue() {
   const next = chooseNext(cands, settings.queue_order, { usage: usage ?? (settings.queue_order === 'auto' ? await api.usage() : null), queue });
   if (paused()) return schedulerStatus('Paused', 'wait', 'Waiting for the board to settle');
   if (changed()) return schedulerStatus('Waiting', 'wait', 'Queue changed during the check');
-  if (!next) return schedulerStatus('Waiting', 'wait', [...holds].join(' · '));
+  if (!next) return schedulerStatus(projectLimitDeferrals.size ? 'Deferred' : 'Waiting', 'wait', [...holds].join(' · '));
   const { index, pick: { agent, model }, pref, card } = next;
   state.advancing = true;
-  schedulerStatus('Starting', 'busy', queue[index].label);
+  if (!projectLimitDeferrals.has(card.id)) schedulerStatus('Starting', 'busy', queue[index].label);
   try {
     await api.routeRun(agent, settings.agent_modes[agent] ?? 'default', model,
       { auto_route: settings.auto_route, console: snapshot, index, pref: pref ?? null, project: card.settings, host: inventory.host });
+    projectLimitDeferrals.delete(card.id);
     schedulerStatus('Dispatched', 'busy', queue[index].label);
     toast('Started · ' + agent + ' / ' + (model || 'default') + ' · ' + short(queue[index].label, 50));
     state.offer = null;
     resetReview();
   } catch (e) {
-    schedulerStatus('Deferred', 'wait', String(e));
+    const reason = String(e);
+    const projectLimited = / at agent limit \d+, waiting for a compatible session$/.test(reason);
+    const alreadyNotified = projectLimited && projectLimitDeferrals.has(card.id);
+    if (projectLimited) projectLimitDeferrals.set(card.id, reason);
+    schedulerStatus('Deferred', 'wait', projectLimited ? '' : reason);
     retryAfter.set(prefKey(card.id, queue[index].item_id), Date.now() + 15000);
-    if (!/limit |changed|in progress/i.test(String(e))) retryAfter.set(agent + '/' + model, Date.now() + 60000);
-    if (!/Start in progress|Queue changed/.test(String(e))) toast('Auto start deferred · ' + e);
+    if (!/limit |changed|in progress/i.test(reason)) retryAfter.set(agent + '/' + model, Date.now() + 60000);
+    if (!alreadyNotified && !/Start in progress|Queue changed/.test(reason)) toast('Auto start deferred · ' + reason);
   } finally {
     state.advancing = false;
     state.console = await api.getConsole();
@@ -3348,8 +3378,8 @@ async function pollSessionsOnce() {
     // Redraw only when something shown changed, so a half-typed note survives the refresh.
     if (runSig(rs) !== state.runSig && !uiBusy()) renderConsole();
   } else if (state.console.active) {
-    const h = idleHere(state.console.active.project_id);
-    const sig = h && `${h.session_id}:${h.status}`;
+    const h = idleAll(state.console.active.project_id);
+    const sig = h.length ? h.map((s) => `${s.session_id}:${s.status}`).join() : null;
     if (sig !== state.hereSig && !uiBusy()) { state.hereSig = sig; renderConsole(); }
   }
   // On the main board, a Sandbox case lights up while one of its experiments has an agent.
@@ -3377,14 +3407,16 @@ function liveHere(projectId) {
 }
 
 // A new card cannot interrupt another card or be delivered as a tool result.
-function idleHere(projectId) {
+function idleHere(projectId) { return idleAll(projectId)[0] ?? null; }
+// Every agent a card may be handed to; H6: only truly idle ones (no subagents, no unfinished card).
+function idleAll(projectId) {
   const name = nameOf(projectId);
   const { active, also = [], handed_off = [] } = state.console;
-  return state.sessions.find(s => s.pane && s.kind === 'interactive' && s.status === 'idle'
+  return state.sessions.filter(s => s.pane && s.kind === 'interactive' && s.status === 'idle'
     && !s.needs && !s.subagents?.running && !s.subagents?.idle && workingIn(s) === name
     && !state.limits?.paused.some(p => p.session_id === s.session_id)
     && !s.messages?.some(m => !m.delivered_at)
-    && ![active, ...also].some((a, i) => a?.run?.pane === s.pane.id && !handed_off.includes(i))) ?? null;
+    && ![active, ...also].some((a, i) => a?.run?.pane === s.pane.id && !handed_off.includes(i)));
 }
 
 const runSig = (rs) => rs && JSON.stringify([rs.session?.status, rs.ready, state.review?.handoffs.length, state.review?.commits.length, state.review?.changes.length]);
@@ -3921,9 +3953,8 @@ async function addExistingFolder() {
 
 /** New project (F4): a small form at `at` (screen point, where the cart will land) or under the
  *  top bar's + button. On the sandbox board it makes a mini in that case. */
-function openNewProject(at = null, group = null) {
+function openNewProject(at = null, group = null, sandbox = state.sandbox) {
   const box = $('#newProject');
-  const sandbox = state.sandbox;
   const where = sandbox ? `${state.paths?.root ?? '~/Projects'}/${sandbox}` : `${state.paths?.root ?? '~/Projects'}${group ? `/${group.name}` : ''}`;
   box.innerHTML = `<form>
     <div class="ctx-head">${sandbox ? 'New experiment' : group ? `New project in ${esc(group.name.split('/').pop())}` : 'New project'} <span class="dim">in ${esc(where)}</span></div>
@@ -4141,12 +4172,12 @@ function tutorialSteps() {
         <ul><li>Drop a card on the list to queue it</li><li>Drop it on the <b>active slot</b> to dock it there</li>
         <li>${k('queue')} on a cartridge queues its next step</li><li>${k('toggleConsole')} hides the panel</li></ul>` },
     { title: 'Start, then review', target: '#active', want: {}, console: 'active',
-      body: `<ul><li>Pick Claude or Codex in the active slot and press <b>Start</b></li>
-        <li>The agent works in a tmux window and asks you here when it needs a decision</li>
-        <li>A finished run goes to <b>Review</b>: accept it, or send it back with a note</li>
-        <li>Committing and merging stay with you</li></ul>` },
+      body: `<ul><li>Pick Claude, Codex, or Ollama in the active slot and press <b>Start</b>. Tasks added to the queue can start automatically.</li>
+        <li>Open the session’s <b>Terminal</b> to watch or type into tmux. Questions appear on the board.</li>
+        <li>In <b>Review</b>, accept the finished run or send it back with a note.</li>
+        <li>You can enable the <b>Commit all</b> and <b>Deploy</b> actions in Project settings.</li></ul>` },
     { title: 'The sandbox', target: '#stage', want: { sandbox: true },
-      body: `<p>A tray for your smoll experiments.</p>
+      body: `<p>Keep small experiments together in the Sandbox.</p>
         <ul><li><b>+ New</b> makes one</li><li><b>Upgrade Project</b> moves it to the main board when it grows up</li></ul>` },
     { title: 'Make it yours', target: '#settings', want: { settings: true },
       body: `<ul><li>Settings (${k('settings')}): themes, camera, keybinds, projects folder, agent defaults</li>
@@ -4368,7 +4399,7 @@ async function firstStartDepsCheck() {
     box.hidden = true; $('#stage').focus();
   };
   box.innerHTML = `<div class="card"><h2>Some programs are missing</h2>
-    <div class="dim small">Hot Swap needs tmux and git, and at least one agent program (Claude Code or Codex; Ollama's local models run through one of them). It will work for what's there; the rest waits until you install them. Settings › General › Programs shows this again.</div>
+    <div class="dim small">Hot Swap uses tmux and Git. Install Claude Code or Codex to run those agents. You can also connect to Ollama in Settings › General and run models with Hot Swap’s built-in agent. Check installed programs under Settings › General › Programs.</div>
     ${depsList(d, true)}
     <div class="row"><button id="depsOpen">Open Settings</button><button id="depsClose" class="primary">Got it</button></div></div>`;
   box.hidden = false;
@@ -4395,6 +4426,25 @@ async function saveSettings() {
 }
 
 let settingsTab = 'general';
+let ollamaTest = null;
+
+function paintOllamaTest() {
+  const out = $('#ollamaResult'), btn = $('#ollamaTest');
+  if (!out || !btn) return;
+  const result = ollamaTest?.result;
+  btn.disabled = !!ollamaTest?.pending;
+  out.className = `small ${result ? (result.ok && !result.inference?.error ? 'ok' : 'warn') : ollamaTest?.error ? 'warn' : 'dim'}`;
+  if (!result) {
+    out.textContent = ollamaTest?.pending ? 'Checking catalog and generation…' : ollamaTest?.error ?? '';
+    return;
+  }
+  const r = result, check = r.inference;
+  out.innerHTML = `${r.ok ? 'Model catalog reachable' : 'Model catalog unavailable'} · <span class="mono">${esc(r.url)}</span>${r.kind ? ` · ${esc(r.kind)}` : ''}${r.ok ? ` · ${r.models} model${r.models === 1 ? '' : 's'}` : ''} · ${r.ms} ms`
+    + (check ? `<div><strong>${check.error ? 'Generation failed' : 'Generation succeeded'}</strong> · ${esc(check.model)} · <code>${esc(check.endpoint)}</code>${check.error ? ` · ${esc(check.error)}` : ''}</div>` : '')
+    + (r.error ? `<div>${esc(r.error)}</div>` : '')
+    + (r.notes?.length ? `<ul class="dim">${r.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : '');
+}
+
 let mcpBusy = null; // Settings › MCP: 'work' / 'check' while the provider CLIs run
 let unstickRes = null; // Settings › General: the last Unstick report, or 'busy'
 let capturing = null; // action id waiting for a new key
@@ -4464,13 +4514,14 @@ function renderSettings() {
         <span class="small">model</span>
         <select data-agentmodel="${a}" class="small" aria-label="${label} model">${modelOptions(a, modelFor(a))}</select>`).join('')}</div>
       <div class="dim small">Full access: no permission prompts, and Codex runs without its sandbox. You can still change it for one run when starting.</div>
+      ${modelExclusionsHtml(state.models, state.settings.excluded_auto_models, esc)}
       <h3 id="hierarchyHead">Scheduler hierarchy</h3>
       ${hierarchyHtml(state.settings.hierarchy, esc)}
       <div class="dim small">Which agents the scheduler tries for each kind of work, by level: it uses level 2 only when nothing on level 1 can start (offline, held by the limit guard, busy or no suitable model), and balances agents on the same level by quota. Task rows apply when Auto-route is on; a card or project pinned to an agent keeps it. Commit all and Deploy always follow their row. Ollama counts only while its server answers with a model, so local work falls back to the cloud when it's down.</div>
       <h3>Ollama server</h3>
       <div class="row"><input id="ollamaHost" type="text" size="38" aria-label="Ollama server" placeholder="this machine (localhost:11434)" value="${esc(state.settings.ollama_host ?? '')}">
         <button class="small" id="ollamaSave">Save</button>
-        <button class="small" id="ollamaTest" title="Ask the address in the box (saved or not) for its models">Test connection</button>
+        <button class="small" id="ollamaTest" title="Check the catalog and generate a short reply with the configured Ollama runner and model">Test connection and generation</button>
         <button class="small" id="ollamaReset" ${state.settings.ollama_host ? '' : 'disabled'}>Local</button></div>
       <div class="small" id="ollamaResult" aria-live="polite"></div>
       <div class="dim small">Where Ollama runs: an address like <span class="mono">192.168.1.5</span>, <span class="mono">gpu-box:11434</span> or a full URL. A bare address uses port 11434; a URL keeps its own (<span class="mono">https://…</span> is 443). The model list and Ollama runs use it. Leave empty for this machine.</div>
@@ -4520,13 +4571,14 @@ function renderSettings() {
         <dt>Projects</dt><dd>${esc(state.paths.root)} <span class="dim">(change it in General)</span></dd>
         <dt>Hot Swap data</dt><dd>${esc(state.paths.data_dir)}</dd>
         <dt>Plan format</dt><dd>${esc(state.paths.data_dir)}/plan-template.md</dd>
-        <dt>Usage meters</dt><dd>Claude: a status line (set up in General) · Codex: codex app-server, session logs as fallback</dd>
+        <dt>Service status</dt><dd>Claude reads usage from a status line set up in General. Codex uses its app server or session logs. Ollama checks the configured server’s model list.</dd>
       </dl>
       ${serverSettingsHtml()}
       <h3>Welcome tour</h3>
       <div class="row"><button class="small" id="tutorialReplay">Show the tutorial again</button></div>`,
   }[settingsTab];
   el.classList.toggle('side', settingsTab === 'appearance'); // slides in so the board shows the theme live
+  const modelsOpen = el.querySelector('#modelExclusions')?.open ?? false;
   el.innerHTML = `
     <div class="shead">
       <h2>Settings</h2>
@@ -4551,6 +4603,23 @@ function renderSettings() {
   }));
   $('#tutorialReplay')?.addEventListener('click', () => { closeSettings(); showTutorial(true); });
   if (settingsTab === 'about') wireServerSettings(el, renderSettings, toast);
+  if (el.querySelector('#modelExclusions')) el.querySelector('#modelExclusions').open = modelsOpen;
+  el.querySelectorAll('[data-auto-model]').forEach(box => {
+    box.onchange = async () => {
+      const { autoAgent: agent, autoModel: model } = box.dataset;
+      const excluded = !box.checked;
+      box.disabled = true;
+      try {
+        await guard(api.setModelExcluded(agent, model, excluded));
+        const saved = state.settings.excluded_auto_models ??= {};
+        const ids = (saved[agent] ?? []).filter(id => id !== model);
+        if (excluded) ids.push(model);
+        saved[agent] = ids;
+        pollSessions();
+      } catch { box.checked = excluded; }
+      finally { box.disabled = false; }
+    };
+  });
   if (settingsTab === 'mcp') {
     wireMcpSettings(el, { get: () => state.mcp, set: (st, busy) => { state.mcp = st; mcpBusy = busy; if (settingsOpen() && settingsTab === 'mcp') renderSettings(); }, toast, guard, showPane });
     if (!state.mcp && !mcpBusy) loadMcp();
@@ -4603,6 +4672,7 @@ function renderSettings() {
   });
   $('#rootReset')?.addEventListener('click', () => { state.settings.projects_root = null; saveSettings(); renderSettings(); });
   const setOllama = (v) => {
+    ollamaTest = null;
     state.settings.ollama_host = v || null;
     state.ollamaConnection = null;
     ollamaProbe = null;
@@ -4616,20 +4686,16 @@ function renderSettings() {
   $('#ollamaSave')?.addEventListener('click', () => setOllama($('#ollamaHost').value.trim()));
   $('#ollamaHost')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') setOllama(e.target.value.trim()); });
   $('#ollamaReset')?.addEventListener('click', () => setOllama(''));
-  $('#ollamaHarness')?.addEventListener('change', (e) => { state.settings.ollama_harness = e.target.value || null; saveSettings(); });
-  $('#ollamaTest')?.addEventListener('click', async (e) => {
-    const out = $('#ollamaResult'), btn = e.target;
-    btn.disabled = true;
-    out.className = 'small dim';
-    out.textContent = 'Testing…';
-    try {
-      const r = await api.testOllama($('#ollamaHost').value.trim() || null);
-      out.className = `small ${r.ok ? 'ok' : 'warn'}`;
-      out.innerHTML = `${r.ok ? '✓ Works with Hot Swap' : '✗ Not usable'}: <span class="mono">${esc(r.url)}</span>${r.kind ? ` · ${esc(r.kind)}` : ''}${r.ok ? ` · ${r.models} model${r.models === 1 ? '' : 's'}` : ''} · ${r.ms} ms`
-        + (r.error ? `<div>${esc(r.error)}</div>` : '')
-        + (r.notes?.length ? `<ul class="dim">${r.notes.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : '');
-    } catch (err) { out.className = 'small warn'; out.textContent = String(err); }
-    btn.disabled = false;
+  $('#ollamaHarness')?.addEventListener('change', (e) => { state.settings.ollama_harness = e.target.value || null; ollamaTest = null; paintOllamaTest(); saveSettings(); });
+  paintOllamaTest();
+  $('#ollamaHost')?.addEventListener('input', () => { ollamaTest = null; paintOllamaTest(); });
+  $('#ollamaTest')?.addEventListener('click', async () => {
+    const test = { pending: true };
+    ollamaTest = test;
+    paintOllamaTest();
+    try { test.result = await api.testOllama($('#ollamaHost').value.trim() || null); }
+    catch (err) { test.error = String(err); }
+    finally { test.pending = false; if (ollamaTest === test) paintOllamaTest(); }
   });
   $('#autoRoute')?.addEventListener('change', async (e) => {
     const box = e.target;
@@ -4962,7 +5028,7 @@ initPhone({
   state, toast: (m) => toast(m), saveConsole, renderConsole, loadBoard, loadItemPrefs, loadReview, pollSessions,
   queuePick, serviceBarsHtml, serviceDetailsHtml,
   promoteRun, focusRun, resetReview, reviewTarget, toLead: (pid) => toLead({ project_id: pid }),
-  openSettings: () => openSettings(), newProject: () => openNewProject(), openPane: openSessionPane, openScheduler: scheduler.open,
+  openSettings: () => openSettings(), newProject: (sandbox = null) => openNewProject(null, null, sandbox), openPane: openSessionPane, openScheduler: scheduler.open,
   openBoard: (id) => { phonePick(id); openModal(); },
   projectMenu: (id) => { const c = state.cards.get(id); if (c) openContext([c], innerWidth / 2, innerHeight); },
   editItemPref: (id, item) => { phonePick(id); editItemPref(item); },

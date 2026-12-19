@@ -2,16 +2,24 @@
 
 A local project board for your projects folder. Every folder is a cartridge on a 3D table; click one to see where you left off, drag work onto a console queue, start Claude Code, Codex or a local Ollama model on it, and review what comes back before anything is accepted.
 
-The board stores project data locally. Your projects stay plain folders and git repos. Agent providers receive the tasks you send them.
+Hot Swap stores its data on the machine running the desktop app or web server. Your projects stay plain folders and Git repositories. Selected agents receive the tasks you send them.
 
 ## What it does
 
-- **Board:** one cartridge per folder in your projects folder, with git status (clean, dirty, last commit) and the next step read from your plan files. A Sandbox case holds small experiments.
+- **Board:** one cartridge per folder in your projects folder, with git status (clean, dirty, last commit) and the next step read from your plan files. To keep experiments together, create a folder named `Sandbox` directly inside your projects folder. Double-click the Sandbox case on the 3D board, or tap **Sandbox** under **Tasks → Projects** on the phone. Each immediate subfolder is an experiment.
 - **Kanban per project:** reads `plan/PLAN.md`, `TASKS.md`, `TODO.md` or a similar checklist and shows the items as cards (To do, Queued, Running, Review, Done). Moving a card edits that one checklist line.
-- **Console:** an ordered queue and one active slot. Start runs an agent on the item in a tmux window, visible in the app's Terminal tab. A finished run lands in **Review**, where you accept it or send it back with a note.
+- **Console:** queue work or dock a card in the active slot for a manual start. Concurrent runs appear under **Also running**. Open a live session’s **Terminal** tab to read output and type into tmux. A finished run lands in **Review**, where you can accept it or send it back with a note.
 - **Queued tasks start automatically while a board is open**, using each agent’s configured permissions. Turn on **Settings → General → Agents → Auto-route queued tasks** for complexity and quota based model selection. This can send work to cloud providers. Pin an agent and model in the card’s **Description & agent** dialog to require them.
 - **Agents:** Claude Code, Codex, and Ollama (a local model, driven by Hot Swap's own agent loop, or by Codex or Claude Code if you choose).
-- **Run together:** split several items between agents in separate git worktrees.
+- **Run together:** split several items between agents in separate Git worktrees.
+- **Service status:** Claude and Codex show activity and plan usage. Ollama or Ollama Herd shows activity and whether the configured server’s model list is reachable. Open a service bar on desktop or **More** on phone for details.
+
+## Phone layout
+
+- **Inbox** shows questions, permission prompts, reviews, and your to-dos.
+- **Agents** opens each session’s chat and interactive terminal.
+- **Tasks** shows running and queued work, projects, and their cards. Select a phase when adding a card. Tap a card and choose **Edit card** to make changes where editing is available.
+- **More** opens service details and settings. Choose **Desktop layout** to open the 3D board. Add `?m=1` to the URL to return to the phone layout.
 
 ## Install
 
@@ -21,17 +29,19 @@ Download the build for your system from [Releases](../../releases).
 | --- | --- |
 | macOS (Apple Silicon, Intel) | Supported. The app isn't signed yet: after dragging it to Applications, right-click it and choose Open the first time, or run `xattr -dr com.apple.quarantine /Applications/Hot\ Swap.app`. |
 | Linux (x86-64) | Supported. AppImage and `.deb`. |
-| Windows | **Not yet.** It needs tmux, and currently runs agents with Unix tools. A Windows app that uses tmux and your agents inside WSL is the next piece of work; a fully native one may follow. |
+| Windows | **Not yet.** It needs tmux, and currently runs agents with Unix tools. Windows users can connect to a Hot Swap web server from their browser. |
 
 ### What you need installed
 
 The app checks for these when it first starts and tells you what's missing.
 
-- **tmux** and **git** (required)
-- at least one agent: **Claude Code** (`claude`) or **Codex** (`codex`)
-- optional: **Ollama** for local models (Hot Swap drives it itself; Settings can hand it to Codex or Claude Code instead), and **Python 3** for the usage-meter and message-hook scripts
+- **tmux** and **Git** on the machine running Hot Swap.
+- **Claude Code** (`claude`), **Codex** (`codex`), or an **Ollama** server with a model. Built-in Ollama runs work independently of the two cloud CLIs, even if the setup check suggests installing one.
+- **Python 3** if you use the Claude Code usage meter or message hook.
 
-A first-launch tour covers the basics. Settings › General can install the `hotswap` skill (which teaches agents to post back to the board), the usage meters and the message hook for Claude Code. Each of those edits only its own entry, asks first, and keeps a backup of `~/.claude/settings.json`.
+For local models, open **Settings → General → Ollama server**. Leave the host blank for local Ollama on port 11434, or enter the full URL of a remote Ollama or Herd server. **Test connection and generation** checks the address in the field and asks the configured model for a short reply. Select **Hot Swap (built in)** under **Ollama runs with** to use the built-in agent.
+
+The first-launch tour covers the desktop basics. **Settings → General → Agent skill** installs the skills used to report back, commit, and deploy. Under **Claude Code connections**, you can set up the usage meter and message hook separately. Each of these two integrations adds its own entry to Claude Code’s settings and keeps a backup.
 
 ## Run it as a website
 
@@ -50,11 +60,11 @@ To install Hot Swap as a web app, open its HTTPS address and sign in. Use **Inst
 
 - Projects: `~/Projects` by default; change it in Settings › General (or set `HOTSWAP_ROOT`).
 - App data (ids, layout, queue, history): `~/Library/Application Support/hotswap` on macOS, `~/.local/share/hotswap` on Linux (or set `HOTSWAP_DATA`).
-- Hot Swap writes into a project only on an explicit action: a card move edits one checklist line, a new card adds one, a colour change sets the folder's `Icon` in `.directory`. Projects you mark *external* are never written to.
+- Project changes can update checklist lines and phase headings. Changing a cartridge colour can update the folder’s `Icon` in `.directory`. Mark a project *external* to keep its plan read-only in the board. You can still queue work for an agent in that project.
 
 ## Plan format
 
-`docs/plan-template.md` describes the `plan/` layout Hot Swap reads and writes (`PLAN.md` with phases and items, `PROGRESS.md`, `decisions/`). Other checklist files work too.
+[The plan template](docs/plan-template.md) describes the `plan/` layout Hot Swap reads and writes (`PLAN.md` with phases and items, `PROGRESS.md`, `decisions/`). Other checklist files work too.
 
 ## Build from source
 
@@ -64,7 +74,7 @@ On macOS or Linux, this installs what's missing (Homebrew or your package manage
 curl -fsSL https://raw.githubusercontent.com/Seglectic/HotSwap/main/tools/build.sh | sh
 ```
 
-Prefer to do it by hand? You need Rust (stable), Node 20+, and Tauri's [platform prerequisites](https://tauri.app/start/prerequisites/):
+Prefer to do it by hand? You need Rust (stable), Node 20.19+ on the 20.x line or Node 22.12+, and Tauri's [platform prerequisites](https://tauri.app/start/prerequisites/):
 
 ```
 cd app
@@ -73,15 +83,27 @@ npx tauri dev      # run
 npx tauri build    # installers (.dmg, .deb, AppImage) in target/release/bundle
 ```
 
-Tests: `cargo test -p hotswap-core`. Read-only probes: `cargo run -p hotswap-core --example scan|records|sessions|usage|deps`.
+Run these checks from the repository root.
+
+```sh
+cargo test -p hotswap-core -p hotswap-web
+node --test app/test/*.test.js
+npm --prefix app run build
+```
+
+Read-only diagnostics are available through `cargo run -p hotswap-core --example NAME`. Use `scan`, `records`, `sessions`, `usage`, or `deps` for `NAME`.
 
 `core/` does all the work (Rust library), `app/src-tauri` is a thin Tauri layer, and `app/src` is the front end (`api.js` is the only module that knows about the transport, `board.js` is the Three.js scene).
+
+## Card identity
+
+In **Settings → General → Card identity**, set the name used on new cards. Each browser profile or device can have its own identity while everyone sees the same board. Add your GitHub username and commit email if you want eligible card changes to receive co-author credit through **Commit all**.
 
 ## Owner to-dos
 
 Run `hotswap todo list` in a project to see open owner tasks. For actions or research only the owner can do, use `hotswap todo add "Check the hardware revision" --item A1`. Use `--phase "Exact heading"` to pick a phase directly. Omitting both uses the running card or active phase. A linked task follows its card when it moves.
 
-The owner can check off tasks under **For you** at the bottom of **To do** and reopen them from **Done**. These tasks stay in local Hot Swap data, outside the agent queue and the repository. They never pause a run. Use `hotswap ask` when work depends on an answer.
+The owner can check off tasks under **For you** at the bottom of **To do** and reopen them from **Done**. These tasks stay in local Hot Swap data, outside the agent queue and the repository. They never pause a run. Use `hotswap ask "Question" --item ID` when work depends on an answer. Pass the full card key, such as `plan/PLAN.md#A1`, to target a specific parallel run.
 
 ## Project chat
 
@@ -104,7 +126,7 @@ For a local IRC client, run `hotswap chat info` for the channel and the location
 
 ## How automatic routing works
 
-A local rules-based classifier estimates complexity from the title, description and send-back note. To-do estimates are tentative. On each session poll the board considers queued work in order, skipping tasks that need a busy project, an unavailable provider or more quota. A docked task waiting for manual Start, a squad in the active slot or selecting a batch pauses automatic dispatch.
+Hot Swap estimates complexity from the title, description, and send-back note using local rules. To-do estimates are tentative. On each session poll the board considers queued work in order, skipping tasks that need a busy project, an unavailable provider or more quota. A docked task waiting for manual Start, a squad in the active slot, or selection of a batch pauses automatic dispatch. When automatic routing is enabled, the queue shows the planned agent and model. Hot Swap checks the pick again at launch.
 
 | Estimate | Preferred models |
 | --- | --- |

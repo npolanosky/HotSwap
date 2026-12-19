@@ -31,7 +31,7 @@ case "$os" in
       say "Installing packages (pacman, needs sudo)"
       sudo pacman -S --needed --noconfirm git tmux curl base-devel openssl webkit2gtk-4.1 libappindicator-gtk3 librsvg patchelf nodejs npm
     else
-      echo "No apt, dnf or pacman found. Install git, tmux, Node 20+, Rust and Tauri's Linux libraries (https://tauri.app/start/prerequisites/), then run again." >&2
+      echo "No apt, dnf or pacman found. Install git, tmux, Node 20.19+ on the 20.x line or 22.12+, Rust and Tauri's Linux libraries (https://tauri.app/start/prerequisites/), then run again." >&2
       exit 1
     fi
     ;;
@@ -47,8 +47,13 @@ if ! have cargo; then
 fi
 [ -f "$HOME/.cargo/env" ] && . "$HOME/.cargo/env"
 
-node_major=$(node -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)
-[ "$node_major" -ge 18 ] || { echo "Node 18+ is needed (found $node_major). Install a newer Node and run again." >&2; exit 1; }
+if ! node -e '
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  process.exit((major === 20 && minor >= 19) || (major === 22 && minor >= 12) || major > 22 ? 0 : 1);
+' 2>/dev/null; then
+  echo "Use Node 20.19+ on the 20.x line or Node 22.12+. Install a supported version and run again." >&2
+  exit 1
+fi
 
 if [ -f app/src-tauri/tauri.conf.json ]; then
   dir=$(pwd)
@@ -66,13 +71,13 @@ if [ "$os" = Darwin ]; then
   npx tauri build --bundles app
   app="$dir/target/release/bundle/macos/Hot Swap.app"
   say "Built: $app"
-  echo "Drag it to Applications if you like. Hot Swap also needs Claude Code or Codex to run agents."
+  echo "Drag it to Applications if you like. To run agents, install Claude Code or Codex, or connect an Ollama server in Settings."
   say "Starting Hot Swap"
   open "$app"
 else
   npx tauri build --no-bundle
   say "Built: $dir/target/release/hotswap"
-  echo "Hot Swap also needs Claude Code or Codex to run agents."
+  echo "To run agents, install Claude Code or Codex, or connect an Ollama server in Settings."
   say "Starting Hot Swap"
   nohup "$dir/target/release/hotswap" >/dev/null 2>&1 &
 fi

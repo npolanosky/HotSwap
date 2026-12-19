@@ -132,6 +132,8 @@ pub struct Settings {
     pub agent_modes: BTreeMap<String, String>,
     /// Model id per agent; missing or empty uses the agent's own default.
     pub agent_models: BTreeMap<String, String>,
+    /// Models the task autorouter must skip, grouped by provider.
+    pub excluded_auto_models: BTreeMap<String, Vec<String>>,
     /// The projects folder; `None` = `~/Projects`. `HOTSWAP_ROOT` still wins. Read at startup.
     pub projects_root: Option<String>,
     /// The Ollama server agents use: `host`, `host:port` or a URL; `None` = this machine's.
@@ -150,7 +152,18 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { auto_route: false, theme: "hotswap".into(), sound: true, done_sound: true, camera: None, default_view: None, keys: BTreeMap::new(), agent_modes: BTreeMap::new(), agent_models: BTreeMap::new(), projects_root: None, ollama_host: None, ollama_harness: None, max_active: None, queue_order: None, hierarchy: BTreeMap::new() }
+        Settings { auto_route: false, theme: "hotswap".into(), sound: true, done_sound: true, camera: None, default_view: None, keys: BTreeMap::new(), agent_modes: BTreeMap::new(), agent_models: BTreeMap::new(), excluded_auto_models: BTreeMap::new(), projects_root: None, ollama_host: None, ollama_harness: None, max_active: None, queue_order: None, hierarchy: BTreeMap::new() }
+    }
+}
+
+impl Settings {
+    pub fn allows_auto_model(&self, agent: &str, model: Option<&str>, card_model: Option<&str>) -> bool {
+        if let Some(model) = model.filter(|m| !m.is_empty()) {
+            return card_model == Some(model) ||
+                !self.excluded_auto_models.get(agent).is_some_and(|ids| ids.iter().any(|id| id == model));
+        }
+        // Letting the provider pick its default can select a model we meant to exclude.
+        self.excluded_auto_models.get(agent).is_none_or(Vec::is_empty)
     }
 }
 

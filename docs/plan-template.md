@@ -1,12 +1,12 @@
 # Unified project records (`plan/`)
 
-Every project keeps its plan in a committed `plan/` folder (`plan/PLAN.md`,
-`plan/PROGRESS.md`, `plan/decisions/`), with an explicit `Active phase:` line at the top so
-the current objective never has to be guessed.
-Hot Swap reads all of it; the only thing it writes is a checklist line's status, when
-you drag a card in the kanban.
+Use a `plan/` folder to keep a project's backlog, progress log, and decisions in Git. An
+`Active phase:` line sets the current phase explicitly. A flat checklist in a supported file
+also works. Phases, IDs, a progress log, and decision records are optional.
 
-Small projects can stop at a flat checklist: phases, ids, decisions and the log are optional.
+In projects you own, Hot Swap updates checklist lines when you add, edit, move, start, review,
+or complete cards. You can also change phase headings from the board. External project
+checklists are read-only in Hot Swap, and their items can still be queued.
 
 ```
 plan/
@@ -49,7 +49,7 @@ Known gaps:
 - **Active phase:** names the current `##` phase (a prefix is enough: `Phase 1`). Without it,
   Hot Swap takes the first phase that still has open items. `Current milestone:` also works.
   Once the named phase has no open items, the next phase after it that has some counts as
-  active (the line stays as written). Right-click a phase tab in Hot Swap to set the line.
+  active (the line stays as written). On desktop, right-click a phase tab to set the active phase.
 - **Objective:** optional one line: what "done for now" looks like.
 - **Phases** are the `##` headings that contain checklist items, or a `Done when:` line (so a
   new phase shows before it has cards). Name them however you like (`Phase 2: …`, `M3 …`,
@@ -58,7 +58,7 @@ Known gaps:
   phase is deleted, and one whose cards are all done is archived (` (archived)` on its heading:
   kept in the file, shown only on the kanban's Archived tab, where Restore takes the suffix off
   again). Card ids never change for that.
-- **Items** are `- [ ]` / `- [x]` lines. Status sits in brackets right after the checkbox:
+- **Items** are `- [ ]` / `- [x]` lines. Write a status tag in parentheses after the checkbox.
 
   | Line | Status |
   |---|---|
@@ -69,14 +69,15 @@ Known gaps:
   | `- [x] title` | Done |
 
   Hot Swap's kanban columns are To do · Queued · Running · Review · Done. Queued isn't a
-  status in the file: it's Hot Swap's console queue, in order.
+  status in the file. Hot Swap stores the ordered queue in its app data.
 
 - **Ids:** an optional `A1` / `B12` / `M0` token at the start of the title is the item's
   stable id. Without one, the id is a hash of the title, so it survives status changes and
   reordering but not rewording. The letter is the phase's, in order: A for the first phase,
   B for the second, and so on (a phase whose cards already share a letter keeps it). Moving a
   card to another phase in Hot Swap gives it that phase's next id (`E13` → `D23`), and its
-  sub-items follow (`E9a` → `D23a`).
+  sub-items follow (`E9a` → `D23a`). A new card added on a phone goes into the phase selected
+  in the project view.
 - Checklists inside ``` code blocks are ignored.
 
 ## plan/PROGRESS.md

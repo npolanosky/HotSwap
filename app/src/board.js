@@ -933,6 +933,7 @@ export class Board {
   /** Line up visible cartridges by name, flat on the table; group shelves are packed as blocks and
    *  their carts go back in. Saved once they land. */
   tidy({ animate = true } = {}) {
+    if (this.press?.dragging) return [];
     if (animate) this.commit();
     const now = Date.now();
     for (const c of this.carts.values()) {

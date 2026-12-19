@@ -108,7 +108,7 @@ pub fn ollama(home: &Path, host: Option<&str>) -> Vec<Model> {
 pub struct OllamaTest {
     /// The address that was tried (after the defaults above).
     pub url: String,
-    /// Hot Swap can use it: it answers Ollama's own API (model list).
+    /// Ollama’s model catalog answers.
     pub ok: bool,
     /// What it looks like: "Ollama 0.40.21", "Ollama Herd 0.12.15 (Ollama 0.40.21)", "LM Studio", …
     pub kind: Option<String>,
@@ -119,6 +119,14 @@ pub struct OllamaTest {
     pub error: Option<String>,
     /// Plain diagnostic lines: what each probe found, what it means for Hot Swap.
     pub notes: Vec<String>,
+    pub inference: Option<OllamaInference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OllamaInference {
+    pub model: String,
+    pub endpoint: &'static str,
+    pub error: Option<String>,
 }
 
 /// One GET: HTTP status (0 = no answer), body, redirect target, curl's exit code.
@@ -137,7 +145,11 @@ impl Probe {
 }
 
 fn probe(url: &str) -> Probe {
-    let Some(o) = std::process::Command::new("curl").args(["-s", "-m", "5", "-w", "\n%{http_code}\n%{redirect_url}", url]).output().ok() else {
+    run_probe(&mut std::process::Command::new("curl").args(["-q", "-s", "-m", "5"]), url)
+}
+
+fn run_probe(cmd: &mut std::process::Command, url: &str) -> Probe {
+    let Some(o) = cmd.args(["-w", "\n%{http_code}\n%{redirect_url}", "--", url]).output().ok() else {
         return Probe { exit: -1, ..Probe::default() };
     };
     let text = String::from_utf8_lossy(&o.stdout).into_owned();
@@ -164,7 +176,7 @@ fn why_no_answer(exit: i32) -> &'static str {
 /// Ask the server at `host` (as typed, not yet saved) what it is and whether Hot Swap can use it:
 /// Ollama's own API first, then the signatures of Herd and the usual servers used with or instead
 /// of Ollama (OpenAI-compatible ones, LM Studio, llama.cpp, vLLM, LiteLLM, Open WebUI).
-pub fn ollama_test(host: Option<&str>, status_only: bool) -> OllamaTest {
+pub fn ollama_test(host: Option<&str>, inference: Option<(&str, Option<&str>)>) -> OllamaTest {
     let url = ollama_url(host);
     let t0 = std::time::Instant::now();
     let done = |mut r: OllamaTest| {
@@ -181,7 +193,7 @@ pub fn ollama_test(host: Option<&str>, status_only: bool) -> OllamaTest {
         return done(r);
     }
     let n_tags = tags.json().filter(|v| v["models"].is_array()).map(|_| parse_ollama_tags(&tags.body).len());
-    if status_only {
+    let Some((harness, preferred_model)) = inference else {
         r.ok = n_tags.is_some();
         r.models = n_tags.unwrap_or(0);
         if r.ok {
@@ -197,13 +209,19 @@ pub fn ollama_test(host: Option<&str>, status_only: bool) -> OllamaTest {
             });
         }
         return done(r);
-    }
+    };
     // The other probes are independent: ask them together.
     let paths = ["/api/version", "/v1/models", "/api/config", "/props", "/health", "/health/liveliness", "/api/v0/models", "/version"];
-    let got: Vec<Probe> = std::thread::scope(|sc| {
+    let model = if n_tags.is_some() {
+        preferred_model.filter(|m| !m.trim().is_empty()).map(str::to_string)
+            .or_else(|| parse_ollama_tags(&tags.body).into_iter().next().map(|m| m.id))
+    } else { None };
+    let (got, checked): (Vec<Probe>, _) = std::thread::scope(|sc| {
         let hs: Vec<_> = paths.iter().map(|p| { let u = format!("{url}{p}"); sc.spawn(move || probe(&u)) }).collect();
-        hs.into_iter().map(|h| h.join().unwrap_or_default()).collect()
+        let inference = model.as_deref().map(|m| sc.spawn(|| check_inference(&url, m, harness)));
+        (hs.into_iter().map(|h| h.join().unwrap_or_default()).collect(), inference.map(|h| h.join().expect("inference probe")))
     });
+    r.inference = checked;
     let [ver, v1, webui, props, health, lite, lms, vversion] = <[Probe; 8]>::try_from(got).unwrap_or_default();
     let ollama_ver = ver.json().and_then(|v| v["version"].as_str().map(str::to_string));
     let herd_ver = ver.json().and_then(|v| v["herd_version"].as_str().map(str::to_string));
@@ -265,31 +283,64 @@ pub fn ollama_test(host: Option<&str>, status_only: bool) -> OllamaTest {
     if (url.ends_with(":11434") || url.contains(":11434/")) && herd_ver.is_none() {
         r.notes.push("Port 11434 is plain Ollama. If you run Herd, it is on 11435 (or https://name through a proxy).".into());
     }
+    if r.ok && r.inference.is_none() {
+        r.notes.push("Generation was skipped because there is no model to test.".into());
+    }
     done(r)
 }
 
 // A gateway may cache its model list while every inference worker is down.
 // Probe only for explicit admin launches, with no project or user content.
-pub fn ollama_ready(host: Option<&str>, model: &str, codex: bool) -> bool {
-    if model.trim().is_empty() || model.len() > 512 { return false; }
-    let (route, payload) = if codex {
-        ("responses", serde_json::json!({"model":model,"input":"Reply OK","max_output_tokens":16,"stream":false}))
-    } else {
-        ("messages", serde_json::json!({"model":model,"messages":[{"role":"user","content":"Reply OK"}],"max_tokens":16,"stream":false}))
-    };
-    let url = format!("{}/v1/{route}", ollama_url(host));
-    let mut cmd = std::process::Command::new("curl");
-    cmd.args(["-q", "-fsS", "--max-time", "15", "--max-filesize", "1048576", "-H", "Content-Type: application/json"]);
-    if !codex { cmd.args(["-H", "anthropic-version: 2023-06-01", "-H", "x-api-key: ollama"]); }
-    cmd.args(["--data", &payload.to_string(), &url]).output()
-        .is_ok_and(|o| o.status.success() && inference_reply(&o.stdout, codex))
+pub fn ollama_ready(host: Option<&str>, model: &str, harness: &str) -> bool {
+    check_inference(&ollama_url(host), model, harness).error.is_none()
 }
 
-fn inference_reply(body: &[u8], codex: bool) -> bool {
-    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else { return false; };
-    let items = if codex { &v["output"] } else { &v["content"] };
-    v["error"].is_null() && !matches!(v["status"].as_str(), Some("failed" | "cancelled"))
-        && items.as_array().is_some_and(|a| !a.is_empty())
+fn check_inference(url: &str, model: &str, harness: &str) -> OllamaInference {
+    let messages = serde_json::json!([{"role":"user","content":"Reply OK"}]);
+    let (endpoint, payload) = match harness {
+        "codex" => ("/v1/responses", serde_json::json!({"model":model,"input":"Reply OK","max_output_tokens":16,"stream":false})),
+        "claude" => ("/v1/messages", serde_json::json!({"model":model,"messages":messages,"max_tokens":16,"stream":false})),
+        _ => ("/api/chat", serde_json::json!({"model":model,"messages":messages,"options":{"num_predict":16},"stream":false})),
+    };
+    let mut result = OllamaInference { model: model.into(), endpoint, error: None };
+    if model.trim().is_empty() || model.len() > 512 {
+        result.error = Some("Invalid model name.".into());
+        return result;
+    }
+    let mut cmd = std::process::Command::new("curl");
+    cmd.args(["-q", "-s", "--max-time", "15", "--max-filesize", "1048576", "-H", "Content-Type: application/json"]);
+    if harness == "claude" {
+        cmd.args(["-H", "anthropic-version: 2023-06-01", "-H", "Authorization: Bearer ollama"]);
+    }
+    cmd.args(["--data", &payload.to_string()]);
+    let reply = run_probe(&mut cmd, &format!("{url}{endpoint}"));
+    let json = serde_json::from_str::<serde_json::Value>(&reply.body).ok();
+    result.error = match reply.exit {
+        28 => Some("Generation did not finish within 15 seconds.".into()),
+        _ if reply.code == 0 => Some(format!("No answer: {}.", why_no_answer(reply.exit))),
+        _ if reply.code != 200 => {
+            let detail = json.as_ref().and_then(|v| v["error"].as_str().or_else(|| v["error"]["message"].as_str()))
+                .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(240).collect::<String>());
+            Some(match detail.filter(|s| !s.is_empty()) {
+                Some(detail) => format!("HTTP {}: {detail}", reply.code),
+                None => format!("HTTP {}", reply.code),
+            })
+        }
+        0 if json.as_ref().is_some_and(|v| inference_reply(v, harness)) => None,
+        _ => Some("The server did not return a valid model response.".into()),
+    };
+    result
+}
+
+fn inference_reply(v: &serde_json::Value, harness: &str) -> bool {
+    if !v["error"].is_null() || matches!(v["status"].as_str(), Some("failed" | "cancelled")) {
+        return false;
+    }
+    match harness {
+        "codex" => v["output"].as_array().is_some_and(|a| !a.is_empty()),
+        "claude" => v["content"].as_array().is_some_and(|a| !a.is_empty()),
+        _ => v["done"].as_bool() == Some(true) && v["message"]["role"].as_str() == Some("assistant"),
+    }
 }
 
 pub fn list(home: &Path, ollama_host: Option<&str>) -> Models {
@@ -302,11 +353,14 @@ mod tests {
 
     #[test]
     fn inference_requires_a_model_response() {
-        assert!(!inference_reply(br#"{"models":[{"name":"qwen"}]}"#, true));
-        assert!(!inference_reply(br#"{"error":{"message":"All connection attempts failed"}}"#, true));
-        assert!(!inference_reply(b"<html>bad gateway</html>", false));
-        assert!(inference_reply(br#"{"status":"completed","output":[{"type":"message"}]}"#, true));
-        assert!(inference_reply(br#"{"content":[{"type":"text","text":"OK"}]}"#, false));
+        let reply = |body: &str, harness| serde_json::from_str(body).is_ok_and(|v| inference_reply(&v, harness));
+        assert!(!reply(r#"{"models":[{"name":"qwen"}]}"#, "codex"));
+        assert!(!reply(r#"{"error":{"message":"All connection attempts failed"}}"#, "codex"));
+        assert!(!reply("<html>bad gateway</html>", "claude"));
+        assert!(reply(r#"{"status":"completed","output":[{"type":"message"}]}"#, "codex"));
+        assert!(reply(r#"{"content":[{"type":"text","text":"OK"}]}"#, "claude"));
+        assert!(reply(r#"{"done":true,"message":{"role":"assistant","content":"OK"}}"#, "ollama"));
+        assert!(!reply(r#"{"done":false,"message":{"role":"assistant","content":"OK"}}"#, "ollama"));
     }
 
     #[test]

@@ -237,7 +237,7 @@ export class GroupRacks {
     if (sig === it.sig) return;
     const grew = it.rack && (counts.some((c, i) => c > (it.counts?.[i] ?? 0)) || tiers.length > it.counts.length);
     const { W, D, H } = this.b.dims();
-    if (it.rack) { it.holder.remove(it.rack.object); it.rack.dispose(); }
+    if (it.rack) { it.rack.object.removeFromParent(); it.rack.dispose(); }
     const rack = new Rack({ tiers: spec, dims: { W, D, H }, theme: { ...this.theme, ink: '#16181c' }, cols });
     rack.object.userData.rackKey = it.key;
     it.tiltG.add(rack.object);
@@ -845,16 +845,24 @@ export class GroupRacks {
     this.b.pendingSave = this.b.pendingSave || 1e-6;
   }
 
-  /** Send a rack to (x, z); with `animate` it glides there with its carts, else it's there now. */
-  moveTo(key, x, z, animate) {
-    const it = this.items.get(key);
-    if (!it) return;
+  /** Layout and history place racks without sweeping their colliders through the desk. */
+  placeAt(it, x, z, instant = false) {
     it.goal.set(x, 0, z);
-    it.vel.set(0, 0, 0);
-    if (animate) { this.ride(it); return; }
     it.pos.copy(it.goal);
+    it.vel.set(0, 0, 0);
+    it.acc.set(0, 0, 0);
+    it.pushing.clear();
+    it.lift = 0;
+    it.moving = false;
     this.apply(it);
-    for (const c of this.b.carts.values()) if (c.racked && c.slot?.top === key && c.group.visible) this.seat(c);
+    for (const c of this.b.carts.values()) {
+      if (!c.racked || c.slot?.top !== it.key || !c.group.visible) continue;
+      c.slide = null;
+      // Carts already seated move as part of the rack. Loose members can still fly back in.
+      if (instant || c.planted) this.seat(c);
+    }
+    this.b.pendingSave = this.b.pendingSave || 1e-6;
+    this.b.invalidate(true);
   }
 
   /** Its racked carts follow the rack until it stops. */
@@ -975,11 +983,11 @@ export class GroupRacks {
   }
 
   /** Undo/redo to entry `id` → `p` of snapshot `rest`. True if the racks handled it: a rack
-   *  glides back, and a cart headed for a spot over its rack (as the rack was then) is racked. */
+   *  goes back to its saved position, and a cart above its rack's saved footprint goes into it. */
   rewind(id, p, rest) {
     if (id.startsWith('rack:')) {
       const it = this.items.get(id.slice(5));
-      if (it && (Math.abs(it.goal.x - p[0]) > 0.01 || Math.abs(it.goal.z - p[2]) > 0.01)) { it.goal.set(p[0], 0, p[2]); this.ride(it); }
+      if (it && (Math.abs(it.pos.x - p[0]) > 0.01 || Math.abs(it.pos.z - p[2]) > 0.01 || it.moving)) this.placeAt(it, p[0], p[2]);
       return true;
     }
     const c = this.b.carts.get(id);
@@ -1016,7 +1024,13 @@ export class GroupRacks {
   /** Tidy: every member back in its rack; rack sizes as layout blocks (key → { w, h }). */
   prepareTidy(animate) {
     for (const it of this.items.values()) { it.yaw = 0; it.yawVel = 0; it.yawTo = null; it.fall = 0; it.tilt = 0; it.tiltVel = 0; it.standing = false; if (it.rack) this.apply(it); } // square again
-    for (const c of this.b.carts.values()) if (this.memberOf(c.card)) { c.racked = true; c.hasPos = true; }
+    for (const c of this.b.carts.values()) {
+      if (!this.memberOf(c.card)) continue;
+      c.racked = true;
+      c.rackNew = false;
+      c.hasPos = true;
+      c.slide = null;
+    }
     this.sync({ instant: !animate });
     return new Map([...this.items].map(([key, it]) => [key, { w: it.rack.size.w + 2 * MAT, h: it.rack.size.d + 2 * MAT }]));
   }
@@ -1024,6 +1038,6 @@ export class GroupRacks {
   /** A tidy block's corner → the rack's origin (front edge centre). */
   placeTidy(key, [x0, z0], animate) {
     const it = this.items.get(key);
-    if (it) this.moveTo(key, x0 + it.rack.size.w / 2 + MAT, z0 + MAT + it.rack.size.d, animate);
+    if (it) this.placeAt(it, x0 + it.rack.size.w / 2 + MAT, z0 + MAT + it.rack.size.d, !animate);
   }
 }

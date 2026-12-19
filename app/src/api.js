@@ -127,6 +127,7 @@ export const api = {
   reorderItem: (change) => invoke('reorder_item', { change }),
   getSettings: () => invoke('get_settings'),
   setSettings: (settings, routing = null) => invoke('set_settings', { settings, routing }),
+  setModelExcluded: (agent, model, excluded) => invoke('set_model_excluded', { agent, model, excluded }),
   sessions: () => invoke('get_sessions'),
   usage: () => invoke('get_usage'),
   limitGuard: () => invoke('limit_guard'),
