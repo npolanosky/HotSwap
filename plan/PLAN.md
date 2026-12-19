@@ -192,4 +192,4 @@ Done when:
 - [x] H1 scheduler in queue says Waiting for Project on almost every item. Give more info here, and show planned agent/model picks in advance before being picked up as the active work.
 - [x] H2 automatically create additional agents when tasks can be run in parallel, up to the limit, and being mindful of the other rule respecting completion of items as the priority especially when approaching usage limits.
 - [x] H3 have scheduler check new items to see if they are the same as/extremely similar to ones already in the queue
-- [ ] H4 when agent limit met, message about auto-start deferred pops up repeatedly. Show it only once and then have that status remain in scheduler.
+- [x] H4 when agent limit met, message about auto-start deferred pops up repeatedly. Show it only once and then have that status remain in scheduler.
