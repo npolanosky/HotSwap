@@ -171,7 +171,7 @@ Done when:
 Done when:
 
 - [x] G1 commit current progress from finished cards and deploy. Push progress so far to github
-- [ ] G2 run documentation update pass and check for stray/outdated verbiage on pages
+- [x] G2 run documentation update pass and check for stray/outdated verbiage on pages
 - [ ] G3 confirm standalone mac/linux build still work
 - [ ] G4 set up github CI or look into compiling locally if that is allowed
 - [x] G5 opening a card's terminal and pressing close pane doesn't seem to actually close the pane, or at least the card stays active in the Running tab. It should probably go back to todo on a failure or force close with an error symbol/flag so I know something happened and it needs attention
