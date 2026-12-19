@@ -202,4 +202,4 @@ Done when:
 - [ ] H10 as extension of H9, scheduler should be better about seeing the idle sessions ready for the next item and loading next matching queue items into them, especially if this would save some tokens and context length vs killing a session and reloading cold.
 - [x] H11 Add a queue option for "deploy after complete" for a given card, so once it's work wraps up I can trigger the deploy automatically
 - [x] H12 Few review and decision items making it into the decisions or review columns; Check on why
-- [ ] H13 figure out how to set ollama to auto permissions/always allow the actions needed for commit and deploy
+- [x] H13 figure out how to set ollama to auto permissions/always allow the actions needed for commit and deploy
