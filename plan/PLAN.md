@@ -107,7 +107,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D70 If an agent is waiting on me always place it in Decisions
 - [x] D71 usage status bars: add small logo/icons for respective services instead of CL/CX text.
 - [x] D72 running agents do not always show up in the Running column.
-- [ ] D73 some permissions requests do not show up as waiting/needing attention. Call attention to sessions stuck on permissions with a yellow highlight on the running card for that task, and give it a small periodic bounce for attention
+- [x] D73 some permissions requests do not show up as waiting/needing attention. Call attention to sessions stuck on permissions with a yellow highlight on the running card for that task, and give it a small periodic bounce for attention
 - [x] D85 Add a scheduler hierarchy viewer/editor in settings. Prefer local ollama/herd for running scheduler and other admin/supervisor flows which are fairly lightweight. This ensures it's always available even if cloud services are at their limit. only fall back to cloud if ollama is unavailable
 - [x] D74 auto-router - respect user manual queue order changes if not already doing so
 - [ ] D75 mcp configuration menu in settings
