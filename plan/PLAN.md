@@ -168,7 +168,7 @@ Done when:
 
 Done when:
 
-- [ ] (doing) G1 commit current progress from finished cards and deploy. Push progress so far to github
+- [x] G1 commit current progress from finished cards and deploy. Push progress so far to github
 - [ ] G2 run documentation update pass and check for stray/outdated verbiage on pages
 - [ ] G3 confirm standalone mac/linux build still work
 - [ ] G4 set up github CI or look into compiling locally if that is allowed
