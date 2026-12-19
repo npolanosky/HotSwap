@@ -54,6 +54,8 @@ function webTermOpen(pane, cols, rows, onEvent) {
 
 export const api = {
   board: () => invoke('get_board'),
+  setOwnerTitle: (id, todo, title) => invoke('set_owner_title', { id, todo, title }),
+  removeOwnerTodo: (id, todo) => invoke('remove_owner_todo', { id, todo }),
   setOwnerDone: (id, todo, done) => invoke('set_owner_done', { id, todo, done }),
   detail: (id) => invoke('project_detail', { id }),
   setGroupLayout: (id, layout) => invoke('set_group_layout', { id, layout }),
@@ -102,6 +104,14 @@ export const api = {
   adoptPane: (pane, id) => invoke('adopt_pane', { pane, id }),
   /** Raw image bytes (a Blob's ArrayBuffer) → a temp file path the agent can read. */
   savePastedImage: (bytes, ext) => invoke('save_pasted_image', new Uint8Array(bytes), { headers: { 'x-ext': ext } }),
+  // Attachments on cards (G10). The bytes go raw; project, card and name ride in headers.
+  attachments: (project_id) => invoke('attachments', { projectId: project_id }),
+  attachUpload: (project_id, item, name, bytes) => invoke('attach_upload', new Uint8Array(bytes), { headers: { 'x-project': encodeURIComponent(project_id), 'x-item': encodeURIComponent(item ?? ''), 'x-name': encodeURIComponent(name) } }),
+  attachFromHost: (project_id, item, path) => invoke('attach_from_host', { projectId: project_id, item: item || null, path }),
+  browseFiles: (path, hidden = false) => invoke('browse_files', { path, hidden }),
+  attachmentPreview: (id) => invoke('attachment_preview', { id }),
+  attachmentMove: (id, item) => invoke('attachment_move', { id, item: item || null }),
+  attachmentRemove: (id) => invoke('attachment_remove', { id }),
   termWrite: (id, data) => {
     const ws = termSockets.get(id);
     if (ws?.readyState === WebSocket.OPEN) { ws.send(data); return Promise.resolve(); }

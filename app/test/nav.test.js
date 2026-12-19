@@ -11,6 +11,7 @@ test('clean turns junk into home and drops a modal without a card', () => {
 test('same ignores a tab whose window is closed', () => {
   assert.ok(same({ card: 'a', mtab: 'history' }, { card: 'a', mtab: 'agents' }));
   assert.ok(!same({ card: 'a', modal: true, mtab: 'history' }, { card: 'a', modal: true, mtab: 'agents' }));
+  assert.equal(clean({ card: 'a', modal: true, mtab: 'assets' }).mtab, 'assets');
   assert.ok(!same({ card: 'a' }, { card: 'b' }));
   assert.ok(!same({ settings: true, stab: 'mcp' }, { settings: true, stab: 'about' }));
 });

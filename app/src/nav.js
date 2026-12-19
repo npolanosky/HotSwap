@@ -13,7 +13,7 @@ export function clean(p) {
     sandbox: s(p.sandbox),
     card,
     modal: !!(p.modal && card),
-    mtab: ['board', 'history', 'agents'].includes(p.mtab) ? p.mtab : 'board',
+    mtab: ['board', 'history', 'assets', 'agents'].includes(p.mtab) ? p.mtab : 'board',
     settings: !!p.settings,
     stab: s(p.stab) ?? 'general',
   };

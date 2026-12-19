@@ -1071,3 +1071,25 @@ table.mcp .mcptarget { max-width: 22em; overflow: hidden; text-overflow: ellipsi
 /* G11: a queue row keeps one line for the scheduler's note (full text in its tooltip), so rows
    don't change height as the note appears, changes or goes. */
 #queue .route { display: block; min-height: 1.3em; line-height: 1.3em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Assets tab (G10) */
+.massets { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
+.massets.dropping::after { content: 'Drop to attach'; position: absolute; inset: 6px; border: 2px dashed var(--accent, #6aa9ff); border-radius: 10px; background: rgba(80,140,255,.12); display: grid; place-items: center; font-size: 18px; pointer-events: none; }
+.assetbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 8px 16px; border-bottom: 1px solid var(--line); }
+.assetdrop { flex: 1; min-height: 0; overflow: auto; padding: 4px 16px 16px; }
+.assetdrop h3 { margin: 14px 0 6px; }
+ul.assets { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; }
+.asset { border: 1px solid var(--line); border-radius: 8px; background: var(--panel2); overflow: hidden; display: flex; flex-direction: column; }
+.athumb { display: grid; place-items: center; height: 110px; border: 0; background: var(--panel); cursor: pointer; padding: 0; overflow: hidden; color: var(--ink); }
+.athumb img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.athumb pre { margin: 0; padding: 6px; width: 100%; height: 100%; overflow: hidden; font-size: 10px; text-align: left; white-space: pre-wrap; opacity: .8; }
+.abadge { font-size: 13px; font-weight: 700; letter-spacing: .05em; opacity: .55; border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px; }
+.ameta { padding: 6px 8px 2px; min-width: 0; }
+.aname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aact { display: flex; gap: 4px; padding: 4px 8px 8px; align-items: center; }
+.aact select { min-width: 0; flex: 1; max-width: 90px; }
+.aact .armed { background: #b3402f; color: #fff; }
+.pickrow.on { background: var(--panel2); outline: 1px solid var(--line); }
+.assetbox { max-width: min(90vw, 900px); }
+.assetbox img { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto 10px; }
+.assetbox pre { max-height: 60vh; overflow: auto; white-space: pre-wrap; }

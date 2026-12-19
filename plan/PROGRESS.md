@@ -1,5 +1,21 @@
 # Progress
 
+## 2026-12-18 G10 Attachments for cards
+
+- New `core/src/attach.rs`: files kept in Hot Swap's data dir (`attachments/<project>/<id>-<name>`, never the repo), indexed by an append-only `attachments.jsonl` (same shape as links.jsonl). Per card (item key) or the whole project; add / list / move / remove, rename follows a card's new id (`follow_id`), 40 MB cap, names sanitised. `preview` = the thumbnail: an image as a data URL (≤ 6 MB), a text file's first 600 chars, else none. `prompt_block` lists the card's and the project's files with absolute paths; `start` adds it to the run's detail next to the earlier-work and linked-card blocks, so an agent knows where they are.
+- Commands (commands.rs, main.rs `generate_handler!`): `attachments`, `attach_upload` (raw body, project/card/name in percent-encoded headers, like `save_pasted_image`), `attach_from_host` (path on the server's disk), `browse_files` (new `browse::list_files`), `attachment_preview`, `attachment_move`, `attachment_remove`.
+- UI: new Assets tab in the kanban window (`app/src/assets.js`, small hook in `main.js`, CSS at the end of `style.css`, `nav.js` remembers the tab). Attach to the project or any card from a select; four ways in: Choose files (client), From host PC (browser only: a file picker over the server's disk), paste (images or copied files, not into a text field), drag and drop onto the tab. Tiles grouped by card with thumbnail, size, Path (copies the host path), Move…, ✕ (click twice).
+- Tests: core 132 (7 new in `attach`), web 5, JS 57 (3 new + a nav assertion), front end builds. Headless Chromium on a fixture server: choose-files, synthetic paste, synthetic drop and the host picker each attached a file and showed its thumbnail (image, text snippet, BIN badge); screenshot checked. Item-scoped upload with a percent-encoded name, move and remove (second remove errors) via the HTTP API.
+- Not checked: the Tauri desktop build (no webkit here; its `attach_upload` mirrors `save_pasted_image`), a real clipboard/OS drag (events were synthesised), the phone UI (no Assets there), whether an agent actually reads the paths in a live run (prompt block is unit-tested only), cards of a project with a plan in the UI (the fixture project had no checklist, so the "attach to card" select was only exercised by API).
+- Handoff: ready for Review.
+
+## 2026-12-18 G9 Edit or delete "For you" to-dos like other cards
+
+- `core/src/owner.rs`: `set_title` (same 1–1024 byte plain-text rule as `todo add`) and `remove`; commands `set_owner_title` and `remove_owner_todo` (commands.rs, main.rs `generate_handler!`), `api.setOwnerTitle` and `api.removeOwnerTodo`.
+- `main.js`: double-click a For-you row to edit it inline (Enter saves, Esc cancels, blur saves), or right-click for Edit text / Delete to-do (click again to confirm, same as cards). Read-only for external projects.
+- Tests: new core test `owner_todos_can_be_renamed_and_removed` passes, web server and front end build. Not driven in a browser; the phone UI (`phone.js`) has no edit/delete yet.
+- Handoff: ready for Review.
+
 ## 2026-12-18 G11 Smooth refreshes; scheduler note in the queue stays; constant row height
 
 - Cause (queue note): the scheduler wrote its "waiting · plan: …" line straight into the queue's `.route` element, so any `renderConsole` redraw wiped it until the next full queue check, and every early return of `dispatchQueue` (paused, empty, docked) left it blank.

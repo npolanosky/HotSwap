@@ -99,7 +99,6 @@ Done when: the open items below are done or consciously dropped.
 - [x] D61 add "working" indictor in top bar for each provider. I want to easily see what's idle, running, or errored
 - [x] D62 run a lightweight 'classifier' agent on any queued tasks so that we can add an auto-router as an option
 - [x] D63 add an "unstick" button in the settings to have a lightweight agent check on any open sessions and see how progress is going, if anything is idle/orphaned/stuck and attempt to unstick or reconcile it
-- [ ] D64 Make the Commit all / Deploy agent reliable. (1) Permissions: the run must have what it needs (git commit, the project's publish script, push to the fork when the project's docs say so) in whatever mode it starts in, or else drop a card in Decisions via `hotswap ask` asking for the explicit go-ahead, instead of stalling silently. (2) Queue awareness: before committing, look at queued and running items for the project; if in-process work conflicts (uncommitted changes from a running agent, files a queued item is about to touch), wait for a stopping point, or commit/deploy only the finished items, rather than sweeping half-done work into a release. (3) Optionally push to the fork after deploy when the project's docs say so. Detect "stuck" runs and report them.
 - [x] D65 Allow agents to create to-do items for things only the project owner can do or research; These are separate from decision items. Should show up towards the bottom of the todo list in the appropriate phase group, with a horizontal separator to demarcate user vs agent todos
 - [ ] D66 add multi-user support
 - [x] D67 When clicking a specific pane linked from a session, pane should open as an expanded/fullscreen window or a virtual terminal (showing contents of that tmux session but in a web console that's easy to read and just showing requested session)
@@ -118,7 +117,6 @@ Done when: the open items below are done or consciously dropped.
 - [ ] D81 Allow installation as a PWA
 - [x] D82 name or rename the terminal sessions to match the item they are working on. Use a short summary and the task number
 - [x] D83 Commit and deploy
-- [ ] D84 Make main project session (the one that pops up when double clicking on a cartridge) available in a tab in the project page
 - [x] D86 allow items to have title edited if they are moved out of the queue and back to todo
 - [x] D87 when selecting a completed card or history item, add a "new linked card" button or something so that I can make further refinements to a previous idea or follow up on a bug. This puts it back in todo but should automatically keep a reference to the previous work so context is preserved.
 - [x] D88 unstick button: add manual delete buttons per session, and make sessions clickable to pull up their single terminal page so I can verify status before manually clearing
@@ -177,9 +175,10 @@ Done when:
 - [x] G6 when opening a card pane from the console it's not always showing the right session/pane. Pressing Enable Typing brings it up and shows the in process panes where I can usually find it, but our single pane viewer is flawed
 - [x] G7 Ollama needs to be able to run requests standalone, not through Codex; If codex is unavailable or rate limited then local models can't run which defeats the purpose of them.
 - [x] G8 clicking Deploy button while it's actively deploying should open the relevant terminal. There should be an X button to abort and close that session out, and it should also be able to be right clicked from the queued column and aborted or viewed.
-- [ ] G9 be able to edit or delete the "for you" tasks similar to other cards.
+- [x] G9 be able to edit or delete the "for you" tasks similar to other cards.
 - [x] G10 attachments for cards
 - [x] G11 various refreshes/updates are not smooth and they interrupt trying to type in text fields or drag cards around very frequently right now. scheduler info in queue also pops up and then disappears while scheduler is working. keep it up until there's a change and maintain constant card height
+- [ ] G12 current terminal view is not formatted well, looks better in the regular one you get when you enable typing. Since we removed tmux splitting just use the standard terminal with typing enabled as the standard.
 
 ## scheduler
 

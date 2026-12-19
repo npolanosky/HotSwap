@@ -21,11 +21,30 @@ pub struct Listing {
     pub path: String,
     pub parent: Option<String>,
     pub dirs: Vec<Dir>,
+    /// Files, only from `list_files` (the attachment picker).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileEntry>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FileEntry {
+    pub name: String,
+    pub path: String,
+    pub size: u64,
 }
 
 /// The folders in `path` (`~` and `~/x` expand; empty = home), sorted case-insensitively. Hidden
 /// folders only with `hidden`. Unreadable ones are skipped.
 pub fn list(path: &str, hidden: bool) -> io::Result<Listing> {
+    list_in(path, hidden, false)
+}
+
+/// Like `list`, plus the files in the folder (to choose one to attach).
+pub fn list_files(path: &str, hidden: bool) -> io::Result<Listing> {
+    list_in(path, hidden, true)
+}
+
+fn list_in(path: &str, hidden: bool, with_files: bool) -> io::Result<Listing> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("/"));
     let want = crate::store::clean_path_input(path);
     let p = match want.as_str() {
@@ -51,7 +70,22 @@ pub fn list(path: &str, hidden: bool) -> io::Result<Listing> {
         })
         .collect();
     dirs.sort_by_key(|d| d.name.to_lowercase());
-    Ok(Listing { path: p.display().to_string(), parent: p.parent().map(|x| x.display().to_string()), dirs })
+    let mut files: Vec<FileEntry> = Vec::new();
+    if with_files {
+        files = fs::read_dir(&p)?
+            .filter_map(|e| e.ok())
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if !hidden && name.starts_with('.') {
+                    return None;
+                }
+                let m = fs::metadata(e.path()).ok().filter(|m| m.is_file())?;
+                Some(FileEntry { name, path: e.path().display().to_string(), size: m.len() })
+            })
+            .collect();
+        files.sort_by_key(|f| f.name.to_lowercase());
+    }
+    Ok(Listing { path: p.display().to_string(), parent: p.parent().map(|x| x.display().to_string()), dirs, files })
 }
 
 /// Link the folder `target` into `root` as a project and return its name there: its own folder

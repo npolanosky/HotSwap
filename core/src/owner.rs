@@ -72,6 +72,33 @@ pub fn set_done(data: &Path, project: &str, id: &str, done: bool) -> io::Result<
     })
 }
 
+/// Edit a to-do's text (same limits as `todo add`).
+pub fn set_title(data: &Path, project: &str, id: &str, title: &str) -> io::Result<()> {
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() || title.len() > 1024 || title.chars().any(char::is_control) {
+        return Err(io::Error::other("use 1–1024 bytes of plain text"));
+    }
+    update(data, project, |todos| {
+        todos
+            .iter_mut()
+            .find(|t| t.id == id)
+            .ok_or_else(|| io::Error::other("unknown owner task"))?
+            .title = title;
+        Ok(())
+    })
+}
+
+pub fn remove(data: &Path, project: &str, id: &str) -> io::Result<()> {
+    update(data, project, |todos| {
+        let before = todos.len();
+        todos.retain(|t| t.id != id);
+        if todos.len() == before {
+            return Err(io::Error::other("unknown owner task"));
+        }
+        Ok(())
+    })
+}
+
 pub fn command(
     data: &Path,
     project: &str,
@@ -211,5 +238,21 @@ mod tests {
         });
         assert_eq!(read(&data, "p").unwrap().len(), 12);
         fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn owner_todos_can_be_renamed_and_removed() {
+        let data = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(data.join("plan")).unwrap();
+        let records = crate::records::read(&data);
+        command(&data, "one", &records, &["add".into(), "First".into()], None, None, None).unwrap();
+        let id = read(&data, "one").unwrap()[0].id.clone();
+        set_title(&data, "one", &id, "  Second   try ").unwrap();
+        assert_eq!(read(&data, "one").unwrap()[0].title, "Second try");
+        assert!(set_title(&data, "one", &id, " ").is_err());
+        assert!(set_title(&data, "one", "nope", "x").is_err());
+        remove(&data, "one", &id).unwrap();
+        assert!(read(&data, "one").unwrap().is_empty());
+        assert!(remove(&data, "one", &id).is_err());
     }
 }

@@ -2,6 +2,7 @@
 //! and Hot Swap's own store (ids, next steps, layout, console, history).
 //! No rendering here. Front ends (desktop, VR, an HTTP client) are clients of this crate.
 
+pub mod attach;
 pub mod board;
 pub mod browse;
 pub mod chat;

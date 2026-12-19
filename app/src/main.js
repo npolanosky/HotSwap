@@ -18,6 +18,7 @@ import { showPane, mountPane, confirmPaneClose, onPaneClosed } from './pane.js';
 import { wantMobile, renderMobileList, decorateKanban, setMobileBadge, mobileModal, initBackStack } from './mobile.js';
 import { initPhone, setPhone } from './phone.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
+import { mountAssets } from './assets.js';
 import { mcpSettingsHtml, wireMcpSettings, mountMcpProject } from './mcp.js';
 import { mountTerms, focusedTerm, sweepTerms, onViewEnd, resetPane } from './term.js';
 import { Board, SHELL_COLORS, DEFAULT_VIEW, TILT } from './board.js';
@@ -74,7 +75,7 @@ const state = {
   sizes: JSON.parse(localStorage.getItem('hotswap.sizes') ?? '{}'),
   noteOpen: false,      // kanban History tab: notes form shown
   unfolded: new Set(),  // agent thread messages whose fold was toggled (session|at|length)
-  modalTab: 'board',    // kanban window tab: board | history | agents
+  modalTab: 'board',    // kanban window tab: board | history | assets | agents
   drafts: JSON.parse(localStorage.getItem('hotswap.drafts') ?? '{}'), // unsent messages per session
 };
 
@@ -1147,9 +1148,9 @@ function ownerRows(todos, showPhase) {
   }
   return [...groups].map(([phase, tasks]) => `
     <li class="owner-divider">For you${phase ? ' · ' + esc(phase) : ''}</li>
-    ${tasks.map(t => `<li class="owner-task"><div>
+    ${tasks.map(t => `<li class="owner-task" data-owner-row="${esc(t.id)}"><div>
       <input type="checkbox" data-owner="${esc(t.id)}" ${t.done ? 'checked' : ''} title="${t.done ? 'Untick to move it back to To do' : 'Tick when done: it moves to Done'}" aria-label="Done">
-      <span>${esc(t.title)}${t.item ? `<small class="dim">${esc(t.item)}</small>` : ''}</span>
+      ${state.ownerEditing === t.id ? `<textarea class="cardedit" data-owner-edit rows="1">${esc(state.ownerDraft ?? t.title)}</textarea>` : ''}<span${state.ownerEditing === t.id ? ' hidden' : ''}>${esc(t.title)}${t.item ? `<small class="dim">${esc(t.item)}</small>` : ''}</span>
     </div></li>`).join('')}`).join('');
 }
 
@@ -1212,6 +1213,7 @@ function renderModalNow() {
       <nav class="ltabs mtabs">
         <button data-mtab="board" class="${state.modalTab === 'board' ? 'on' : ''}">Board</button>
         <button data-mtab="history" class="${state.modalTab === 'history' ? 'on' : ''}">History</button>
+        <button data-mtab="assets" class="${state.modalTab === 'assets' ? 'on' : ''}" title="Files and images attached to cards, for reference">Assets</button>
         <button data-mtab="agents" id="modalAgentsTab" class="${state.modalTab === 'agents' ? 'on' : ''}">Terminal</button>
         ${card.settings?.commit_button ? '<button class="act" data-act="commit" title="An agent commits all the uncommitted work, following the hotswap-commit-all skill (never pushes)">Commit all</button>' : ''}${card.settings?.deploy_button ? deployBtn(card) : ''}${locked ? '' : '<button class="act" data-qall title="Queue every To do item, then a lightweight agent orders them so tasks do not step on each other: what must run in sequence and what can run in parallel">Add all to queue</button>'}
       </nav>
@@ -1229,7 +1231,7 @@ function renderModalNow() {
               <button class="primary" id="setupPlan" title="Start an agent that looks at what's in the project and writes plan/PLAN.md in Hot Swap's format. It runs alongside the active item, without a Review.">Set up a plan ▸</button></div>`}
             <div class="dim small">Or write <code>plan/PLAN.md</code> yourself: phases as <code>##</code> headings, items as <code>- [ ]</code> lines (HotSwap/docs/plan-template.md).</div></div>`}
       ${r && filter !== 'archived' && (all.length || owners.length || unlinked.length) ? `<div class="kanban">${COLUMNS.map(col).join('')}</div>` : ''}
-    </div>` : state.modalTab === 'agents' ? '<div id="modalAgents"></div>' : `<div class="mhist">
+    </div>` : state.modalTab === 'agents' ? '<div id="modalAgents"></div>' : state.modalTab === 'assets' ? '<div id="modalAssets" class="massets"></div>' : `<div class="mhist">
       <section>
         <h3>Plan log ${r?.log_source ? `<span class="dim">${esc(r.log_source)}</span>` : ''}</h3>
         ${logList(r, card, 30)}
@@ -1266,6 +1268,7 @@ function renderModalNow() {
     </div>`}`;
 
   renderModalAgents();
+  if (state.modalTab === 'assets') mountAssets($('#modalAssets'), card, all.map((i) => ({ key: itemKey(i), title: `${i.id} ${i.title}` })), { toast, guard });
   if (state.focusKey && !state.adding && !state.editing) m.querySelector(`li[data-key="${CSS.escape(state.focusKey)}"]`)?.focus();
   wireCardEdit(m);
   wireDecide(m, card);
@@ -1378,6 +1381,46 @@ function renderModalNow() {
       } finally { box.disabled = false; }
     };
   });
+  // G9: "For you" to-dos edit (double-click, or right-click) and delete like other cards.
+  const ownerTodo = (id) => (state.detail?.owner_todos ?? []).find(t => t.id === id);
+  m.querySelectorAll('li[data-owner-row]').forEach(li => {
+    const id = li.dataset.ownerRow;
+    li.ondblclick = (e) => { if (!e.target.closest('input,textarea') && !locked) { state.ownerEditing = id; state.ownerDraft = null; renderModal(); } };
+    li.oncontextmenu = (e) => {
+      e.preventDefault(); e.stopPropagation();
+      if (locked) { toast(`${card.name} is external: Hot Swap won't write to it`); return; }
+      const t = ownerTodo(id); if (!t) return;
+      openMenu(short(t.title, 40), [['edit', 'Edit text'], ['delete', 'Delete to-do']], e.clientX, e.clientY, (cmd) => {
+        if (cmd === 'edit') { state.ownerEditing = id; state.ownerDraft = null; renderModal(); return; }
+        const projectId = card.id, run = async (c) => {
+          if (c !== 'confirm-delete' || state.selected?.id !== projectId) return;
+          try { await api.removeOwnerTodo(projectId, id); toast('To-do deleted'); await loadDetail(); } catch (err) { toast(String(err)); }
+        };
+        openMenu(short(t.title, 40), [['confirm-delete', 'Click again to delete']], e.clientX, e.clientY, run);
+        setTimeout(() => { if ($('#ctxmenu')._run === run) closeContext(); }, 4000);
+      });
+    };
+  });
+  const ownerBox = m.querySelector('textarea[data-owner-edit]');
+  if (ownerBox) {
+    const id = state.ownerEditing;
+    const fit = () => { ownerBox.style.height = 'auto'; ownerBox.style.height = `${ownerBox.scrollHeight}px`; };
+    fit(); ownerBox.focus(); ownerBox.setSelectionRange(ownerBox.value.length, ownerBox.value.length);
+    let done = false;
+    const finish = async (save) => {
+      if (done) return; done = true;
+      const text = ownerBox.value.replace(/\s+/g, ' ').trim(), before = ownerTodo(id)?.title;
+      state.ownerEditing = null; state.ownerDraft = null;
+      try { if (save && text && text !== before) { await api.setOwnerTitle(card.id, id, text); await loadDetail(); return; } } catch (e) { toast(String(e)); }
+      renderModal();
+    };
+    ownerBox.oninput = () => { state.ownerDraft = ownerBox.value; fit(); };
+    ownerBox.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); finish(true); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+    };
+    ownerBox.onblur = () => { if (ownerBox.isConnected) finish(true); };
+  }
   $('#mClose').onclick = closeModal;
   m.querySelectorAll('[data-mtab]').forEach((b) => { b.onclick = () => { state.modalTab = b.dataset.mtab; renderModal(); }; });
   m.querySelectorAll('[data-pf]').forEach((b) => { b.onclick = () => { state.phaseFilter = b.dataset.pf; renderModal(); }; });

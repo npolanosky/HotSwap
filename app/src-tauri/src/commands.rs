@@ -73,6 +73,20 @@ fn set_owner_done(app: State<'_, App>, id: String, todo: String, done: bool) -> 
     hotswap_core::owner::set_done(store.dir(), &id, &todo, done).map_err(err)
 }
 
+#[tauri::command]
+fn set_owner_title(app: State<'_, App>, id: String, todo: String, title: String) -> Res<()> {
+    let store = app.store.lock().map_err(err)?;
+    store.by_id(&id).ok_or("unknown project")?;
+    hotswap_core::owner::set_title(store.dir(), &id, &todo, &title).map_err(err)
+}
+
+#[tauri::command]
+fn remove_owner_todo(app: State<'_, App>, id: String, todo: String) -> Res<()> {
+    let store = app.store.lock().map_err(err)?;
+    store.by_id(&id).ok_or("unknown project")?;
+    hotswap_core::owner::remove(store.dir(), &id, &todo).map_err(err)
+}
+
 /// Change one project's meta and save.
 fn edit(app: &State<'_, App>, id: &str, f: impl FnOnce(&mut hotswap_core::ProjectMeta)) -> Res<()> {
     let mut store = app.store.lock().map_err(err)?;
@@ -680,6 +694,12 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         let detail = match (detail, linked.is_empty()) {
             (d, true) => d,
             (d, false) => Some(format!("{}{linked}", d.map(|d| format!("{d}\n\n")).unwrap_or_default())),
+        };
+        // Files attached to the card or the project (G10): paths the agent can open.
+        let files = hotswap_core::attach::prompt_block(store.dir(), &active.project_id, active.item_id.as_deref());
+        let detail = match (detail, files.is_empty()) {
+            (d, true) => d,
+            (d, false) => Some(format!("{}{files}", d.map(|d| format!("{d}\n\n")).unwrap_or_default())),
         };
         (active, name.clone(), meta.external, store.state.settings.agent_models.get(agent).cloned(), detail, meta.settings.clone())
     };
@@ -1663,6 +1683,7 @@ fn follow_id(store: &mut hotswap_core::Store, project_id: &str, source: &str, ol
     }
     let (from, to) = (format!("{source}#{old}"), format!("{source}#{new}"));
     hotswap_core::links::rename(store.dir(), project_id, &from, &to, &now_utc()).map_err(err)?;
+    hotswap_core::attach::rename_item(store.dir(), project_id, &from, &to, &now_utc()).map_err(err)?;
     let st = &mut store.state;
     let mut hit = false;
     let new_key = format!("{project_id}|{to}");
@@ -1765,6 +1786,66 @@ fn save_pasted_image(request: tauri::ipc::Request<'_>) -> Res<String> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("no image data".into()) };
     let ext = request.headers().get("x-ext").and_then(|v| v.to_str().ok()).unwrap_or("png");
     hotswap_core::pasted::save(bytes, ext).map(|p| p.display().to_string()).map_err(err)
+}
+
+/// An attachment with where its bytes are (so the page can copy the path for a terminal).
+#[derive(Serialize)]
+struct AttachmentView {
+    #[serde(flatten)]
+    a: hotswap_core::attach::Attachment,
+    path: String,
+}
+
+/// A project's attachments (G10), oldest first.
+#[tauri::command]
+fn attachments(app: State<'_, App>, project_id: String) -> Res<Vec<AttachmentView>> {
+    let store = app.store.lock().map_err(err)?;
+    let dir = store.dir();
+    Ok(hotswap_core::attach::list(dir, &project_id).into_iter().map(|a| AttachmentView { path: hotswap_core::attach::path_of(dir, &a).display().to_string(), a }).collect())
+}
+
+/// Attach the file whose raw bytes arrive as the body (chosen on the client, pasted or dropped).
+/// The project, card and name ride in the `x-project`, `x-item` and `x-name` headers, percent-encoded.
+#[tauri::command]
+fn attach_upload(app: State<'_, App>, request: tauri::ipc::Request<'_>) -> Res<hotswap_core::attach::Attachment> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else { return Err("no file data".into()) };
+    let head = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).map(hotswap_core::attach::url_decode).unwrap_or_default();
+    let (project, item, name) = (head("x-project"), head("x-item"), head("x-name"));
+    let store = app.store.lock().map_err(err)?;
+    store.by_id(&project).ok_or("unknown project")?;
+    hotswap_core::attach::add(store.dir(), &project, Some(&item), &name, bytes, &now_utc()).map_err(err)
+}
+
+/// Attach a file from this machine's disk (the server's, in a browser).
+#[tauri::command]
+fn attach_from_host(app: State<'_, App>, project_id: String, item: Option<String>, path: String) -> Res<hotswap_core::attach::Attachment> {
+    let store = app.store.lock().map_err(err)?;
+    store.by_id(&project_id).ok_or("unknown project")?;
+    hotswap_core::attach::add_from_path(store.dir(), &project_id, item.as_deref(), &path, &now_utc()).map_err(err)
+}
+
+/// The folders and files under `path`, for choosing a file on the host to attach.
+#[tauri::command]
+fn browse_files(path: String, hidden: bool) -> Res<hotswap_core::browse::Listing> {
+    hotswap_core::browse::list_files(&path, hidden).map_err(err)
+}
+
+/// A thumbnail for the Assets tab: an image as a data URL, a text file's first lines, or none.
+#[tauri::command]
+fn attachment_preview(app: State<'_, App>, id: String) -> Res<hotswap_core::attach::Preview> {
+    hotswap_core::attach::preview(app.store.lock().map_err(err)?.dir(), &id).map_err(err)
+}
+
+/// Move an attachment to another card, or to the project (`item` empty).
+#[tauri::command]
+fn attachment_move(app: State<'_, App>, id: String, item: Option<String>) -> Res<hotswap_core::attach::Attachment> {
+    hotswap_core::attach::move_to(app.store.lock().map_err(err)?.dir(), &id, item.as_deref(), &now_utc()).map_err(err)
+}
+
+/// Take an attachment away (its copy in Hot Swap's data is deleted; the original is untouched).
+#[tauri::command]
+fn attachment_remove(app: State<'_, App>, id: String) -> Res<()> {
+    hotswap_core::attach::remove(app.store.lock().map_err(err)?.dir(), &id, &now_utc()).map_err(err)
 }
 
 #[tauri::command]
