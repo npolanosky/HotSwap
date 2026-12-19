@@ -110,7 +110,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D85 Add a scheduler hierarchy viewer/editor in settings. Prefer local ollama/herd for running scheduler and other admin/supervisor flows which are fairly lightweight. This ensures it's always available even if cloud services are at their limit. only fall back to cloud if ollama is unavailable
 - [x] D74 auto-router - respect user manual queue order changes if not already doing so
 - [x] D75 mcp configuration menu in settings
-- [ ] D76 show agent and model selected by autorouter in the queue
+- [x] D76 show agent and model selected by autorouter in the queue
 - [x] D77 Mobile view: cards try to drag (and get stuck) when trying to scroll board columns or slide between rows. Require a press and hold to pick up card and move it. Single press should open the right click context menu. Double tap should edit title. Scrolling should not do anything but scroll.
 - [x] D79 add a button so that I can review the agent irc chat
 - [x] D80 if a task fails because a usage limit is hit, but another provider has usage available, automatically switch it over and resume work. Add a note to the prompt that it is working progress from another agent.
