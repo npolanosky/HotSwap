@@ -1,5 +1,12 @@
 # Progress
 
+## 2026-12-19 Deploy of c025f07 (side task)
+
+- Committed the D116 work as c025f07 (Herd fleet totals from /fleet/status in the service status page), after checking that its indented block in models.rs compiled and reading the diff; tidy fix of the block's indentation before committing. Checks passed: 148 Rust tests, 66 JS tests, front-end build.
+- The previous deploy's uncommitted PROGRESS entry (deploy of 9585794) went into the same commit; no failures or rework in this session.
+- Published via tools/web/publish.sh as release 0.7.5+20261219091858.c025f07 (clean tree); auto-update switched the server's `current` symlink to it and latest.json/release.json confirm the commit.
+- Rollback: switch to the previous release (0.7.5+20261219091037.9585794) in Settings › About › Server. This log entry is uncommitted.
+
 ## 2026-12-19 Deploy of 9585794 (side task)
 
 - Committed the accepted H17 work as 9585794 after checks passed: 148 Rust tests, 66 JS tests, front-end build.
@@ -975,3 +982,32 @@ Handoff: next is Phase D in PLAN.md. Install the racks release and try it on the
 - Only committed history went up. The working tree still holds uncommitted G15/G16 work (commands.rs, main.js, owner.rs, records.rs, plan/), left for review.
 - `upstream/main` is untouched; the "main tracks upstream" lines in CLAUDE.md and CLAUDE.local.md are now out of date (upstream PRs, E1-E3, should branch from `upstream/main`).
 - Send-back verification: GitHub reports `main` as the default and both fork branches at `1d2e3aa`. Direct lookup needed loopback-independent network access after the sandbox DNS lookup failed. Git confirms the old `main` commit `1175d47` is still in the new history and the two local branches have identical trees. The G15/G16 edits are still in the worktree, and the project's Hot Swap chat and owner to-do list are readable. No pre-promotion data snapshot was available for a full comparison. Handoff for Review.
+
+## 2026-12-19 I2 Verify local desktop build and GitHub Actions
+
+- `npm run tauri -- build` built the frontend successfully, then the Linux desktop build stopped in `libdbus-sys`: `pkg-config` could not find `dbus-1.pc` (install `libdbus-1-dev` to proceed). A first `cargo tauri build` attempt was invalid because Cargo's `tauri` subcommand is not installed; the npm Tauri CLI is present.
+- `gh run list --repo npolanosky/HotSwap --limit 5` could not connect to `api.github.com`, so GitHub Actions run results remain unverified. No code/workflow edits made; existing workflows already cover CI on Ubuntu/macOS and release builds for Linux/macOS.
+- Handoff: local desktop build blocked on missing system development package; Actions lookup blocked by network connectivity.
+
+## 2026-12-19: D117 squad research and error check
+
+- Squad = Hot Swap's multi-agent mode (decision 0013, core/src/squad.rs): a lead splits a project's work into tickets; each ticket's worker (Codex or Claude) runs in its own git worktree on branch `squad/<job>`, never commits; lead `squad merge` (or the user's accept) commits and merges into the checkout; items go to Review. State in `<data>/squad/<project-id>/` (tickets, events.jsonl, worktrees).
+- Errors found in the squad event logs (read-only): (1) 2026-12-18 20:07-20:09, codex workers d63 and d78 failed with "usage limit reached" (reset 4:36 PM), also a stream-disconnect retry; the lead switched them to claude tickets d63c/d78c. Provider quota, not a bug. (2) d78c merge conflicted with D77 (CSS append in the same file); squad aborted the merge and kept the branch as designed; merged by hand. (3) Another project's tickets D23/D24/H4 are still `planned` with no worktree: the lead's note says the worker could not start until .git was made writable (sandbox), and it never ran. (4) An earlier crash: squad watchdog test ran `kill -KILL -<pid>` = kill(-1), killing all the owner's processes; fixed with `kill -s KILL -- -<pid>`.
+- Not found: no squad errors in the web server journal. Not changed: no code.
+- Handoff: no code fix needed. Possible follow-ups: auto-switch a worker to the other provider on a limit failure (H17 does this for sessions), and stale `planned` tickets D23/D24/H4 need a run or cleanup by the owner.
+
+## 2026-12-19 I1 Standalone macOS/Linux build check (send-back run)
+
+- Linux, built: this host has the WebKitGTK runtime but none of the `-dev` packages and no sudo, so the 66 missing `-dev` packages that build.sh's apt line needs were fetched with `apt-get download` and unpacked into a scratch sysroot (versions match the installed runtime; pkg-config prefixes rewritten). With that, build.sh's Linux steps (`npm install`, `npx tauri build --no-bundle`) on a clean `git archive HEAD` export finished in 1m13s with 0 warnings; the binary links the system libwebkit2gtk-4.1.
+- Linux, runs: launched under a scratch Xvfb on a make-fixture board (HOTSWAP_DATA/ROOT, scratch HOME and TMUX_TMPDIR). The window opened, the 3D board drew the fixture's cards and the first-run tour came up. Stopped everything afterwards, including a private D-Bus session that the launch had autolaunched.
+- macOS: there's no Mac here. `cargo check --target aarch64-apple-darwin` and `x86_64-apple-darwin` both pass for hotswap-core (with tests) and the desktop crate, with 0 warnings. One objc helper's C build script had to be stubbed because only type-checking was possible. Upstream's v0.7.5 release run (2026-12-17) built macOS arm64, macOS x86_64 and Linux, but this branch is 170 commits ahead of that tag, so Mac linking and running on HEAD are still unproven.
+- Findings: build.sh's apt list is complete (libdbus-1-dev comes in through the GTK `-dev` chain; I2's `dbus-1.pc` error was this host missing every `-dev` package). Upstream CI's ubuntu job times out at 20 min on every recent push; macOS CI passes. The fork has no Actions runs, because CI fires only on `main` pushes and PRs. Some Linux-only `/proc` paths degrade on macOS: `daemon_running` always reports true, and Ollama-route sessions aren't recognized. Neither affects the build.
+- Handoff: Linux is verified end to end. macOS compiles, but a real Mac build (or a release-workflow run on this branch) is still needed to prove linking, bundling and launch.
+
+## 2026-12-19: D117 send-back (squad review and improvements)
+
+- Ran two opus reviewers (code/functionality, UX/discoverability), read-only.
+- UX (app/src/main.js, README.md): one name ("Run as squad" / "Start squad"; README gets a Squads section with prerequisites and the three steps); Squad tab always visible with an explanatory empty state; failed tickets count in the tab badge; the scheduler now pauses as soon as one queue row is selected (it paused only at two, so auto-start could take a row mid-selection).
+- Core (core/src/squad.rs, cli.rs): a spawn/write error after `running` now sets the ticket `failed` with the reason (it stayed `running` forever); worker stderr goes to `worker.err` and its tail into the failure note; Codex errors show the message, not raw JSON; Codex workers get the squad log dir writable (`squad say` failed in the sandbox); merge failures include git's output; `squad run` marks the ticket `failed` when the worktree can't be made (a sandboxed Codex lead left tickets `planned` with no trace).
+- Verified: cargo test -p hotswap-core 143 pass, node tests 66 pass, front-end and web build pass. Not tried in a browser or with a real worker; no new unit tests for the new failure paths.
+- Not done (from the reviews, for the owner to choose): auto-fallback of a Codex worker to Claude on a usage limit; having the server (not the lead's sandbox) spawn runners; resolving merge conflicts by sending the ticket back to its worker; `clean` leaving the ticket name unusable; `squad merge` leaving PLAN.md uncommitted; Codex-missing check in the start form; toast on failed ticket; 20 min idle kill of long silent commands. Not committed or released.

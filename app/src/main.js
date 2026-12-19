@@ -1019,13 +1019,13 @@ function renderSquadNow(force) {
   const tab = $('#squadTab');
   const sq = squadOf(card);
   if (tab) {
-    tab.hidden = !sq;
     const live = sq?.tickets.filter((tk) => tk.stage === 'running').length ?? 0;
     const waiting = sq?.tickets.filter((tk) => tk.stage === 'review').length ?? 0;
-    tab.innerHTML = `Squad${live || waiting ? ` <span class="n ${waiting ? 'warn' : ''}">${live + waiting}</span>` : ''}`;
+    const failed = sq?.tickets.filter((tk) => tk.stage === 'failed').length ?? 0;
+    tab.innerHTML = `Squad${live || waiting || failed ? ` <span class="n ${waiting || failed ? 'warn' : ''}">${live + waiting + failed}</span>` : ''}`;
   }
   if (!el || !card || el.hidden) return;
-  if (!sq) { el.innerHTML = '<div class="dim small pad">No squad on this project.</div>'; return; }
+  if (!sq) { el.innerHTML = '<div class="dim small pad"><b>No squad on this project yet.</b><br>A squad splits several plan items between agents (Codex or Claude), each in its own git worktree; a lead merges the results for your review.<br><br>To start one: put two or more of this project\'s items in the console Queue, click them to select, pick a worker for each, then press <b>Start squad</b>. Needs a git repo with at least one commit; uncommitted changes are not copied into the worktrees.</div>'; return; }
   if (!force && el.dataset.key === sq.key) return;
   el.dataset.key = sq.key;
   const log = el.querySelector('.gfeed');
@@ -1134,7 +1134,7 @@ function renderLeft() {
     <nav class="ltabs">
       <button data-ltab="agents" id="agentsTab" class="${state.leftTab === 'agents' ? 'on' : ''}">Agents</button>
       <button data-ltab="overview" class="${state.leftTab === 'overview' ? 'on' : ''}">Overview</button>
-      <button data-ltab="squad" id="squadTab" class="${state.leftTab === 'squad' ? 'on' : ''}" ${squadOf(card) ? '' : 'hidden'}>Squad</button>
+      <button data-ltab="squad" id="squadTab" class="${state.leftTab === 'squad' ? 'on' : ''}">Squad</button>
     </nav>
     <div id="leftOverview" ${state.leftTab === 'overview' ? '' : 'hidden'}>
       ${startBox(card, nextItem)}
@@ -1801,7 +1801,7 @@ function togetherSlot(sel) {
   const row = (r, at) => `<li class="on"><span class="ord">${at + 1}</span>
       <span class="t" title="${esc(r.label)}">${esc(r.label)}</span>
       <select class="small" data-tw="${esc(r.item_id)}" aria-label="Worker"><option value="codex" ${(workers[r.item_id] ?? 'codex') === 'codex' ? 'selected' : ''}>Codex</option><option value="claude" ${workers[r.item_id] === 'claude' ? 'selected' : ''}>Claude</option></select></li>`;
-  return `<div class="slotlabel">RUN TOGETHER · ${esc(nameOf(sel[0].project_id))}</div>
+  return `<div class="slotlabel">RUN AS SQUAD · ${esc(nameOf(sel[0].project_id))}</div>
     <div class="together">
     <ul class="tlist">${sel.map(row).join('')}</ul>
     ${problem ? `<div class="small warn">${esc(problem)}</div>` : `<div class="tbase small">${b === undefined ? '<span class="dim">Reading git…</span>'
@@ -1815,7 +1815,7 @@ function togetherSlot(sel) {
       <select id="tgMode" class="small" aria-label="Lead permissions"><option value="default" ${pick.mode === 'default' ? 'selected' : ''}>your defaults</option><option value="auto" ${pick.mode === 'auto' ? 'selected' : ''}>auto</option><option value="full" ${pick.mode === 'full' ? 'selected' : ''}>full access</option></select>
     </div>
     <div class="row">
-      <button id="tgStart" class="primary" ${!problem && b && !busy ? '' : 'disabled'} title="Hand these items to a squad lead, each with its own worker and worktree">Run together (${sel.length}) ▸</button>
+      <button id="tgStart" class="primary" ${!problem && b && !busy ? '' : 'disabled'} title="Hand these items to a squad lead, each with its own worker and worktree">Start squad (${sel.length}) ▸</button>
       <button id="tgCancel">Cancel</button>
     </div>
   </div>`;
@@ -2612,7 +2612,7 @@ function drawConsole() {
   }
   const vis = queue.map((r, i) => i).filter((i) => !only || queue[i].project_id === openId);
   $('#queue').innerHTML = vis.length
-    ? vis.map((i, n) => { const r = queue[i]; return `<li data-qi="${i}" data-route-key="${esc(prefKey(r.project_id, r.item_id))}" class="${sel.some((x) => sameRef(x, r)) ? 'sel' : ''}" title="Click to select; select two or more to run them together">
+    ? vis.map((i, n) => { const r = queue[i]; return `<li data-qi="${i}" data-route-key="${esc(prefKey(r.project_id, r.item_id))}" class="${sel.some((x) => sameRef(x, r)) ? 'sel' : ''}" title="Click to select; select two or more to run them as a squad">
         <span class="t"><span class="proj">${esc(nameOf(r.project_id))}</span> ${esc(r.label)}
           ${state.settings.auto_route ? '<small class="route route-pick"></small>' : ''}<small class="route route-status dim"></small></span>
         <button class="small" data-act="up" data-i="${i}" ${n === 0 ? 'disabled' : ''} title="Move up">↑</button>
@@ -3259,7 +3259,7 @@ async function dispatchQueue() {
     if (!queuedProjects.has(id)) projectLimitDeferrals.delete(id);
   }
   const paused = () => settings.auto_route !== state.settings.auto_route || state.touring || state.advancing || state.savingConsole ||
-    state.reviewNote || state.reviewItem || queueSel().length > 1 || state.editing || drag || document.querySelector('dialog[open]:not(.paneView, .schedulerView)');
+    state.reviewNote || state.reviewItem || queueSel().length > 0 || state.editing || drag || document.querySelector('dialog[open]:not(.paneView, .schedulerView)');
   if (!queue.length) return schedulerStatus('Idle', 'idle', 'Queue is empty');
   if (paused()) return schedulerStatus('Paused', 'wait', 'Waiting for the board to settle');
   const docked = active && (!active.run || active.squad) &&

@@ -150,6 +150,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D114 when writing a card, pressing tab should switch from entering title to the add description/model screen
 - [x] D115 double clicking a completed card should bring up it's history
 - [x] D116 in the drop-down status page from the top bar, report total number of connected computers (online and offline), RAM, and VRAM in the herd.
+- [x] D117 Research what a "squad" is in the context of this app, and then check logs for why we were getting errors relatied to squads
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
@@ -209,4 +210,4 @@ Done when:
 Done when:
 
 - [x] I1 confirm standalone mac/linux build still work
-- [ ] I2 set up github CI or look into compiling locally if that is allowed
+- [ ] (review) I2 set up github CI or look into compiling locally if that is allowed

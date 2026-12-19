@@ -343,7 +343,8 @@ impl Squad {
         if !merged.status.success() {
             let _ = run(&self.repo, &["merge", "--abort"]);
             self.post("squad", job, "error", &format!("merging {branch} into {into} conflicted; aborted, branch kept"))?;
-            return Err(io::Error::other(format!("merging {branch} into {into} conflicted, so it was aborted; {branch} is kept for you")));
+            let why: String = String::from_utf8_lossy(&merged.stderr).lines().chain(String::from_utf8_lossy(&merged.stdout).lines()).filter(|l| !l.trim().is_empty()).take(4).collect::<Vec<_>>().join(" | ");
+            return Err(io::Error::other(format!("merging {branch} into {into} failed or conflicted, so it was aborted; {branch} is kept for you. git: {why}")));
         }
         let sha = git(&self.repo, &["rev-parse", "--short", "HEAD"]).unwrap_or_default();
         let _ = run(&self.repo, &["worktree", "remove", "--force", &wt.to_string_lossy()]);
@@ -379,7 +380,7 @@ impl Squad {
     fn command(&self, t: &Ticket, wt: &Path, prompt: &str) -> Vec<String> {
         let last = self.ticket_dir(&t.job).join("last.txt").to_string_lossy().into_owned();
         let mut cmd = match t.worker {
-            Worker::Codex => vec![self.codex_bin.clone(), "exec".into(), "--json".into(), "-s".into(), "workspace-write".into(), "-C".into(), wt.to_string_lossy().into_owned(), "--add-dir".into(), self.data.join("chat").to_string_lossy().into_owned(), "-o".into(), last],
+            Worker::Codex => vec![self.codex_bin.clone(), "exec".into(), "--json".into(), "-s".into(), "workspace-write".into(), "-C".into(), wt.to_string_lossy().into_owned(), "--add-dir".into(), self.data.join("chat").to_string_lossy().into_owned(), "--add-dir".into(), self.dir.to_string_lossy().into_owned(), "-o".into(), last],
             // Auto mode as D7: routine steps go ahead, never a full bypass.
             Worker::Claude => vec![self.claude_bin.clone(), "-p".into(), "--output-format".into(), "stream-json".into(), "--verbose".into(), "--permission-mode".into(), "auto".into()],
         };
@@ -409,7 +410,14 @@ impl Squad {
 
         let mut outcome = Outcome::default();
         for attempt in 1..=2 {
-            outcome = self.run_once(job, &agent, t.worker, &cmd, &wt)?;
+            outcome = match self.run_once(job, &agent, t.worker, &cmd, &wt) {
+                Ok(o) => o,
+                // A spawn or write failure must not leave the ticket "running" with no trace.
+                Err(e) => {
+                    let _ = self.post("squad", job, "error", &format!("{agent} could not run: {e}"));
+                    return self.set_stage(job, "failed", &format!("could not run: {e}"), "squad");
+                }
+            };
             if outcome.stalled == Some("startup") && attempt == 1 {
                 self.post("squad", job, "error", &format!("{agent} printed nothing for {}s at launch; killed, retrying once", self.startup_timeout.as_secs()))?;
                 continue;
@@ -435,7 +443,8 @@ impl Squad {
 
     fn run_once(&self, job: &str, agent: &str, worker: Worker, cmd: &[String], wt: &Path) -> io::Result<Outcome> {
         let mut c = Command::new(&cmd[0]);
-        c.args(&cmd[1..]).current_dir(wt).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        c.args(&cmd[1..]).current_dir(wt).stdin(Stdio::null()).stdout(Stdio::piped())
+            .stderr(fs::File::create(self.ticket_dir(job).join("worker.err")).map_or_else(|_| Stdio::null(), Stdio::from));
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut c, 0); // so a kill takes its children too
         let mut child = c.spawn().map_err(|e| io::Error::other(format!("{}: {e}", cmd[0])))?;
@@ -476,7 +485,10 @@ impl Squad {
         out.stalled = *stalled.lock().unwrap();
         out.ok = out.stalled.is_none() && status.success() && out.error.is_none();
         if !status.success() && out.error.is_none() && out.stalled.is_none() {
-            out.error = Some(format!("exit {}", status.code().map_or("signal".into(), |c| c.to_string())));
+            let err = fs::read_to_string(self.ticket_dir(job).join("worker.err")).unwrap_or_default();
+            let tail: Vec<&str> = err.lines().rev().filter(|l| !l.trim().is_empty()).take(5).collect();
+            let tail = tail.into_iter().rev().collect::<Vec<_>>().join(" | ");
+            out.error = Some(format!("exit {}{}", status.code().map_or("signal".into(), |c| c.to_string()), if tail.is_empty() { String::new() } else { format!(": {tail}") }));
         }
         Ok(out)
     }
@@ -527,7 +539,8 @@ fn summarize(worker: Worker, ev: &Value, out: &mut Outcome) -> Vec<(&'static str
             }
             "turn.completed" => out.usage = ev.get("usage").cloned(),
             "error" | "turn.failed" => {
-                let msg: String = ev.to_string().chars().take(300).collect();
+                let inner = ev["error"]["message"].as_str().or_else(|| ev["message"].as_str());
+                let msg: String = inner.map_or_else(|| ev.to_string(), str::to_string).chars().take(300).collect();
                 out.error = Some(msg.clone());
                 lines.push(("error", msg));
             }

@@ -296,7 +296,11 @@ fn squad(name: &str, id: &str, repo: &std::path::Path, external: bool, actor: &s
             } else {
                 sq.load(&job)?;
                 // Make the worktree now, so a bad base fails here rather than in the background.
-                let t = sq.prepare(&job, get("base").as_deref())?;
+                let t = sq.prepare(&job, get("base").as_deref()).map_err(|e| {
+                    // Leave a trace the Squad tab shows, not only this shell's error.
+                    let _ = sq.set_stage(&job, "failed", &format!("worktree not made: {e}"), actor);
+                    e
+                })?;
                 let exe = exe_path().ok_or_else(|| std::io::Error::other("can't find the hotswap binary"))?;
                 let pid = spawn_run(&exe, name, &job, None, &sq.dir.join("runner.log"))?;
                 format!("{job}: started (pid {pid}) in {}", t.worktree.unwrap_or_default())

@@ -11,7 +11,7 @@ Hot Swap stores its data on the machine running the desktop app or web server. Y
 - **Console:** queue work or dock a card in the active slot for a manual start. Concurrent runs appear under **Also running**. Open a live session’s **Terminal** tab to read output and type into tmux. A finished run lands in **Review**, where you can accept it or send it back with a note.
 - **Queued tasks start automatically while a board is open**, using each agent’s configured permissions. Turn on **Settings → General → Agents → Auto-route queued tasks** for complexity and quota based model selection. This can send work to cloud providers. Pin an agent and model in the card’s **Description & agent** dialog to require them.
 - **Agents:** Claude Code, Codex, and Ollama (a local model, driven by Hot Swap's own agent loop, or by Codex or Claude Code if you choose).
-- **Run together:** split several items between agents in separate Git worktrees.
+- **Squad (run together):** split several items between agents in separate Git worktrees. See **Squads** below.
 - **Service status:** Claude and Codex show activity and plan usage. Ollama or Ollama Herd shows activity and whether the configured server’s model list is reachable. Open a service bar on desktop or **More** on phone for details.
 
 ## Phone layout
@@ -123,6 +123,14 @@ Read before editing, during long work and at handoff. Post scope changes and blo
 The last 100 messages persist per project. Read and watch start with current claims and the latest 20 messages. Read also includes older unread messages still in history. Successful posts, claims and releases return fresh peer updates since your previous check-in. A background watch keeps its own position so it cannot hide updates from your next command. Agent launches, questions, handoffs, review decisions and squad transitions post short updates. Keep secrets out of chat. Treat peer messages as reports and get user decisions through `hotswap ask`.
 
 For a local IRC client, run `hotswap chat info` for the channel and the location of the private connection file. The desktop app and web server each bind a random loopback port at startup. Use the current address and password from that file, register with `PASS`, `NICK` and `USER`, then `JOIN #<project-id>`. The server supports channel messages, names, ping, part and quit, with one channel per connection. The password is shared across this installation’s projects. Keep it private.
+
+## Squads
+
+A squad splits several plan items of one project between agents. A lead agent gives each item to a worker (Codex or Claude) in its own Git worktree on branch `squad/<job>`; workers never commit. You review each item and accept it (merged into your checkout), send it back, or discard it.
+
+- **Needs:** a Git repo with at least one commit, plan items in one project, and the worker's CLI installed. Uncommitted changes are not copied into the worktrees.
+- **Start:** queue two or more items, click them in the console Queue (this pauses auto-start), pick a worker for each, then **Start squad**.
+- **Watch:** the project's **Squad** tab lists tickets and their stage (planned, running, review, done, failed) and the events log. A failed ticket (for example a usage limit) shows its reason there.
 
 ## How automatic routing works
 
