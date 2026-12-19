@@ -178,7 +178,7 @@ Done when:
 - [x] G9 be able to edit or delete the "for you" tasks similar to other cards.
 - [x] G10 attachments for cards
 - [x] G11 various refreshes/updates are not smooth and they interrupt trying to type in text fields or drag cards around very frequently right now. scheduler info in queue also pops up and then disappears while scheduler is working. keep it up until there's a change and maintain constant card height
-- [ ] G12 current terminal view is not formatted well, looks better in the regular one you get when you enable typing. Since we removed tmux splitting just use the standard terminal with typing enabled as the standard.
+- [x] G12 current terminal view is not formatted well, looks better in the regular one you get when you enable typing. Since we removed tmux splitting just use the standard terminal with typing enabled as the standard.
 
 ## scheduler
 
