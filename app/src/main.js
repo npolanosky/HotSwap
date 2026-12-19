@@ -3053,7 +3053,7 @@ function serviceDetailsHtml() {
     return `<section data-agent="${key}">
       <h4>${name}<span class="dim">${usage?.updated_at ? `as of ${ago(usage)}` : ''}</span></h4>
       <div class="service-details">${activityHtml(activity)}</div>
-      ${connection ? `<div class="service-details ${connection.tone}">${connection.label}${connection.url ? ` · ${esc(connection.url)}` : ''}${connection.detail ? `<br>${esc(connection.detail)}` : ''}</div>`
+      ${connection ? `<div class="service-details ${connection.tone}">${connection.label}${connection.url ? ` · ${esc(connection.url)}` : ''}${connection.detail ? `<br>${esc(connection.detail)}` : ''}${connection.fleet ? `<br>${connection.fleet.online} online / ${connection.fleet.total} computers · ${connection.fleet.ram_gb.toFixed(1)} GB RAM · ${connection.fleet.vram_gb.toFixed(1)} GB VRAM` : ''}</div>`
         : usage ? WINDOWS.map(([win, label, type]) => `
           ${meterHtml(usage[win], label, type, usage.pace?.[win])}
           <div class="resets">${esc(resetText(win, usage[win]))}${usage.pace?.[win] ? `<br>${esc(paceText(usage.pace[win]))}` : ''}</div>`).join('')
@@ -3397,6 +3397,7 @@ function serviceStatuses() {
       label: r?.ok ? 'Connected' : r ? 'Unavailable' : probe ? 'Check failed' : 'Checking…',
       url: r?.url,
       detail: r?.ok ? `${r.models} model${r.models === 1 ? '' : 's'}` : r?.error,
+      fleet: r?.herd_fleet,
     } : null;
     return { key, name: probe?.herd ? 'Ollama Herd' : label, activity, connection, usage: state.usage?.[key] };
   });

@@ -120,6 +120,16 @@ pub struct OllamaTest {
     /// Plain diagnostic lines: what each probe found, what it means for Hot Swap.
     pub notes: Vec<String>,
     pub inference: Option<OllamaInference>,
+    /// Herd fleet summary, populated only when /fleet/status is supported.
+    pub herd_fleet: Option<HerdFleet>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct HerdFleet {
+    pub total: usize,
+    pub online: usize,
+    pub ram_gb: f64,
+    pub vram_gb: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -200,6 +210,16 @@ pub fn ollama_test(host: Option<&str>, inference: Option<(&str, Option<&str>)>) 
             let version = probe(&format!("{url}/api/version")).json();
             if let Some(h) = version.as_ref().and_then(|v| v["herd_version"].as_str()) {
                 r.kind = Some(format!("Ollama Herd {h}"));
+                // Herd only: the fleet endpoint summarises the whole herd.
+                if let Some(fleet) = probe(&format!("{url}/fleet/status")).json() {
+                    if let Some(nodes) = fleet["nodes"].as_array() {
+                        let total = fleet["fleet"]["nodes_total"].as_u64().map(|n| n as usize).unwrap_or(nodes.len());
+                        let online = fleet["fleet"]["nodes_online"].as_u64().map(|n| n as usize)
+                            .unwrap_or_else(|| nodes.iter().filter(|n| n["status"] == "online").count());
+                        let sum = |path: &[&str]| nodes.iter().filter_map(|n| path.iter().try_fold(n, |v, k| v.get(*k))?.as_f64()).sum();
+                        r.herd_fleet = Some(HerdFleet { total, online, ram_gb: sum(&["hardware", "memory_total_gb"]), vram_gb: sum(&["memory", "gpu_total_gb"]) });
+                    }
+                }
             }
         } else {
             r.error = Some(if tags.code == 200 {

@@ -1,5 +1,11 @@
 # Progress
 
+## 2026-12-19 Deploy of 9585794 (side task)
+
+- Committed the accepted H17 work as 9585794 after checks passed: 148 Rust tests, 66 JS tests, front-end build.
+- Published via tools/web/publish.sh as release 0.7.5+20261219091037.9585794 (clean tree); auto-update switched the server's `current` symlink to it and the release dir's release.json confirms the commit.
+- Rollback: switch to the previous release (0.7.5+20261219083041.6abe435) in Settings › About › Server. This log entry is uncommitted.
+
 ## 2026-12-19 H17 Preserve sessions waiting for usage resets
 
 - Removed automatic reassignment on a usage pause. Unstick, declutter, and starts that need room preserve the paused session and its card. The limit watchdog still handles the reset, and the owner can explicitly reassign from the console.
