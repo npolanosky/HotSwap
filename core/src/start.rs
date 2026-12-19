@@ -18,9 +18,9 @@ pub const TMUX_SESSION: &str = "hotswap";
 pub enum Agent {
     Claude,
     Codex,
-    /// A local model served by Ollama, driven by whichever agent program is installed: Codex
-    /// (`codex --oss --local-provider ollama`) if it's there, else Claude Code pointed at
-    /// Ollama's Anthropic-compatible endpoint. Own default model and permissions in the pickers.
+    /// A local model served by Ollama. Driven by Hot Swap's own agent loop (`hotswap agent`,
+    /// G7), so it needs no cloud agent and keeps working when they're rate limited; Settings can
+    /// hand it to Codex (`codex --oss`) or Claude Code instead. Own default model and permissions.
     Ollama,
 }
 
@@ -35,19 +35,29 @@ impl Agent {
     }
 
     /// The program that actually runs, for everything keyed on a session's agent: delivering
-    /// messages, the installed skill, process detection. Ollama runs inside Codex when Codex is
-    /// installed, otherwise inside Claude Code.
+    /// messages, the installed skill, process detection. Ollama runs in Hot Swap's own loop
+    /// (`ollama`) unless Settings › Ollama picks Codex or Claude Code and it's installed.
     pub fn harness(self) -> &'static str {
-        self.harness_with(has_program("codex"))
+        self.harness_with(ollama_harness_setting().as_deref(), has_program)
     }
 
-    pub fn harness_with(self, codex_installed: bool) -> &'static str {
-        match self {
-            Agent::Claude => "claude",
-            Agent::Codex => "codex",
-            Agent::Ollama => if codex_installed { "codex" } else { "claude" },
+    pub fn harness_with(self, choice: Option<&str>, installed: impl Fn(&str) -> bool) -> &'static str {
+        match (self, choice) {
+            (Agent::Claude, _) => "claude",
+            (Agent::Codex, _) => "codex",
+            (Agent::Ollama, Some("codex")) if installed("codex") => "codex",
+            (Agent::Ollama, Some("claude")) if installed("claude") => "claude",
+            (Agent::Ollama, _) => "ollama",
         }
     }
+}
+
+/// `Settings.ollama_harness`, read straight from state.json (harness() is called from places
+/// that don't hold the store).
+fn ollama_harness_setting() -> Option<String> {
+    let text = std::fs::read_to_string(crate::store::default_data_dir().join("state.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    v["settings"]["ollama_harness"].as_str().map(str::to_string)
 }
 
 /// Is `name` installed (PATH or the usual install folders)?
@@ -189,13 +199,29 @@ pub fn command(agent: Agent, mode: Mode, name: &str, prompt: &str, model: Option
     command_with(agent, agent.harness(), mode, name, prompt, model, None)
 }
 
-/// `harness`: "claude" or "codex", the program that runs it (only differs from the agent for Ollama).
+/// `harness`: "claude", "codex" or "ollama" (Hot Swap's own loop), the program that runs it.
 /// `ollama`: the Ollama server's host as typed in Settings (None = this machine's).
 pub fn command_with(agent: Agent, harness: &str, mode: Mode, name: &str, prompt: &str, model: Option<&str>, ollama: Option<&str>) -> Vec<String> {
     let prompt = if agent == Agent::Ollama { crate::ollama_prompt::optimize(prompt) } else { prompt.to_string() };
     let codex = harness == "codex";
     let url = crate::models::ollama_url(ollama);
     let custom = ollama.is_some_and(|h| !h.trim().is_empty());
+    if harness == "ollama" {
+        // G7: Hot Swap's own loop talks to Ollama itself; the app binary runs it as `agent`.
+        let cli = crate::cli::exe_path().unwrap_or_else(|| "hotswap".into());
+        let mode = match mode { Mode::Default => "default", Mode::Auto => "auto", Mode::Full => "full" };
+        // The loop puts `hotswap` on its commands' PATH: small models drop quotes around a long path.
+        let prompt = prompt.replace(&format!("\"{cli}\""), "hotswap").replace(&format!("`{cli}"), "`hotswap").replace(&cli, "hotswap");
+        let mut c = vec![cli, "agent".into(), "--name".into(), name.into(), "--mode".into(), mode.into()];
+        if custom {
+            c.extend(["--host".into(), url]);
+        }
+        if let Some(m) = model.filter(|m| !m.is_empty()) {
+            c.extend(["--model".into(), m.into()]);
+        }
+        c.push(prompt);
+        return c;
+    }
     let mut c: Vec<String> = if codex && agent == Agent::Ollama && custom {
         // Codex's local-provider mode reads its server from these.
         vec!["env".into(), format!("CODEX_OSS_BASE_URL={url}/v1"), format!("OLLAMA_HOST={url}"), "codex".into(), "--add-dir".into(), crate::store::default_data_dir().display().to_string()]
@@ -255,10 +281,8 @@ pub enum Place {
     /// An idle shell pane in the project's window: the agent replaces the shell, which comes back
     /// when the agent exits.
     Free { pane: String, target: String },
-    /// The project's window, no free pane: split a new one.
-    Split { window: String },
-    /// No window named after the project: a new one, named after it, in the session you're
-    /// attached to (opened in the background, so your view doesn't change).
+    /// No free pane: a new window of its own (one agent per window, G6), named after the project,
+    /// in the project's session if it has a window, else the session you're attached to (opened in the background, so your view doesn't change).
     NewWindow { session: String },
     /// No attached session either: a new window in the `hotswap` session.
     Own,
@@ -310,11 +334,22 @@ fn tmux_panes() -> Vec<TmuxPane> {
 /// pane (your own working shell, even when no client of yours is attached), else a split of it. With no
 /// such window, a new one in the session you're attached to (the one in view first), and only
 /// then Hot Swap's own session.
+/// The index for a new agent window in `session`: after every window it has, never below 2 (1 is
+/// reserved, see [`place_in`]); `base-index` can't make it land on 1.
+pub fn next_window(panes: &[TmuxPane], session: &str) -> String {
+    let top = panes.iter().filter(|p| p.session == session).filter_map(|p| p.window.parse::<u32>().ok()).max();
+    format!("{session}:{}", top.map_or(2, |t| (t + 1).max(2)))
+}
+
 pub fn place_in(panes: &[TmuxPane], project: &str) -> Place {
+    // Window 1 of your own sessions is yours for server administration: never placed into (G6).
+    let reserved = |p: &&TmuxPane| p.session != TMUX_SESSION && p.window == "1";
+    let all = panes;
+    let panes: Vec<TmuxPane> = panes.iter().filter(|p| !reserved(p)).cloned().collect();
     let mut windows: Vec<&TmuxPane> = panes.iter().filter(|p| is_project_window(&p.window_name, project)).collect();
     windows.sort_by_key(|p| p.session == TMUX_SESSION);
     let Some(first) = windows.first() else {
-        let mut attached: Vec<&TmuxPane> = panes.iter().filter(|p| p.attached && p.session != TMUX_SESSION).collect();
+        let mut attached: Vec<&TmuxPane> = all.iter().filter(|p| p.attached && p.session != TMUX_SESSION).collect();
         attached.sort_by_key(|p| !p.in_view);
         return attached.first().map_or(Place::Own, |p| Place::NewWindow { session: p.session.clone() });
     };
@@ -322,11 +357,7 @@ pub fn place_in(panes: &[TmuxPane], project: &str) -> Place {
         let index = free.window.clone();
         return Place::Free { pane: free.id.clone(), target: format!("{}:{index}", free.session) };
     }
-    // The emptiest of its windows in that session: once one is full a Start opens another (see
-    // `start`), and the next ones fill that one rather than each opening its own.
-    let count = |w: &str| windows.iter().filter(|p| p.session == first.session && p.window == w).count();
-    let w = windows.iter().filter(|p| p.session == first.session).min_by_key(|p| count(&p.window)).map_or(&first.window, |p| &p.window);
-    Place::Split { window: format!("{}:{}", first.session, w) }
+    Place::NewWindow { session: first.session.clone() }
 }
 
 /// A plain shell for the project's Terminal tab when no agent is running there (F5): a shell
@@ -473,8 +504,8 @@ fn name_window(panes: &[TmuxPane], pane: &str, project: &str, item: Option<&str>
 /// title `label`. Returns where it runs.
 pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: Agent, mode: Mode, prompt: &str, model: Option<&str>, ollama_host: Option<&str>) -> io::Result<Run> {
     let harness = agent.harness();
-    if agent == Agent::Ollama && !has_program(harness) {
-        return Err(io::Error::other("Ollama runs need Codex or Claude Code installed to drive the model"));
+    if harness != "ollama" && !has_program(harness) {
+        return Err(io::Error::other(format!("{harness} isn't installed")));
     }
     // Neither harness has a default that a given server is likely to have (Codex asks for
     // gpt-oss:20b), so give it the first model Ollama lists.
@@ -529,24 +560,8 @@ pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: 
             name_window(&panes, &pane, project, item, label);
             return Ok(Run { scheduled: false, agent, model: model.map(str::to_owned), mode, target, pane: Some(pane), started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() });
         }
-        Place::Split { window: w } => {
-            // More than one argument after the options: tmux runs it directly, no shell quoting.
-            let mut args = vec!["split-window", "-d", "-t", &w, "-c", &dir_s, "-P", "-F", printed];
-            args.extend(cmd.iter().map(String::as_str));
-            let out = tmux(&args)?;
-            // tmux splits the window's active pane and refuses once it's too small ("no space for
-            // new pane"): open another window named after the project in that session instead.
-            if out.status.success() {
-                out
-            } else {
-                let target = format!("{}:", w.split(':').next().unwrap_or(TMUX_SESSION));
-                let mut args = vec!["new-window", "-d", "-t", &target, "-n", window.as_str(), "-c", &dir_s, "-P", "-F", printed];
-                args.extend(cmd.iter().map(String::as_str));
-                tmux(&args)?
-            }
-        }
         Place::NewWindow { session } => {
-            let target = format!("{session}:");
+            let target = next_window(&panes, &session);
             let mut args = vec!["new-window", "-d", "-t", &target, "-n", window.as_str(), "-c", &dir_s, "-P", "-F", printed];
             args.extend(cmd.iter().map(String::as_str));
             tmux(&args)?
@@ -610,7 +625,18 @@ mod tests {
         assert_eq!(&ollama_codex[..9], ["codex", "--add-dir", data.as_str(), "--oss", "--local-provider", "ollama", "--approve-for-me", "--model", "qwen3:8b"]);
         assert!(ollama_codex.last().unwrap().starts_with("p\n\nFor this local-model run"));
         assert_eq!(command(Agent::Codex, Mode::Auto, "n", "p", None).last().unwrap(), "p");
-        assert_eq!((Agent::Ollama.key(), Agent::Ollama.harness_with(true), Agent::Ollama.harness_with(false), Agent::Claude.harness_with(true)), ("ollama", "codex", "claude", "claude"));
+        // G7: Ollama runs in Hot Swap's own loop unless Settings picks an installed program.
+        let all = |_: &str| true;
+        let none = |_: &str| false;
+        assert_eq!((Agent::Ollama.key(), Agent::Ollama.harness_with(None, all), Agent::Ollama.harness_with(Some("codex"), all), Agent::Ollama.harness_with(Some("claude"), all)), ("ollama", "ollama", "codex", "claude"));
+        assert_eq!((Agent::Ollama.harness_with(Some("codex"), none), Agent::Claude.harness_with(Some("codex"), all)), ("ollama", "claude"));
+        let own = command_with(Agent::Ollama, "ollama", Mode::Auto, "n", "p", Some("qwen3:8b"), Some("box:11435"));
+        assert_eq!(&own[1..], ["agent", "--name", "n", "--mode", "auto", "--host", "http://box:11435", "--model", "qwen3:8b", own.last().unwrap().as_str()]);
+        assert!(own.last().unwrap().starts_with("p\n\nFor this local-model run"));
+        assert!(!command_with(Agent::Ollama, "ollama", Mode::Default, "n", "p", None, None).contains(&"--host".to_string()));
+        let cli = crate::cli::exe_path().unwrap();
+        let c = command_with(Agent::Ollama, "ollama", Mode::Default, "n", &format!("run \"{cli}\" log, or `{cli} ask`"), None, None);
+        assert!(c.last().unwrap().starts_with("run hotswap log, or `hotswap ask`"), "{c:?}");
         let ollama_claude = command_with(Agent::Ollama, "claude", Mode::Full, "n", "p", Some("qwen3:8b"), None);
         assert!(ollama_claude.last().unwrap().starts_with("p\n\nFor this local-model run"));
         assert_eq!(&ollama_claude[..10], ["env", "ANTHROPIC_BASE_URL=http://localhost:11434", "ANTHROPIC_AUTH_TOKEN=ollama", "ANTHROPIC_API_KEY=", "claude", "-n", "n", "--dangerously-skip-permissions", "--model", "qwen3:8b"]);
@@ -674,19 +700,20 @@ mod tests {
             p("main", "2", "hotswap", "%3", "zsh", false),
         ];
         assert_eq!(place_in(&panes, "HotSwap"), Place::Free { pane: "%3".into(), target: "main:2".into() });
-        // Only busy panes, or the one you're typing in: split the window.
+        // Only busy panes, or the one you're typing in: a window of its own, never a split (G6).
         let busy = [p("main", "2", "HotSwap", "%2", "bash", true), p("main", "2", "HotSwap", "%4", "vim", false)];
-        assert_eq!(place_in(&busy, "HotSwap"), Place::Split { window: "main:2".into() });
-        // Nobody attached (so nothing is "in view"), but the first shell is the window's active
-        // pane, your own: take the idle one next to it, never that one.
+        assert_eq!(place_in(&busy, "HotSwap"), Place::NewWindow { session: "main".into() });
         let mut mine = p("main", "2", "HotSwap", "%5", "bash", false);
         mine.active = true;
         let idle = p("main", "2", "HotSwap", "%11", "bash", false);
         assert_eq!(place_in(&[mine.clone(), idle], "HotSwap"), Place::Free { pane: "%11".into(), target: "main:2".into() });
-        assert_eq!(place_in(&[mine], "HotSwap"), Place::Split { window: "main:2".into() });
-        // Two windows of the project (the first one full): split the emptier one.
-        let two = [p("main", "2", "HotSwap", "%2", "vim", false), p("main", "2", "HotSwap", "%4", "vim", false), p("main", "5", "HotSwap", "%6", "vim", false)];
-        assert_eq!(place_in(&two, "HotSwap"), Place::Split { window: "main:5".into() });
+        assert_eq!(place_in(&[mine], "HotSwap"), Place::NewWindow { session: "main".into() });
+        // Window 1 of your sessions is yours: an idle shell or a project window there is skipped.
+        let admin = [p("main", "1", "HotSwap", "%1", "bash", false), p("main", "3", "x", "%2", "vim", true)];
+        assert_eq!(place_in(&admin, "HotSwap"), Place::NewWindow { session: "main".into() });
+        // New windows are numbered after the session's last, from 2 up.
+        assert_eq!(next_window(&admin, "main"), "main:4");
+        assert_eq!(next_window(&[p("main", "0", "x", "%1", "bash", true)], "main"), "main:2");
         assert_eq!(sh_quote("it's"), "'it'\\''s'");
     }
 

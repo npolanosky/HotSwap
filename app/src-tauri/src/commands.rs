@@ -45,6 +45,8 @@ struct Detail {
     history: Vec<HistoryEntry>,
     /// When each Done item was ticked (`source#id` → Unix seconds), for the Done column's order.
     done_at: std::collections::BTreeMap<String, i64>,
+    /// Time of the last commit outside `plan/`; Done items newer than it are highlighted (D105).
+    work_commit_at: Option<i64>,
 }
 
 #[tauri::command]
@@ -60,7 +62,8 @@ async fn project_detail(app: State<'_, App>, id: String) -> Res<Detail> {
     let done_at = records::done_times(&dir, &records.items);
     let mut owner_todos = owners.unwrap_or_default();
     hotswap_core::owner::resolve(&mut owner_todos, &records);
-    Ok(Detail { records, history, done_at, owner_todos, owner_error })
+    let work_commit_at = records::work_commit_time(&dir);
+    Ok(Detail { records, history, done_at, work_commit_at, owner_todos, owner_error })
 }
 
 #[tauri::command]
@@ -463,11 +466,33 @@ struct Sent {
 /// gets it typed in right away; otherwise it goes to the inbox, which the Claude Code hook
 /// delivers when the session next uses a tool or stops (or with your next prompt there).
 fn deliver(root: &std::path::Path, data: &std::path::Path, session_id: &str, agent: &str, text: &str) -> Res<Sent> {
+    deliver_checked(root, data, session_id, agent, text, None)
+}
+
+// Ordinary messages may steer an active turn. A new card must begin in an idle
+// session, never in a tool result or a prompt waiting for the owner's answer.
+fn idle_for_card(s: &hotswap_core::sessions::Session) -> bool {
+    s.kind == "interactive" && s.status == "idle" && s.pane.is_some() && s.needs.is_none()
+        && !s.subagents.is_running() && s.subagents.idle == 0
+}
+
+fn occupied_panes(store: &Store) -> Vec<String> {
+    hotswap_core::unstick::runs_of(store).into_iter().filter(|r| !r.finished).filter_map(|r| r.pane).collect()
+}
+
+fn deliver_checked(root: &std::path::Path, data: &std::path::Path, session_id: &str, agent: &str, text: &str, card_pane: Option<&str>) -> Res<Sent> {
     use hotswap_core::{codex, inbox, sessions};
     if !inbox::valid_session_id(session_id) {
         return Err("not a session id".into());
     }
     let session = sessions::list(root, 0).into_iter().find(|s| s.session_id == session_id);
+    if let Some(pane) = card_pane {
+        if !session.as_ref().is_some_and(|s| idle_for_card(s) && s.pane.as_ref().is_some_and(|p| p.id == pane))
+            || hotswap_core::limits::list_paused(data).iter().any(|p| p.session_id == session_id)
+            || !inbox::pending(data, session_id).is_empty() {
+            return Err("Agent no longer available. Start a new session or wait for its handoff.".into());
+        }
+    }
     // A session missing from the list (closed, or not found this poll) is still Codex's if
     // Codex has a log for it: the Claude inbox would never reach it.
     let is_codex = match &session {
@@ -650,6 +675,12 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
             (d, true) => d,
             (d, false) => Some(format!("{}{earlier}", d.map(|d| format!("{d}\n\n")).unwrap_or_default())),
         };
+        // A follow-up card (D87) starts with what the cards it follows did.
+        let linked = active.item_id.as_ref().map(|i| linked_work(&store, &app.root.join(name), &active.project_id, i)).unwrap_or_default();
+        let detail = match (detail, linked.is_empty()) {
+            (d, true) => d,
+            (d, false) => Some(format!("{}{linked}", d.map(|d| format!("{d}\n\n")).unwrap_or_default())),
+        };
         (active, name.clone(), meta.external, store.state.settings.agent_models.get(agent).cloned(), detail, meta.settings.clone())
     };
     // The project's own model applies when it names this agent (or no agent at all).
@@ -659,7 +690,8 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     let cli = cli_path();
     let skill = {
         let st = hotswap_core::skill::status(&home(), &cli);
-        st.current && if req.agent.harness() == "codex" { st.codex } else { st.claude }
+        // Hot Swap's own Ollama loop (G7) has no skill folder: its prompt carries the conventions.
+        st.current && match req.agent.harness() { "codex" => st.codex, "claude" => st.claude, _ => false }
     };
     let prompt = match &active.squad {
         Some(b) => start::squad_prompt(&name, b, external, &cli, active.feedback.as_deref(), skill),
@@ -696,20 +728,24 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     }
     let (wanted, n) = (req.existing.clone(), name.clone());
     let pane_wanted = req.pane.clone();
+    let occupied = if wanted.as_deref() == Some("new") { vec![] } else {
+        let store = app.store.lock().map_err(err)?;
+        occupied_panes(&store)
+    };
+    let send = wanted.as_deref() == Some("send");
     let mut found = tauri::async_runtime::spawn_blocking(move || {
         if wanted.as_deref() == Some("new") {
             return Ok::<_, String>(None);
         }
         hotswap_core::sessions::list(&root, 0)
             .into_iter()
-            .filter(|s| s.pane.is_some() && ["busy", "idle", "blocked"].contains(&s.status.as_str()))
-            .find(|s| match &pane_wanted {
-                Some(p) => s.pane.as_ref().is_some_and(|x| &x.id == p),
-                None => s.working_in.as_deref() == Some(n.as_str()) || s.project.as_deref() == Some(n.as_str()),
-            })
+            .filter(idle_for_card)
+            .filter(|s| s.working_in.as_ref().or(s.project.as_ref()) == Some(&n))
+            .find(|s| s.pane.as_ref().is_some_and(|p| !occupied.contains(&p.id)
+                && pane_wanted.as_ref().is_none_or(|id| id == &p.id)))
             .map(Some)
-            .ok_or_else(|| "that agent isn't running any more".to_string())
-            .or_else(|e| if pane_wanted.is_some() { Err(e) } else { Ok(None) })
+            .ok_or_else(|| "That agent is unavailable or still owns an unfinished card. Start a new session or wait for its handoff.".to_string())
+            .or_else(|e| if send || pane_wanted.is_some() { Err(e) } else { Ok(None) })
     })
     .await
     .map_err(err)??;
@@ -748,7 +784,7 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         if sessions.len() + pending >= max as usize {
             found = sessions.into_iter().find(|s| {
                 let pane = s.pane.as_ref().map(|p| p.id.as_str());
-                s.status == "idle" && s.agent == req.agent.harness() && !unfinished.contains(&pane) &&
+                idle_for_card(s) && s.agent == req.agent.harness() && !unfinished.contains(&pane) &&
                     s.project.as_deref() == Some(&name) && s.working_in.as_deref().is_none_or(|n| n == name) &&
                     reusable.iter().any(|(p, started)| *p == pane && s.started_at.is_some_and(|ms| (ms / 1000 - started).abs() < 60))
             });
@@ -779,6 +815,11 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         if req.target(&store)? != active {
             return Err("Queue changed".into());
         }
+        if let Some(pane) = found.as_ref().and_then(|s| s.pane.as_ref()) {
+            if occupied_panes(&store).contains(&pane.id) {
+                return Err("That pane still owns an unfinished card. Wait for its handoff.".into());
+            }
+        }
         store.state.settings.ollama_host.clone()
     };
     let (run, how) = match (found, req.existing.as_deref()) {
@@ -786,7 +827,8 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
             let pane = s.pane.clone().expect("filtered on pane");
             let agent = if req.route.is_some() { req.agent } else if s.agent == "codex" { start::Agent::Codex } else { start::Agent::Claude };
             let (sid, text, ag, root2) = (s.session_id.clone(), prompt.clone(), s.agent, app.root.clone());
-            tauri::async_runtime::spawn_blocking(move || deliver(&root2, &data, &sid, ag, &text)).await.map_err(err)??;
+            let expected_pane = pane.id.clone();
+            tauri::async_runtime::spawn_blocking(move || deliver_checked(&root2, &data, &sid, ag, &text, Some(&expected_pane))).await.map_err(err)??;
             let run = start::Run { scheduled: false, agent, model: if req.route.is_some() { model.clone() } else { None }, mode: req.mode, target: pane.target.clone(), pane: Some(pane.id), started_at: now_utc(), base: hotswap_core::check::head(&app.root.join(&name)), sent_back_at: None, dirty_at_start: hotswap_core::check::uncommitted_paths(&app.root.join(&name)) };
             (run, "Gave the task to the running")
         }
@@ -850,6 +892,8 @@ fn finish_start(store: &mut Store, active: QueueRef, mut run: hotswap_core::star
 
 #[derive(Deserialize)]
 struct SideRun {
+    #[serde(default)]
+    track: bool,
     project_id: String,
     agent: hotswap_core::start::Agent,
     mode: hotswap_core::start::Mode,
@@ -859,11 +903,28 @@ struct SideRun {
     model: Option<String>,
 }
 
+/// D59: where the ordering agent writes its plan for "Add all to queue" (outside the project, so nothing to commit).
+fn order_file(dir: &std::path::Path, project_id: &str) -> PathBuf {
+    let safe: String = project_id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+    dir.join(format!("queue-order-{safe}.json"))
+}
+
+/// The ordering agent's plan, once it has written it (then removed): `{"order":[["id",...],...]}`,
+/// each inner list a group that can run in parallel, groups in sequence. None = not written yet.
+#[tauri::command]
+async fn take_queue_order(app: State<'_, App>, project_id: String) -> Res<Option<serde_json::Value>> {
+    let f = order_file(&data_dir(&app)?, &project_id);
+    let Ok(text) = std::fs::read_to_string(&f) else { return Ok(None) };
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else { return Ok(None) }; // half-written: try again
+    let _ = std::fs::remove_file(&f);
+    Ok(Some(v))
+}
+
 /// Start an agent on a task outside the active slot (D31: setting up a plan): it runs in the
 /// project's tmux window like any Start and shows up with the project's sessions, but has no
 /// Review; its handoff lands in the project's history.
 #[tauri::command]
-async fn start_side(app: State<'_, App>, req: SideRun) -> Res<String> {
+async fn start_side(app: State<'_, App>, req: SideRun) -> Res<serde_json::Value> {
     use hotswap_core::start;
     let (name, external, model) = {
         let store = app.store.lock().map_err(err)?;
@@ -876,7 +937,8 @@ async fn start_side(app: State<'_, App>, req: SideRun) -> Res<String> {
     let cli = cli_path();
     let skill = {
         let st = hotswap_core::skill::status(&home(), &cli);
-        st.current && if req.agent.harness() == "codex" { st.codex } else { st.claude }
+        // Hot Swap's own Ollama loop (G7) has no skill folder: its prompt carries the conventions.
+        st.current && match req.agent.harness() { "codex" => st.codex, "claude" => st.claude, _ => false }
     };
     let _ = hotswap_core::skill::ensure_template();
     // The Commit all / Deploy buttons (D41) point at their skill's text, written to the data folder, so it works whether or not the skill is installed.
@@ -885,8 +947,10 @@ async fn start_side(app: State<'_, App>, req: SideRun) -> Res<String> {
     // D55: the deploy skill commits first and its text points at the commit-all copy, so
     // {deploy_skill} goes in first and {commit_skill} is filled in what it brought along.
     let objective = req.objective.replace("{template}", &hotswap_core::skill::template_path())
-        .replace("{deploy_skill}", &copy("hotswap-deploy")).replace("{commit_skill}", &copy("hotswap-commit-all"));
-    let prompt = format!("[Hot Swap] {}", start::prompt(&name, &objective, None, external, &cli, None, skill));
+        .replace("{deploy_skill}", &copy("hotswap-deploy")).replace("{commit_skill}", &copy("hotswap-commit-all"))
+        .replace("{order_file}", &order_file(&data_dir(&app)?, &req.project_id).to_string_lossy());
+    let prompt = format!("[Hot Swap] {}\nThis is a side task. Include --item side-{} when using log or ask so a parallel plan card keeps its own status.",
+        start::prompt(&name, &objective, None, external, &cli, None, skill), now_utc());
     // No plan item: the window keeps the project's name (D82).
     let (n, agent, mode) = (name.clone(), req.agent, req.mode);
     let ollama = app.store.lock().map_err(err)?.state.settings.ollama_host.clone();
@@ -907,7 +971,8 @@ async fn start_side(app: State<'_, App>, req: SideRun) -> Res<String> {
             link: Some(format!("tmux {}", run.target)),
         })
         .map_err(err)?;
-    Ok(format!("Started {who} in tmux {}", run.target))
+    let message = format!("Started {who} in tmux {}", run.target);
+    Ok(if req.track { serde_json::json!({"message": message, "pane":run.pane}) } else { serde_json::json!(message) })
 }
 
 /// The `hotswap` command agents use: this binary (it runs `log`/`ask` and exits).
@@ -930,6 +995,16 @@ async fn check_deps() -> hotswap_core::deps::Deps {
 async fn agent_models(app: State<'_, App>) -> Res<hotswap_core::models::Models> {
     let host = app.store.lock().map_err(err)?.state.settings.ollama_host.clone();
     tauri::async_runtime::spawn_blocking(move || hotswap_core::models::list(&home(), host.as_deref())).await.map_err(err)
+}
+
+/// A catalog can still answer while the inference workers are offline.
+#[tauri::command]
+async fn ollama_ready(app: State<'_, App>, model: String) -> Res<bool> {
+    let host = app.store.lock().map_err(err)?.state.settings.ollama_host.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let codex = hotswap_core::start::Agent::Ollama.harness() == "codex";
+        hotswap_core::models::ollama_ready(host.as_deref(), &model, codex)
+    }).await.map_err(err)
 }
 
 /// Settings › Ollama server › Test connection (D39): ask the address as typed, saved or not.
@@ -1320,6 +1395,20 @@ fn limit_resume_now(app: State<'_, App>) -> Res<hotswap_core::limits::Guard> {
     hotswap_core::limits::resume_now(&dir, &hotswap_core::usage::read_all(&dir)).map_err(err)
 }
 
+#[derive(Serialize)]
+struct ChatHistory {
+    messages: Vec<hotswap_core::chat::Message>,
+    claims: Vec<String>,
+}
+
+/// D79: the project's agent chat, for the board's read-only viewer.
+#[tauri::command]
+fn chat_history(app: State<'_, App>, project_id: String) -> Res<ChatHistory> {
+    let store = app.store.lock().map_err(err)?;
+    let room = hotswap_core::chat::read(store.dir(), &project_id).map_err(err)?;
+    Ok(ChatHistory { claims: room.claims(), messages: room.messages.into_iter().collect() })
+}
+
 #[tauri::command]
 fn capture_pane(pane: String) -> Res<hotswap_core::term::Snapshot> {
     hotswap_core::term::capture(&pane).map_err(err)
@@ -1363,6 +1452,29 @@ fn earlier_work(history: &[HistoryEntry], project_id: &str, item_key: &str) -> S
         l
     }).collect();
     if lines.is_empty() { String::new() } else { format!("Earlier work on this card (Hot Swap's log, oldest first; the plan/ files have the detail):\n{}", lines.join("\n")) }
+}
+
+/// The earlier cards a card follows (D87), nearest first, each with its last few log lines, so
+/// a follow-up run starts with the work it builds on. Empty if it follows none.
+fn linked_work(store: &Store, dir: &std::path::Path, project_id: &str, item_key: &str) -> String {
+    let links = hotswap_core::links::read(store.dir());
+    let up = hotswap_core::links::ancestors(&links, project_id, item_key, 5);
+    if up.is_empty() {
+        return String::new();
+    }
+    let items = records::read(dir).items;
+    let history = store.history();
+    let blocks: Vec<String> = up.iter().map(|k| {
+        let head = match items.iter().find(|i| &format!("{}#{}", i.source, i.id) == k) {
+            Some(i) => format!("- {k}: {} ({:?})", i.title, i.status),
+            None => format!("- {k} (no longer in the plan)"),
+        };
+        let log = earlier_work(&history, project_id, k);
+        let log: Vec<&str> = log.lines().skip(1).collect(); // drop its heading
+        let tail = log[log.len().saturating_sub(3)..].iter().map(|l| format!("  {l}")).collect::<Vec<_>>().join("\n");
+        if tail.is_empty() { head } else { format!("{head}\n{tail}") }
+    }).collect();
+    format!("This card follows up earlier work (linked cards, nearest first; read their plan/PROGRESS.md entries and commits for the detail):\n{}", blocks.join("\n"))
 }
 
 #[derive(Deserialize)]
@@ -1415,6 +1527,9 @@ struct NewCard {
     status: records::Status,
     /// How many items the kanban showed in that phase, so a stale view can't misplace the card.
     expect_items: usize,
+    /// A follow-up (D87): the earlier card's key, linked to the new one.
+    #[serde(default)]
+    follows: Option<String>,
 }
 
 /// The other repo write (decision 0003): a new card at the end of a phase, from the kanban.
@@ -1431,7 +1546,29 @@ async fn add_item(app: State<'_, App>, card: NewCard) -> Res<records::WorkItem> 
     let mut used: Vec<String> = store.history().into_iter().filter(|h| h.project_id == card.project_id).filter_map(|h| h.item_id).collect();
     let in_project = |r: &hotswap_core::QueueRef| r.project_id == card.project_id;
     used.extend(store.state.active.iter().chain(store.state.also.iter()).chain(store.state.queue.iter()).filter(|r| in_project(r)).filter_map(|r| r.item_id.clone()));
-    records::add_item_avoiding(&dir, &card.source, card.phase.as_deref(), &card.title, card.status, None, card.expect_items, &used).map_err(err)
+    let item = records::add_item_avoiding(&dir, &card.source, card.phase.as_deref(), &card.title, card.status, None, card.expect_items, &used).map_err(err)?;
+    if let Some(parent) = card.follows.filter(|p| !p.is_empty()) {
+        let child = format!("{}#{}", item.source, item.id);
+        hotswap_core::links::append(store.dir(), &hotswap_core::links::Link { at: now_utc(), actor: "me".into(), project_id: card.project_id.clone(), child, parent, removed: false }).map_err(err)?;
+    }
+    Ok(item)
+}
+
+/// Every linked-card pair (D87), oldest first.
+#[tauri::command]
+fn get_links(app: State<'_, App>) -> Res<Vec<hotswap_core::links::Link>> {
+    Ok(hotswap_core::links::read(app.store.lock().map_err(err)?.dir()))
+}
+
+/// Link a card to an earlier one it follows, or take the link back (D87).
+#[tauri::command]
+fn link_items(app: State<'_, App>, project_id: String, child: String, parent: String, remove: bool) -> Res<()> {
+    let store = app.store.lock().map_err(err)?;
+    let links = hotswap_core::links::read(store.dir());
+    if !remove && hotswap_core::links::ancestors(&links, &project_id, &parent, 1000).contains(&child) {
+        return Err(format!("{parent} already follows {child}: that would make a loop"));
+    }
+    hotswap_core::links::append(store.dir(), &hotswap_core::links::Link { at: now_utc(), actor: "me".into(), project_id, child, parent, removed: remove }).map_err(err)
 }
 
 #[derive(Deserialize)]
@@ -1482,6 +1619,7 @@ fn follow_id(store: &mut hotswap_core::Store, project_id: &str, source: &str, ol
         return Ok(());
     }
     let (from, to) = (format!("{source}#{old}"), format!("{source}#{new}"));
+    hotswap_core::links::rename(store.dir(), project_id, &from, &to, &now_utc()).map_err(err)?;
     let st = &mut store.state;
     let mut hit = false;
     let new_key = format!("{project_id}|{to}");
@@ -1782,6 +1920,56 @@ fn add_history(app: State<'_, App>, entry: NewEntry) -> Res<HistoryEntry> {
 #[cfg(test)]
 mod routing_tests {
     use super::*;
+
+    #[test]
+    fn follow_up_prompt_carries_the_linked_cards_work() {
+        let dir = std::env::temp_dir().join(format!("hotswap-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join("plan")).unwrap();
+        std::fs::write(repo.join("plan/PLAN.md"), "## A\n- [x] A1 Login page\n- [x] A2 Remember me\n- [ ] A3 Remember me expires\n").unwrap();
+        let store = Store::open(&dir.join("data")).unwrap();
+        assert_eq!(linked_work(&store, &repo, "p", "plan/PLAN.md#A3"), "");
+        let link = |c: &str, p: &str| hotswap_core::links::append(store.dir(), &hotswap_core::links::Link { at: "t".into(), actor: "me".into(), project_id: "p".into(), child: c.into(), parent: p.into(), removed: false }).unwrap();
+        link("plan/PLAN.md#A3", "plan/PLAN.md#A2");
+        link("plan/PLAN.md#A2", "plan/PLAN.md#A1");
+        store.append_history(&serde_json::from_value(serde_json::json!({
+            "at":"2026-12-18T10:00:00Z", "project_id":"p", "actor":"claude", "item_id":"plan/PLAN.md#A2", "tried":"cookie for 7 days", "outcome":"works"
+        })).unwrap()).unwrap();
+        let got = linked_work(&store, &repo, "p", "plan/PLAN.md#A3");
+        assert!(got.starts_with("This card follows up earlier work"), "{got}");
+        let a2 = got.find("- plan/PLAN.md#A2: A2 Remember me (Done)\n  - 2026-12-18: cookie for 7 days → works").expect(&got);
+        assert!(got.find("- plan/PLAN.md#A1: A1 Login page (Done)").unwrap() > a2, "{got}");
+    }
+
+    #[test]
+    fn pane_is_reserved_until_its_own_current_round_handoff() {
+        let dir = std::env::temp_dir().join(format!("hotswap-pane-{}", std::process::id()));
+        let mut store = Store::open(&dir).unwrap();
+        store.sync_projects(["example"]);
+        let id = store.state.projects["example"].id.clone();
+        let card: QueueRef = serde_json::from_value(serde_json::json!({
+            "project_id":id, "item_id":"plan#D80", "run":{
+                "agent":"claude", "mode":"default", "target":"test", "pane":"%243",
+                "started_at":"2026-12-18T23:32:35Z", "sent_back_at":"2026-12-18T23:33:05Z"
+            }
+        })).unwrap();
+        store.state.also.push(card.clone());
+        let log = |actor: &str, item: &str, at: &str| {
+            store.append_history(&serde_json::from_value(serde_json::json!({
+                "at":at, "project_id":id, "actor":actor, "item_id":item, "tried":"test"
+            })).unwrap()).unwrap()
+        };
+        log("claude", "plan#D80", "2026-12-18T23:32:59Z");
+        log("me", "plan#D80", "2026-12-18T23:33:10Z");
+        log("claude", "plan#D111", "2026-12-18T23:33:15Z");
+        assert_eq!(occupied_panes(&store), ["%243"]);
+        log("claude", "plan#D80", "2026-12-18T23:34:04Z");
+        assert!(occupied_panes(&store).is_empty());
+        store.state.active = Some(QueueRef { item_id: Some("plan#D112".into()), ..card });
+        assert_eq!(occupied_panes(&store), ["%243"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn stale_manual_send_cannot_target_a_new_card_or_replay_after_restart() {

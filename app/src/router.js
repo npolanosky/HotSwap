@@ -1,14 +1,35 @@
 import { levels, rank, AGENTS } from './hierarchy.js';
 
-// D62. Local classification keeps the queue private and works without a spare provider.
+// D62, D108. Local classification keeps the queue private and works without a spare provider.
+// Scores signals instead of taking the first keyword hit: what kind of work (words), how wide
+// (files, "all/every", step lists, length), and how it went before (sent back). "scheduler"
+// only counts as a hint, since half this project's items mention it.
 export const tiers = ['tiny', 'simple', 'medium', 'high', 'expert'];
+const count = (text, re) => (text.match(re) ?? []).length;
 export function classify(ref, pref) {
   const text = [ref.label, pref?.detail, ref.feedback].filter(Boolean).join('\n');
-  if (/\b(adversarial|distributed|redesign|architecture|cross[- ]service|formal proof|zero downtime)\b/i.test(text) || text.length > 3000) return 4;
-  if (/\b(auth(?:entication|orization)?|security|migration|concurrency|race condition|deadlock|encryption|refactor|database|performance|protocol|scheduler|rollback)\b/i.test(text) || text.length > 800) return 3;
-  if (text.length > 220 || /\b(implement|debug|integrate|build|investigate|feature|api|tests?|fix bug)\b/i.test(text)) return 2;
-  if (/\b(typos?|spelling|punctuation|whitespace|capitalize)\b/i.test(text) && text.length < 120) return 0;
-  return /\b(rename|docs?|readme|documentation|label|comment|color|css|copy|padding|text)\b/i.test(text) ? 1 : 2;
+  const n = text.length;
+  const expert = count(text, /\b(adversarial|distributed|redesign|re-?architect|architecture|cross[- ]service|formal proof|zero downtime)\b/gi);
+  const heavy = count(text, /\b(auth(?:entication|orization)?|security|migrations?|concurrency|race conditions?|deadlocks?|encryption|refactor(?:ing)?|database|performance|protocol|rollback|schema|rewrite)\b/gi);
+  const work = count(text, /\b(implement|debug|integrate|build|investigate|feature|api|tests?|fix bug|scheduler|estimat\w*|add|support)\b/gi);
+  const light = count(text, /\b(rename|docs?|readme|documentation|label|comment|color|css|copy|padding|text|typos?|spelling|punctuation|whitespace|capitalize)\b/gi);
+  const files = new Set(text.match(/[\w./-]+\.(?:rs|js|ts|css|html|md|py|toml|json|sh)\b/g) ?? []).size;
+  const steps = count(text, /^\s*(?:[-*]|\d+[.)])\s+\S/gm);
+  const wide = count(text, /\b(all|every|each|across|throughout|everywhere|end[- ]to[- ]end|full)\b/gi);
+
+  let tier;
+  if (expert || n > 3000 || heavy >= 3) tier = 4;
+  else if (heavy || n > 800) tier = 3;
+  else if (work || n > 220) tier = 2;
+  else tier = light ? 1 : 2;
+  // Breadth moves work up one tier; a light job that touches many files isn't light.
+  if (tier < 4 && (files >= 3 || steps >= 4 || wide >= 2 || (tier < 2 && files >= 2))) tier++;
+  // Typo-class jobs drop to tiny; "just/small/minor" talks a tier down.
+  if (tier <= 1 && light && !work && n < 120 && /\b(typos?|spelling|punctuation|whitespace|capitalize)\b/i.test(text)) tier = 0;
+  else if (tier >= 2 && tier < 4 && n < 200 && /\b(simple|small|quick|minor|trivial|tiny)\b/i.test(text) && !heavy) tier--;
+  // A run that came back for changes was harder than it looked.
+  if (ref.feedback && tier < 4) tier++;
+  return tier;
 }
 
 // Relative costs in percentage points of a five-hour window. Reserve more for
@@ -146,9 +167,11 @@ export function route(ref, pref, project, ctx) {
 
 // One launch per poll. A cold start reserves the provider until its session
 // appears. An idle pane can be awaiting input, so require a handoff to reuse a project.
-export function capacity(snapshot, sessions, limits, now) {
+// H1: `skip` ({ id, name }) leaves one project's runs and sessions out, to plan the pick it
+// gets once its current work ends.
+export function capacity(snapshot, sessions, limits, now, skip = null) {
   const { active, also } = snapshot;
-  const runs = [active, ...also];
+  const runs = [active, ...also].map(a => skip && a?.project_id === skip.id ? null : a);
   const busy = new Set(), occupied = new Set(), names = new Set(), runningModels = new Map();
   // D102: working agents by pane (or run), so a run and its session count once.
   const running = new Map();
@@ -160,6 +183,7 @@ export function capacity(snapshot, sessions, limits, now) {
   };
   for (const s of sessions) {
     if (!['busy', 'blocked'].includes(s.status)) continue;
+    if (skip && (s.project === skip.name || s.working_in === skip.name)) continue;
     const owner = runs.find(a => a?.run?.pane && a.run.pane === s.pane?.id);
     reserve(owner?.run.agent ?? s.agent, owner?.run.model, s.pane?.id ?? s.session_id);
     names.add(s.project);
@@ -178,6 +202,24 @@ export function capacity(snapshot, sessions, limits, now) {
     }
   }
   return { busy, occupied, names, runningModels, running };
+}
+
+// H1: why a queued task waits, naming what it waits behind. `ahead` = earlier queued tasks of
+// its project; `runs` = the console's runs; `sessions` = working sessions in the project.
+export function waitReason(ref, { card, squad, question, retryMs, runs = [], sessions = [], ahead = [] }) {
+  if (!card) return { hold: 'Project not on the board', text: 'project not on the board' };
+  if (squad) return { hold: 'Squad task', text: 'squad task · start it from the active slot' };
+  if (question) return { hold: 'Question waiting for you', text: 'waits for your answer to its question' };
+  if (retryMs != null) return { hold: 'Retry delay', text: `retry in ${Math.max(1, Math.ceil(retryMs / 1000))} s` };
+  const run = runs.find(a => a?.run && a.project_id === ref.project_id);
+  const s = sessions[0];
+  // The queue column is narrow: item ids in the line, labels in `long` (the tooltip).
+  const tag = (r) => r.item_id || r.label;
+  const by = run ? ` (${run.run.agent}${run.run.model ? ' / ' + run.run.model : ''})` : '';
+  const what = (name) => run ? name(run) + by
+    : s ? `a ${s.agent} session${s.status === 'blocked' ? ' waiting for you' : ''}` : 'the project to free up';
+  const then = (name) => ahead.length ? `, then ${ahead.length > 2 ? ahead.length + ' queued' : ahead.map(name).join(', ')}` : '';
+  return { hold: `${card.name} busy`, text: `after ${what(tag)}${then(tag)}`, long: `after ${what(r => r.label)}${then(r => r.label)}` };
 }
 
 // Preview never samples load or writes preferences. It follows title/detail edits.

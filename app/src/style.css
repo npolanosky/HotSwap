@@ -578,6 +578,7 @@ li.card[data-key] { cursor: pointer; }
 .card.open .reviewhint { display: none; }
 .card .tdecide { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
 .card .tdecide textarea { width: 100%; resize: vertical; }
+li.card.fresh { border-color: var(--ok); box-shadow: inset 3px 0 0 var(--ok); }
 li.card.inreview { cursor: pointer; border-color: var(--warn); }
 
 /* dependency check (H1): first-start notice and the Settings list */
@@ -1005,3 +1006,51 @@ li.card.lifted { transform: scale(1.03); box-shadow: 0 6px 18px #0009; transitio
 /* D110: a queued task held by the limit guard */
 #queue .route.limit-held { color: #e0a030; font-weight: 600; }
 #queue .route.limit-held::before { content: '\23F8\FE0E '; }
+
+/* D79: agent chat viewer */
+.chatView { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; width: min(720px, calc(100% - 32px)); max-height: calc(100% - 32px); }
+.chatView::backdrop { background: rgba(0, 0, 0, .5); }
+.chatView header { display: flex; align-items: center; }
+.chatView h3 { margin: 0; flex: 1; }
+.chatLog { max-height: 60vh; overflow-y: auto; font: 12px/1.5 ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.chatLog .sys { opacity: .65; }
+
+/* Queue scope toggle (D89) */
+#console h3 #queueScope { float: right; padding: 0 6px; line-height: 1.3; font-weight: normal; text-transform: none; opacity: .75; }
+#console h3 #queueScope.on { opacity: 1; }
+
+/* D87: linked cards. A chip on the card, Follow up in its full text, and the chain as a tree. */
+.card .links { display: flex; gap: 4px; margin-top: 4px; }
+.linkchip { padding: 0 6px; font-size: 11px; color: var(--accent); border-color: var(--line); }
+.card .followup, .histlink { margin-top: 6px; }
+.adder .follows { color: var(--accent); margin-bottom: 4px; display: flex; gap: 6px; align-items: center; }
+dialog.chainView { background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; padding: 14px 18px; max-width: min(92vw, 1100px); max-height: 85vh; overflow: auto; }
+dialog.chainView::backdrop { background: rgba(0, 0, 0, .5); }
+.chainView > .row { display: flex; align-items: baseline; gap: 12px; }
+.chainView > .row h3 { margin: 0; }
+.chainView > .row .icon { margin-left: auto; }
+.chainView .chart { overflow: auto; padding: 12px 0 4px; }
+/* Top-down tree: each card's follow-ups sit side by side under it, joined by lines. */
+.ctree, .ctree ul { list-style: none; margin: 0; padding: 0; display: flex; justify-content: center; }
+.ctree ul { padding-top: 16px; position: relative; }
+.ctree li { position: relative; padding: 16px 6px 0; display: flex; flex-direction: column; align-items: center; }
+.ctree > li { padding-top: 0; }
+.ctree li::before, .ctree li::after { content: ''; position: absolute; top: 0; width: 50%; height: 16px; border-top: 1px solid var(--dim); }
+.ctree li::before { right: 50%; }
+.ctree li::after { left: 50%; border-left: 1px solid var(--dim); }
+.ctree li:only-child::before, .ctree li:only-child::after { border-top: 0; }
+.ctree li:first-child::before, .ctree li:last-child::after { border-top: 0; }
+.ctree li:last-child::before { border-right: 1px solid var(--dim); }
+.ctree li:last-child:not(:only-child)::after { border-left: 0; }
+.ctree > li::before, .ctree > li::after { display: none; }
+.ctree ul::before { content: ''; position: absolute; top: 0; left: 50%; height: 16px; border-left: 1px solid var(--dim); }
+.cnode { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; max-width: 220px; text-align: left; }
+.cnode.here { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.cnode .cgo { all: unset; cursor: pointer; display: block; font-size: 12px; line-height: 1.3; }
+.cnode .cgo:hover span:last-child { text-decoration: underline; }
+.cnode .cgo:focus-visible { outline: 1px solid var(--accent); }
+.cnode .cid { color: var(--accent); font-weight: 600; }
+.cnode.st-Done { opacity: 1; }
+.cnode.st-Done .cid { color: var(--ok); }
+.cnode.st-gone { opacity: .6; border-style: dashed; }
+.cnode .cun { padding: 0 4px; font-size: 10px; margin-left: 4px; }

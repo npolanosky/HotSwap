@@ -15,6 +15,7 @@
     </button>
     <div id="agentLights" aria-label="Agent status"></div>
     <button type="button" id="schedulerStatus" class="alight idle" aria-haspopup="dialog"><i aria-hidden="true"></i>Scheduler <b>Checking</b></button>
+    <button type="button" id="chatBtn" class="alight idle" aria-haspopup="dialog" title="Read the agent chat for the selected project">Agent chat</button>
     <div id="usagePanel" hidden></div>
     <input type="search" id="search" placeholder="Search  ( / )" aria-label="Search projects" autocomplete="off">
     <select id="activeFilter" class="small" title="Show only projects with a commit, plan edit or handoff in this long" aria-label="Active within">
@@ -39,7 +40,7 @@
       <div id="active" class="drop"></div>
       <div id="also" hidden></div>
       <div id="questions"></div>
-      <h3>Queue</h3>
+      <h3>Queue <button id="queueScope" class="small addcard" type="button">All projects</button></h3>
       <ol id="queue" class="queue drop"></ol>
       <div id="fps" hidden class="dim small" title="Rendered frames per second · animation loop rate (the display refresh WebKit gives the page) · average render time · draw calls. Idle = nothing is moving, so nothing is drawn."></div>
     </section>

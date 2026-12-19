@@ -168,7 +168,19 @@ Done when:
 
 Done when:
 
-- [ ] G1 push current committed progress to main
+- [ ] (doing) G1 commit current progress from finished cards and deploy. Push progress so far to github
 - [ ] G2 run documentation update pass and check for stray/outdated verbiage on pages
 - [ ] G3 confirm standalone mac/linux build still work
 - [ ] G4 set up github CI or look into compiling locally if that is allowed
+- [x] G5 opening a card's terminal and pressing close pane doesn't seem to actually close the pane, or at least the card stays active in the Running tab. It should probably go back to todo on a failure or force close with an error symbol/flag so I know something happened and it needs attention
+- [x] G6 when opening a card pane from the console it's not always showing the right session/pane. Pressing Enable Typing brings it up and shows the in process panes where I can usually find it, but our single pane viewer is flawed
+- [x] G7 Ollama needs to be able to run requests standalone, not through Codex; If codex is unavailable or rate limited then local models can't run which defeats the purpose of them.
+- [x] G8 clicking Deploy button while it's actively deploying should open the relevant terminal. There should be an X button to abort and close that session out, and it should also be able to be right clicked from the queued column and aborted or viewed.
+
+## scheduler
+
+Done when:
+
+- [x] H1 scheduler in queue says Waiting for Project on almost every item. Give more info here, and show planned agent/model picks in advance before being picked up as the active work.
+- [x] H2 automatically create additional agents when tasks can be run in parallel, up to the limit, and being mindful of the other rule respecting completion of items as the priority especially when approaching usage limits.
+- [ ] H3 have scheduler check new items to see if they are the same as/extremely similar to ones already in the queue

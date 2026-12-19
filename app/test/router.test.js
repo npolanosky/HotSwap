@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { route, preview, capacity, assigned } from '../src/router.js';
+import { route, preview, capacity, assigned, waitReason, classify, tiers } from '../src/router.js';
 
 const list = (...ids) => ids.map(id => ({ id }));
 const meter = (used_percentage, projected = 50, rate_per_hour = 1) => ({
@@ -191,4 +191,43 @@ test('D102: capacity counts a run and its own busy session once', () => {
   const sessions = [{ pane: { id: '%5' }, status: 'busy', agent: 'claude' }, { pane: { id: '%9' }, status: 'busy', agent: 'codex' }];
   const { running } = capacity({ active: a, also: [], handed_off: [] }, sessions, context().limits, Date.now());
   assert.deepEqual([...running.values()].sort(), ['claude', 'codex']);
+});
+
+test('H1: a waiting task names what it waits behind', () => {
+  const card = { id: 'p', name: 'Proj' };
+  const ref = { project_id: 'p', label: 'H2 more' };
+  const run = { project_id: 'p', label: 'H1 info', run: { agent: 'claude', model: 'opus' } };
+  assert.equal(waitReason(ref, { card, runs: [null, run] }).text, 'after H1 info (claude / opus)');
+  const r = waitReason(ref, { card, runs: [{ ...run, item_id: 'H1' }], ahead: [{ item_id: 'H3', label: 'H3 three' }] });
+  assert.equal(r.text, 'after H1 (claude / opus), then H3');
+  assert.equal(r.long, 'after H1 info (claude / opus), then H3 three');
+  assert.equal(waitReason(ref, { card, sessions: [{ agent: 'codex', status: 'blocked' }] }).text, 'after a codex session waiting for you');
+  assert.equal(waitReason(ref, { card, runs: [run] }).hold, 'Proj busy');
+  assert.equal(waitReason(ref, { card, question: true }).hold, 'Question waiting for you');
+  assert.equal(waitReason(ref, { card, retryMs: 4200 }).text, 'retry in 5 s');
+  assert.equal(waitReason(ref, {}).hold, 'Project not on the board');
+});
+
+test('H1: capacity can plan as if one project were free', () => {
+  const snap = { active: { project_id: 'p', run: { agent: 'claude', model: 'opus', pane: '%1', started_at: '2026-01-01T00:00:00Z' } },
+    also: [{ project_id: 'q', run: { agent: 'codex', model: '', pane: '%2', started_at: '2026-01-01T00:00:00Z' } }], handed_off: [] };
+  const sessions = [{ status: 'busy', agent: 'claude', project: 'P', working_in: 'P', pane: { id: '%1' } },
+    { status: 'busy', agent: 'codex', project: 'Q', working_in: 'Q', pane: { id: '%2' } }];
+  const limits = { paused: [] };
+  const all = capacity(snap, sessions, limits, Date.parse('2026-01-01T00:00:10Z'));
+  assert.deepEqual([...all.busy].sort(), ['claude', 'codex']);
+  const free = capacity(snap, sessions, limits, Date.parse('2026-01-01T00:00:10Z'), { id: 'p', name: 'P' });
+  assert.deepEqual([...free.busy], ['codex']);
+  assert.ok(!free.occupied.has('p') && free.occupied.has('q') && !free.names.has('P'));
+});
+
+test('D108 classification weighs breadth, hedges and send-backs, not just keywords', () => {
+  const t = (label, extra = {}, detail) => tiers[classify({ label, ...extra }, detail ? { detail } : {})];
+  assert.equal(t('fix typo in readme'), 'tiny');
+  assert.equal(t('add scheduler option to queue tasks'), 'medium');
+  assert.equal(t('small fix to the build button'), 'simple');
+  assert.equal(t('update docs in a.md b.md c.md'), 'medium');
+  assert.equal(t('rename label', {}, '- a\n- b\n- c\n- d'), 'medium');
+  assert.equal(t('implement search', { feedback: 'missed the empty case' }), 'high');
+  assert.equal(t('database race condition in encryption'), 'expert');
 });

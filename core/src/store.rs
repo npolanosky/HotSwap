@@ -105,6 +105,10 @@ pub struct QueueRef {
     /// Run together (D5): the items a squad lead runs as one batch. None = a single run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub squad: Option<crate::start::Batch>,
+    /// H2: parallel group from queue ordering. Items of one project sharing a tag touch separate
+    /// files and may run at once (within the agent cap); None = serial within the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub par: Option<String>,
 }
 
 /// App preferences. Unknown or missing values fall back to defaults.
@@ -132,6 +136,9 @@ pub struct Settings {
     pub projects_root: Option<String>,
     /// The Ollama server agents use: `host`, `host:port` or a URL; `None` = this machine's.
     pub ollama_host: Option<String>,
+    /// What drives Ollama runs (G7): `None` = Hot Swap's own loop, needing only Ollama;
+    /// `codex` or `claude` hands them to that program (if installed).
+    pub ollama_harness: Option<String>,
     /// Agents working at once across all projects before the queue waits (D102); `None` = the front end's default.
     pub max_active: Option<u32>,
     /// Scheduler hierarchy (D85): row (a task tier or `admin`) → levels of agents, best first.
@@ -141,7 +148,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { auto_route: false, theme: "hotswap".into(), sound: true, done_sound: true, camera: None, default_view: None, keys: BTreeMap::new(), agent_modes: BTreeMap::new(), agent_models: BTreeMap::new(), projects_root: None, ollama_host: None, max_active: None, hierarchy: BTreeMap::new() }
+        Settings { auto_route: false, theme: "hotswap".into(), sound: true, done_sound: true, camera: None, default_view: None, keys: BTreeMap::new(), agent_modes: BTreeMap::new(), agent_models: BTreeMap::new(), projects_root: None, ollama_host: None, ollama_harness: None, max_active: None, hierarchy: BTreeMap::new() }
     }
 }
 
@@ -495,7 +502,7 @@ mod tests {
             m.pos = Some([1.0, 2.0]);
         }
         s.state.projects.get_mut("beta").unwrap().external = true;
-        s.state.queue.push(QueueRef { project_id: id.clone(), item_id: None, label: "alpha".into(), run: None, feedback: None, squad: None });
+        s.state.queue.push(QueueRef { project_id: id.clone(), item_id: None, label: "alpha".into(), run: None, feedback: None, squad: None, par: None });
         s.save().unwrap();
 
         let s2 = Store::open(&dir).unwrap();

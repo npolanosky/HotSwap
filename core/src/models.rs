@@ -251,6 +251,30 @@ pub fn ollama_test(host: Option<&str>) -> OllamaTest {
     done(r)
 }
 
+// A gateway may cache its model list while every inference worker is down.
+// Probe only for explicit admin launches, with no project or user content.
+pub fn ollama_ready(host: Option<&str>, model: &str, codex: bool) -> bool {
+    if model.trim().is_empty() || model.len() > 512 { return false; }
+    let (route, payload) = if codex {
+        ("responses", serde_json::json!({"model":model,"input":"Reply OK","max_output_tokens":16,"stream":false}))
+    } else {
+        ("messages", serde_json::json!({"model":model,"messages":[{"role":"user","content":"Reply OK"}],"max_tokens":16,"stream":false}))
+    };
+    let url = format!("{}/v1/{route}", ollama_url(host));
+    let mut cmd = std::process::Command::new("curl");
+    cmd.args(["-q", "-fsS", "--max-time", "15", "--max-filesize", "1048576", "-H", "Content-Type: application/json"]);
+    if !codex { cmd.args(["-H", "anthropic-version: 2023-06-01", "-H", "x-api-key: ollama"]); }
+    cmd.args(["--data", &payload.to_string(), &url]).output()
+        .is_ok_and(|o| o.status.success() && inference_reply(&o.stdout, codex))
+}
+
+fn inference_reply(body: &[u8], codex: bool) -> bool {
+    let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) else { return false; };
+    let items = if codex { &v["output"] } else { &v["content"] };
+    v["error"].is_null() && !matches!(v["status"].as_str(), Some("failed" | "cancelled"))
+        && items.as_array().is_some_and(|a| !a.is_empty())
+}
+
 pub fn list(home: &Path, ollama_host: Option<&str>) -> Models {
     Models { claude: claude(), codex: codex(home), ollama: ollama(home, ollama_host) }
 }
@@ -258,6 +282,15 @@ pub fn list(home: &Path, ollama_host: Option<&str>) -> Models {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inference_requires_a_model_response() {
+        assert!(!inference_reply(br#"{"models":[{"name":"qwen"}]}"#, true));
+        assert!(!inference_reply(br#"{"error":{"message":"All connection attempts failed"}}"#, true));
+        assert!(!inference_reply(b"<html>bad gateway</html>", false));
+        assert!(inference_reply(br#"{"status":"completed","output":[{"type":"message"}]}"#, true));
+        assert!(inference_reply(br#"{"content":[{"type":"text","text":"OK"}]}"#, false));
+    }
 
     #[test]
     fn ollama_server_urls_are_completed() {

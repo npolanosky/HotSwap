@@ -35,7 +35,7 @@ impl Reassign {
         host: Option<&str>,
     ) -> Result<Option<String>, String> {
         let harness = agent.harness();
-        if !crate::start::has_program(harness) {
+        if harness != "ollama" && !crate::start::has_program(harness) {
             return Err(format!("Install {harness} before reassigning"));
         }
         let model = if agent == Agent::Ollama {

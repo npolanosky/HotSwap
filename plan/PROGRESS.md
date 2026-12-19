@@ -1,5 +1,60 @@
 # Progress
 
+## 2026-12-18 G5 Closing a run's pane frees the run and flags the card
+
+- Cause: Close pane did kill the tmux pane, but nothing touched the run record or the card's `(doing)` line, so the card stayed in Running until the orphan check noticed.
+- `pane.js`: `onPaneClosed` hook, called by `confirmPaneClose` after every confirmed close (card shell view, pane viewer, Settings). `main.js` `releaseClosedRun`: if the pane was a run's (no squad) and it had logged no handoff, drops the run from the console slot/also list, sets the card `(blocked: agent pane closed before a handoff)` (shows the red blocked tag), and toasts. A run with a handoff stays for review. A failure in this bookkeeping is logged, not thrown.
+- Chose Blocked rather than To do so the card is flagged as needing attention and the scheduler doesn't silently restart it.
+- Tests: JS 37, front end builds. Not run in a browser against a real tmux pane.
+- Handoff: ready for Review.
+
+## 2026-12-18 G7 Ollama runs without Codex: Hot Swap's own agent loop
+
+- Cause: Ollama runs were always driven by Codex (`codex --oss`) when installed, else Claude Code, so local models stopped when those programs were missing, signed out or rate limited; the scheduler also counted Ollama as available only if Codex or Claude was installed.
+- New `core/src/local_agent.rs`, run as `hotswap agent --model M [--host H] [--mode default|auto|full] [--name N] PROMPT` (cli.rs hook): streams Ollama `/api/chat` through curl with tools read_file, write_file, edit_file, list_files, search, run_command (own process group, timeout, output clipped). Prints the conversation in its tmux pane and waits for the next line; reads the inbox while busy or waiting for an approval. Repeat guard (same call 3 times since the last file change), one nudge when a reply shows an unrun command, 150 tool calls per turn, old tool output trimmed near `num_ctx` (32k). `hotswap` is linked onto the commands' PATH and the launch prompt's CLI path is rewritten to plain `hotswap` (small models drop quotes around paths with spaces). `HOTSWAP_LOCAL_SESSION` makes `hotswap log/ask/chat` post as `ollama`.
+- Wiring: `Agent::Ollama.harness()` = `ollama` (built in) unless `Settings.ollama_harness` is `codex`/`claude` and installed; `command_with` builds the `agent` command; `start()` no longer needs Codex or Claude for Ollama. `sessions::list` adds local sessions (agent `ollama`, `ollama: true`) from `<data>/local/*.json`, dropping dead ones; `type_into` accepts a pane running `hotswap agent`; recovery nudges reach it. Skill flag false for it (its prompt carries the conventions). Settings › Ollama server › "Ollama runs with" (Hot Swap built in / Codex / Claude Code). Scheduler inventory: Ollama needs only tmux. README, deps text, decision 0005.
+- Tests: core 119 (6 new in local_agent, start.rs harness/command cases), web 4, JS 37, builds clean. Live, local Ollama 0.40: CLI run (qwen2.5:7b) wrote and checked a file; agent in its own tmux session listed by `get_sessions` with pane and feed; `send_message` typed into it when idle; Default mode blocked on `touch` (status blocked, needs shown), answered both in the pane and from the board (inbox); `start_side` on a fixture server with a private tmux socket launched it, and with qwen3-vl:8b-instruct it ran `hotswap log` itself (actor `ollama`, `--item side-…`).
+- Weak spots: qwen2.5:7b often writes commands instead of calling tools (nudge helps partly); model quality matters more than with Codex. Not checked: a plan-card Start (`start_run`) and the queue scheduler picking it, Herd/remote host (only `--host` arg tested), macOS paths, the new Settings select in a browser.
+- Handoff: ready for Review.
+
+## 2026-12-18 G6 One agent per tmux window, window 1 left alone
+
+- Cause: Start put a second agent into the project's window as a split, so the single-pane viewer (which attaches to the window and selects the pane) landed on a window with several panes and often showed the wrong one.
+- `core/src/start.rs`: `place_in` never splits now: no idle shell to reuse means a new window (`Place::Split` is gone). Window 1 of your own tmux sessions is reserved for you (never reused, never a project window); new windows are numbered by `next_window` after the session's last, from 2 up, so a `base-index` of 0 can't land on 1. Hot Swap's own `hotswap` session isn't reserved.
+- Tests: core 119 (placement test rewritten, reserved window and numbering added); web builds. Not run against a live tmux: existing multi-pane windows stay as they are until their agents end.
+- Handoff: ready for Review.
+
+## 2026-12-18 D87 Linked cards: follow up done work, see the chain
+
+- New `core/src/links.rs`: append-only `links.jsonl` in the data dir (`child` follows `parent`, item keys within a project; last line per pair wins, `removed` takes one back), so the board and agents both write without touching `state.json` or a repo. `ancestors()` walks the chain; `rename()` keeps links when a card changes id (`follow_id`).
+- Board: an expanded Done/Review card and each History entry with a card get "↳ Follow up…", which opens the To do adder marked "follows A2" (✕ makes it plain); `add_item` takes `follows` and links the new card. Cards show `↰ A2` (one link: goes to that card) plus a 🔗 chain button, or `🔗 n` when linked to several. The chain opens a top-down flowchart (`app/src/links.js` `tree()`): a parent with several follow-ups branches; a card with two parents sits under the first and names the other; click a node to go to it, `unlink` removes a link. Commands `get_links`, `link_items`.
+- Runs: `start_run` adds the linked earlier cards (nearest first, up to 5) with their status and last 3 log lines to the card's details (`linked_work`).
+- Agents: `hotswap link D19 [--item ID] [--remove]` and `hotswap links [--item ID]`; short ids resolve against the plan, loops and unknown cards are refused. Documented in `skills/hotswap/SKILL.md` (Linked cards): reinstall the skill from Settings for agents to see it.
+- Tests: core 114 (3 new), web 4 (1 new: follow-up prompt), JS 37 (4 new). Headless Chromium on a fixture: follow-up from a Done card, three follow-ups branching under it, chip go-to and chain node go-to. CLI checked on the fixture (link, loop refusal, unknown id, remove, list).
+- Not checked: a real run starting from a linked card (prompt text only unit-tested), the phone layout.
+- Handoff: ready for Review.
+
+## 2026-12-18 H1 Queue says what it waits for, and its planned agent/model
+
+- Cause: `dispatchQueue` printed "waiting for project" whenever the item's project already had a run or a busy session, which is nearly always for a serial per-project queue, and hid the pick it had computed.
+- `router.js` `waitReason()` (pure): names the blocker: the run in that project (`after A1 (claude / opus)`), a busy or waiting session, a question waiting for you, a retry delay (seconds), a squad task, or a project not on the board; plus earlier queued items of that project (`then A2`). Short ids in the line, full labels in the tooltip. `capacity()` takes an optional `skip` project so the planned pick is computed as if that project's own work had ended (otherwise its running agent blocks its own provider).
+- `main.js`: the queue hint is `<tier> · after … · plan: <agent> / <model>` (manual routing shows the assigned agent; auto shows `route()`'s pick, or "no agent free yet"). Scheduler status lists specific holds (`<project> busy`, `Question waiting for you`, …) instead of "Project or task unavailable".
+- Tests: JS 33/33 (2 new), front end builds. Checked in headless Chromium on a fixture with a seeded active run and two queued items, manual and auto routing. The plan is rechecked at start, so it can change with load.
+- Handoff: ready for Review.
+
+## 2026-12-18 D59 Add all to queue
+
+- `main.js` `queueAllOrdered`: an "Add all to queue" button beside Deploy queues every To do item, then starts a lightweight side agent (admin tier pick) that reads the plan and code and writes `{"order":[[ids in parallel],...]}` to a file; `take_queue_order` (commands.rs, `api.takeQueueOrder`) collects it and `applyQueueOrder` reorders the project's queue slots. A failed or slow agent (5 min) leaves plan order.
+- Order only: the queue has no dependency gates, so "sequence" is expressed by position and the scheduler's per-project limit, not enforced.
+- Checked: front end builds, `cargo check -p hotswap-web`. Not run in a browser or against a real agent.
+- Handoff: ready for Review.
+
+## 2026-12-18 D89 Queue scope: Open Project or All Projects
+
+- `index.html` adds a toggle button in the Console's Queue heading; `main.js` `drawConsole` filters the rows to the selected (open) project when it's on, and the choice is kept in localStorage (`hotswap.queueOpenOnly`). Rows keep their real queue index, so drag, select, dock and remove act on the right entry; up/down swap with the neighbouring visible row. Selecting another card re-renders the filtered list. Button style in `style.css`.
+- Tests: JS 31/31, front end builds. Not checked visually in a browser.
+- Handoff: ready for Review.
+
 ## 2026-12-18 D80 Switch provider when a usage limit is hit
 
 - New `app/src/failover.js` (pure): `stranded()` finds the active single run whose session the limit guard has paused (`limit_hit` or `threshold`); `target()` runs `route()` with the old agent removed, so a pinned card, a held provider or an unavailable one gives no switch; `note()` words the hand-over.
@@ -547,3 +602,19 @@ Handoff: next is Phase D in PLAN.md. Install the racks release and try it on the
 - Review (core/src/limits.rs): usage readings already settle past-reset windows to 0, so a *hold* clears at the reset. Stale entries came from paused records: they stayed listed up to 24 h when the session was gone or had no tmux pane, and stayed until the reset after the guard was switched off. Fixed: KEEP is 2 h; with the guard off, `tick` treats every paused session as due. Test `disabled_guard_makes_paused_sessions_due`.
 - Indicator (main.js dispatchQueue, style.css): a queued task with no agent while a hold exists now reads "limit guard: <Agent> held until <time>" (amber, pause glyph, tooltip) on the queue row and in the scheduler status.
 - Checks: core limits tests 4 pass, app build ok, JS tests 23 pass. Not checked: the indicator in a real browser against a live hold; a reset passing while the app runs.
+
+## 2026-12-19 G8 Deploy button opens its terminal, abort X, right-click view/abort
+
+- `main.js`: while a deploy runs, the Deploy button is no longer disabled: clicking it opens the deploy session's pane (`viewDeploy`), and a ✕ beside it (`abortDeploy`) closes the pane through `confirmPaneClose`, then drops the tracked deploy so the button resets. The deploy's card in the column (`data-deploy` on `strayCard`) has a right-click menu: View terminal / Abort deploy. In the first seconds before the session lists, both say it's still starting.
+- Checked: front end builds, JS tests 37/37. Not checked in a browser against a real running deploy (the fixture has none), and the Queued column has no deploy card of its own: the menu is on the running deploy's card.
+- Handoff: ready for Review.
+
+## 2026-12-19 D108 Complexity estimation in the scheduler
+
+- `classify()` in `app/src/router.js` now scores signals instead of taking the first keyword hit: expert/heavy/work/light word counts, breadth (3+ files named, 4+ list steps, "all/every/across"), hedges ("small", "minor") that talk a tier down, and a +1 for work sent back with feedback. "scheduler" no longer forces High, since many items here mention it. Model choice per tier is unchanged, so it follows the new tier.
+- Tests: one new router test; JS 38/38. Not checked: the new tiers against the real queue in a browser, or how far the word lists and thresholds are right for other projects.
+
+## 2026-12-18 H2 Parallel agents within a project
+
+- `store.rs` `QueueRef.par`: parallel-group tag. `main.js` `applyQueueOrder` tags every group of 2+ from the queue-ordering agent; `dispatchQueue` lets items sharing a tag start together in one project (`overlap`), only when no earlier unstarted item of the project is in another group and no limit-guard hold is active. The agent cap and pace checks in `route()` still apply, so completion of running work keeps priority near usage limits.
+- Tests: core 119 ok, JS suite run, front end and web build. Not checked: a live queue with a parallel group; `router.js` untouched (claimed by another run). Not committed.

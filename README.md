@@ -10,7 +10,7 @@ The board stores project data locally. Your projects stay plain folders and git 
 - **Kanban per project:** reads `plan/PLAN.md`, `TASKS.md`, `TODO.md` or a similar checklist and shows the items as cards (To do, Queued, Running, Review, Done). Moving a card edits that one checklist line.
 - **Console:** an ordered queue and one active slot. Start runs an agent on the item in a tmux window, visible in the app's Terminal tab. A finished run lands in **Review**, where you accept it or send it back with a note.
 - **Queued tasks start automatically while a board is open**, using each agent’s configured permissions. Turn on **Settings → General → Agents → Auto-route queued tasks** for complexity and quota based model selection. This can send work to cloud providers. Pin an agent and model in the card’s **Description & agent** dialog to require them.
-- **Agents:** Claude Code, Codex, and Ollama (a local model, driven through Codex or Claude Code).
+- **Agents:** Claude Code, Codex, and Ollama (a local model, driven by Hot Swap's own agent loop, or by Codex or Claude Code if you choose).
 - **Run together:** split several items between agents in separate git worktrees.
 
 ## Install
@@ -29,7 +29,7 @@ The app checks for these when it first starts and tells you what's missing.
 
 - **tmux** and **git** (required)
 - at least one agent: **Claude Code** (`claude`) or **Codex** (`codex`)
-- optional: **Ollama** for local models (it runs through Codex or Claude Code, so one of them is still needed), and **Python 3** for the usage-meter and message-hook scripts
+- optional: **Ollama** for local models (Hot Swap drives it itself; Settings can hand it to Codex or Claude Code instead), and **Python 3** for the usage-meter and message-hook scripts
 
 A first-launch tour covers the basics. Settings › General can install the `hotswap` skill (which teaches agents to post back to the board), the usage meters and the message hook for Claude Code. Each of those edits only its own entry, asks first, and keeps a backup of `~/.claude/settings.json`.
 

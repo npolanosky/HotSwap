@@ -62,6 +62,17 @@ export function adminPick(hierarchy, { available, models, ollamaModel }, prefer)
   return null;
 }
 
+// Check inference before launching a side task. Never retry a deploy after it has started.
+export async function readyAdmin(hierarchy, inventory, prefer, probe) {
+  const first = adminPick(hierarchy, inventory, prefer);
+  if (!first?.local) return first;
+  if (await probe(first.model)) return first;
+  const available = new Set(inventory.available);
+  available.delete('ollama');
+  const fallback = adminPick(hierarchy, { ...inventory, available }, prefer);
+  return fallback && { ...fallback, localFailed: true };
+}
+
 // Settings › General › Scheduler hierarchy: one row per tier, a level picker per agent.
 export function hierarchyHtml(hierarchy, esc) {
   const opts = n => `<option value="0" ${n ? '' : 'selected'}>off</option>` +
@@ -80,4 +91,11 @@ export function hierarchyHtml(hierarchy, esc) {
 export function readRow(tr) {
   const grid = Object.fromEntries([...tr.querySelectorAll('[data-hagent]')].map(s => [s.dataset.hagent, Number(s.value)]));
   return fromGrid(grid);
+}
+
+// Older clients saved just the start time. Keep their launch grace as well.
+export function deployActive(record, sessions, now) {
+  if (now - (record.at ?? record) < 90000) return true;
+  return !!record.pane && sessions.some(s => s.pane?.id === record.pane &&
+    (['busy', 'blocked'].includes(s.status) || s.subagents?.running > 0));
 }

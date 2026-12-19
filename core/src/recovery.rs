@@ -62,7 +62,7 @@ fn deliver(data: &Path, s: &Session, item: &str) -> io::Result<()> {
             crate::codex::queue(&s.session_id, &text)?;
             "queue"
         }
-        "claude" => {
+        "claude" | "ollama" => {
             let pane = s
                 .pane
                 .as_ref()

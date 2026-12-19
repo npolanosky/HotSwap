@@ -97,7 +97,7 @@ fn fifty_mixed_entries() {
         m.next_step = Some("sketch the enclosure".into());
         m.pos = Some([3.0, -2.0]);
     }
-    store.state.queue.push(QueueRef { project_id: plain_id.clone(), item_id: None, label: "sketch".into(), run: None, feedback: None, squad: None });
+    store.state.queue.push(QueueRef { project_id: plain_id.clone(), item_id: None, label: "sketch".into(), run: None, feedback: None, squad: None, par: None });
     store.save().unwrap();
     drop(store);
 

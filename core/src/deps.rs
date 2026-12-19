@@ -35,7 +35,7 @@ const SPEC: [(&str, &str, &str, bool, &str); 6] = [
     ("claude", "Claude Code", "Agent for starting runs.", false, "npm i -g @anthropic-ai/claude-code"),
     ("codex", "Codex", "Agent for starting runs.", false, "npm i -g @openai/codex"),
     ("python3", "Python 3", "Runs the usage-meter and message-hook scripts (Settings › General › Claude Code).", false, "brew install python  (or apt install python3)"),
-    ("ollama", "Ollama", "Local models for the Ollama agent. It runs through Codex or Claude Code, so one of them is still needed.", false, "brew install ollama  (or ollama.com/download)"),
+    ("ollama", "Ollama", "Local models for the Ollama agent. Hot Swap drives them itself, so no Codex or Claude Code is needed (Settings can hand them to either).", false, "brew install ollama  (or ollama.com/download)"),
 ];
 
 /// Folders searched after PATH.

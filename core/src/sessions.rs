@@ -491,10 +491,11 @@ fn background_is_dead(id: &str) -> bool {
     }
 }
 
-/// Every live Claude Code and Codex session, with up to `feed_lines` recent lines each.
+/// Every live Claude Code, Codex and Hot Swap local-agent session, with up to `feed_lines` recent lines each.
 pub fn list(root: &Path, feed_lines: usize) -> Vec<Session> {
     let mut sessions = claude_list(root, feed_lines);
     sessions.extend(crate::codex::list(root, feed_lines));
+    sessions.extend(crate::local_agent::sessions(&crate::store::default_data_dir(), root, feed_lines));
     let panes = tmux_panes();
     for s in &mut sessions {
         s.pane = s.pid.and_then(|p| pane_for(p, &panes));
@@ -546,9 +547,9 @@ fn check_pane(pane_id: &str) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Type a message into a Claude session's tmux pane and press Enter, as one line prefixed
-/// `[Hot Swap]`. Refuses unless the pane is still running `claude`, so nothing ever lands in
-/// a plain shell.
+/// Type a message into a Claude (or Hot Swap local-agent) session's tmux pane and press Enter,
+/// as one line prefixed `[Hot Swap]`. Refuses unless the pane is still running one of them, so
+/// nothing ever lands in a plain shell.
 pub fn type_into(pane_id: &str, text: &str) -> std::io::Result<()> {
     check_pane(pane_id)?;
     let cmd = Command::new("tmux").args(["display-message", "-p", "-t", pane_id, "#{pane_current_command}\t#{pane_pid}\t#{window_index}.#{pane_index}"]).output()?;
@@ -557,7 +558,7 @@ pub fn type_into(pane_id: &str, text: &str) -> std::io::Result<()> {
     let (running, pane_pid, label) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(pane_id));
     // tmux names the foreground process group by its leader. Start runs `bash -c 'claude …;
     // exec $SHELL'`, where claude shares bash's group, so tmux says "bash": look in the group.
-    let ok = running == "claude" || pane_pid.parse().ok().is_some_and(|p| foreground_has(p, "claude"));
+    let ok = running == "claude" || pane_pid.parse().ok().is_some_and(|p| foreground_has(p, "claude") || foreground_local_agent(p));
     if !ok {
         return Err(std::io::Error::other(format!("pane {label} is running {running:?}, not claude")));
     }
@@ -601,6 +602,24 @@ fn foreground_has(pane_pid: u32, name: &str) -> bool {
 fn foreground_has(pane_pid: u32, name: &str) -> bool {
     let Some((_, fg)) = stat_groups(pane_pid).filter(|&(_, fg)| fg > 0) else { return false };
     Command::new("pgrep").args(["-g", &fg.to_string(), "-x", name]).output().is_ok_and(|o| o.status.success())
+}
+
+/// Whether `hotswap agent` (G7) is in the pane's foreground group. The app binary's name
+/// varies (hotswap, hotswap-web, the desktop app), so look for its `agent` argument instead.
+#[cfg(not(target_os = "macos"))]
+fn foreground_local_agent(pane_pid: u32) -> bool {
+    let Some((_, fg)) = stat_groups(pane_pid).filter(|&(_, fg)| fg > 0) else { return false };
+    let Ok(rd) = fs::read_dir("/proc") else { return false };
+    rd.flatten().filter_map(|e| e.file_name().to_str()?.parse::<u32>().ok()).any(|pid| {
+        stat_groups(pid).is_some_and(|(pg, _)| pg == fg)
+            && fs::read(format!("/proc/{pid}/cmdline")).is_ok_and(|c| c.split(|b| *b == 0).nth(1) == Some(b"agent".as_slice()))
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn foreground_local_agent(pane_pid: u32) -> bool {
+    let Some((_, fg)) = stat_groups(pane_pid).filter(|&(_, fg)| fg > 0) else { return false };
+    Command::new("pgrep").args(["-g", &fg.to_string(), "-f", " agent --name "]).output().is_ok_and(|o| o.status.success())
 }
 
 /// Bring a tmux pane to the front of its tmux session (switches window, then pane).

@@ -1323,6 +1323,17 @@ fn rename_id(line: &str, old: &str, new: &str) -> Option<String> {
     Some(format!("{}{new}{}", &line[..at], &line[at + old.len()..]))
 }
 
+/// Commit time (Unix seconds) of the latest commit touching anything outside `plan/`: the last
+/// real work commit (Accept's plan-only commits don't count). Done items ticked after it are
+/// not yet committed or deployed (D105). None outside a checkout or with no such commit.
+pub fn work_commit_time(dir: &Path) -> Option<i64> {
+    let o = std::process::Command::new("git").arg("-C").arg(dir).args(["log", "-1", "--format=%ct", "--", ".", ":(exclude)plan"]).env("GIT_OPTIONAL_LOCKS", "0").output().ok()?;
+    if !o.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&o.stdout).trim().parse().ok()
+}
+
 /// When each Done item was ticked (D29), as Unix seconds keyed `source#id`: the commit time of
 /// its line from `git blame` (Accept commits the plan line on its own, D19). A line not yet
 /// committed counts as now. Empty outside a git checkout. Editing a done line later moves it.
@@ -1462,6 +1473,12 @@ mod tests {
         let t = done_times(&dir, &read(&dir).items);
         assert_eq!(t.get("plan/PLAN.md#A1"), Some(&1700000000));
         assert!(t["plan/PLAN.md#A3"] > 1700000000, "uncommitted counts as now");
+        // Only plan/ has been committed so far: no work commit. Then one outside plan/.
+        assert_eq!(work_commit_time(&dir), None);
+        fs::write(dir.join("a.txt"), "x").unwrap();
+        g(&["add", "a.txt"], &[]);
+        g(&["commit", "-qm", "work"], &[("GIT_COMMITTER_DATE", "1700000500 +0000"), ("GIT_AUTHOR_DATE", "1700000500 +0000")]);
+        assert_eq!(work_commit_time(&dir), Some(1700000500));
     }
 
     fn tmp(name: &str) -> PathBuf {

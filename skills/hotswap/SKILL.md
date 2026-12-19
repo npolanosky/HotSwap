@@ -43,6 +43,10 @@ This handoff is what the user reads in **Review**, where they accept the run or 
 
 For a nonblocking action or research only the owner can do, check `{cli} todo list`, then use `{cli} todo add "Check the device label for the hardware revision" --item "plan/PLAN.md#A1"` with your own card key. Use `--phase "Exact heading"` instead to target a different phase. Without either, the running card or active phase supplies the group. Keep working. Use `ask` for decisions that need an answer. Keep sensitive details out of titles.
 
+## Linked cards
+
+A card can follow up earlier cards (a refinement, or a bug in finished work). The user makes follow-ups from the board; a run on one gets the earlier cards' log in its prompt. When your card directly continues or fixes a specific earlier card that isn't linked yet, link it: `{cli} link D19` (your running card follows D19; `--item ID` for another card, `--remove` to take it back). Link only direct relations, not cards that are merely similar. `{cli} links [--item ID]` lists them.
+
 ## Ask questions through Hot Swap
 
 ```

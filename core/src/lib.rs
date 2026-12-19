@@ -16,6 +16,8 @@ pub mod directory;
 pub mod inbox;
 pub mod integrations;
 pub mod limits;
+pub mod links;
+pub mod local_agent;
 pub mod models;
 pub mod ollama_prompt;
 pub mod pasted;

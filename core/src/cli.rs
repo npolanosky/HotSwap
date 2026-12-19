@@ -22,6 +22,13 @@ const USAGE: &str = "hotswap: post back to Hot Swap (the user's project board)
       Put a question on the board under \"Waiting on you\". The answer is sent to your session.
   hotswap questions
       This project's questions and their answers.
+  hotswap link EARLIER [--item ID] [--remove]
+      Link a card to an earlier card it directly follows up (e.g. D19), so the board shows the
+      chain and later runs get its context. --item defaults to your running card.
+  hotswap links [--item ID]
+      The project's linked cards (or one card's chain).
+  hotswap agent --model M [--host OLLAMA] [--mode default|auto|full] [--name N] PROMPT
+      Hot Swap's own agent on a local Ollama model: needs no Codex or Claude Code.
 
 Squad (several agents on one project, each in its own git worktree; the user reviews and merges):
   hotswap squad ticket JOB [TITLE] [--worker codex|claude] [--model M] [--item ID] [--file TICKET.md]
@@ -42,7 +49,11 @@ fn die(msg: &str) -> ! {
 /// If the process was started with a CLI command, run it and exit. Otherwise return.
 pub fn run_if_command() {
     let cmd = std::env::args().nth(1).unwrap_or_default();
-    if ["log", "ask", "questions", "todo", "chat", "squad", "--help", "help"].contains(&cmd.as_str()) {
+    // G7: Hot Swap's own agent loop for Ollama runs (its own options, so not through main()).
+    if cmd == "agent" {
+        exit(crate::local_agent::main(&std::env::args().skip(2).collect::<Vec<_>>()));
+    }
+    if ["log", "ask", "questions", "todo", "chat", "squad", "link", "links", "--help", "help"].contains(&cmd.as_str()) {
         main();
         exit(0);
     }
@@ -55,7 +66,7 @@ fn main() {
     while let Some(a) = args.next() {
         match a.strip_prefix("--") {
             Some("help") => return println!("{USAGE}"),
-            Some(k) if ["here", "wait"].contains(&k) => {
+            Some(k) if ["here", "wait", "remove"].contains(&k) => {
                 flags.insert(k.to_string(), String::from("1"));
             }
             Some(k) if ["tried", "outcome", "next", "item", "link", "project", "actor", "worker", "model", "file", "base", "job", "kind", "note", "lines", "phase"].contains(&k) => {
@@ -66,7 +77,7 @@ fn main() {
             None => words.push(a),
         }
     }
-    if !["log", "ask", "questions", "todo", "chat", "squad"].contains(&cmd.as_str()) {
+    if !["log", "ask", "questions", "todo", "chat", "squad", "link", "links"].contains(&cmd.as_str()) {
         return println!("{USAGE}");
     }
     let get = |k: &str| flags.get(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
@@ -84,13 +95,14 @@ fn main() {
 
     // Who's asking: Claude Code and Codex both put their session id in the environment.
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let (claude, codex) = (env("CLAUDE_CODE_SESSION_ID"), env("CODEX_THREAD_ID"));
-    let actor = get("actor").unwrap_or_else(|| if codex.is_some() { "codex" } else if claude.is_some() { "claude" } else { "me" }.into());
+    let (claude, codex, local) = (env("CLAUDE_CODE_SESSION_ID"), env("CODEX_THREAD_ID"), env("HOTSWAP_LOCAL_SESSION"));
+    let actor = get("actor").unwrap_or_else(|| if local.is_some() { "ollama" } else if codex.is_some() { "codex" } else if claude.is_some() { "claude" } else { "me" }.into());
     // An --actor name (a squad worker, say) still answers to the session it runs in.
     let session = match actor.as_str() {
         "claude" => claude,
         "codex" => codex,
-        _ => codex.or(claude),
+        "ollama" => local,
+        _ => local.or(codex).or(claude),
     };
 
     let pane = env("TMUX_PANE");
@@ -109,6 +121,14 @@ fn main() {
         return match result {
             Ok(msg) => println!("{msg}"),
             Err(e) => die(&e.to_string()),
+        };
+    }
+    if cmd == "link" || cmd == "links" {
+        let current = running(&store, &id).and_then(|a| a.item_id.clone());
+        let dir = root.join(&name);
+        return match link(store.dir(), &id, &dir, &actor, &cmd, &words, get("item").or(current), flags.contains_key("remove")) {
+            Ok(msg) => println!("{msg}"),
+            Err(e) => die(&e),
         };
     }
     if cmd == "squad" {
@@ -167,6 +187,43 @@ fn main() {
         Ok(msg) => println!("{msg}"),
         Err(e) => die(&e.to_string()),
     }
+}
+
+/// `hotswap link EARLIER` / `hotswap links` (D87). Short ids (`D19`) resolve against the plan.
+#[allow(clippy::too_many_arguments)]
+fn link(data: &std::path::Path, id: &str, dir: &std::path::Path, actor: &str, cmd: &str, words: &[String], item: Option<String>, remove: bool) -> Result<String, String> {
+    use crate::links::{self, Link};
+    let items = crate::records::read(dir).items;
+    let resolve = |k: &str| -> Result<String, String> {
+        let k = k.trim();
+        let hit = items.iter().find(|i| format!("{}#{}", i.source, i.id) == k || i.id == k || k.rsplit_once('#').is_some_and(|(_, s)| s == i.id));
+        match hit {
+            Some(i) => Ok(format!("{}#{}", i.source, i.id)),
+            None if k.contains('#') => Ok(k.to_string()), // a removed card: keep the key as given
+            None => Err(format!("no card {k} in this project's plan")),
+        }
+    };
+    let all: Vec<Link> = links::read(data).into_iter().filter(|l| l.project_id == id).collect();
+    if cmd == "links" {
+        let item = item.map(|k| resolve(&k)).transpose()?;
+        let title = |k: &str| items.iter().find(|i| format!("{}#{}", i.source, i.id) == k).map(|i| i.title.clone()).unwrap_or_else(|| "(not in the plan)".into());
+        let shown: Vec<String> = all.iter()
+            .filter(|l| item.as_deref().is_none_or(|k| l.child == k || l.parent == k))
+            .map(|l| format!("{} follows {}  ({} · {})\n  {}\n  {}", l.child, l.parent, l.actor, l.at, title(&l.child), title(&l.parent)))
+            .collect();
+        return Ok(if shown.is_empty() { "No linked cards.".into() } else { shown.join("\n") });
+    }
+    let parent = resolve(words.first().ok_or("give the earlier card: hotswap link D19 [--item D87]")?)?;
+    let child = resolve(&item.ok_or("no running card here: say which with --item ID")?)?;
+    if child == parent {
+        return Err("a card can't follow itself".into());
+    }
+    if !remove && links::ancestors(&all, id, &parent, 1000).contains(&child) {
+        return Err(format!("{parent} already follows {child}: that would make a loop"));
+    }
+    let l = Link { at: now_utc(), actor: actor.into(), project_id: id.into(), child: child.clone(), parent: parent.clone(), removed: remove };
+    links::append(data, &l).map_err(|e| e.to_string())?;
+    Ok(if remove { format!("Unlinked {child} from {parent}.") } else { format!("Linked: {child} follows {parent}.") })
 }
 
 /// Keep the active run's review as it is now, at its handoff (F7): best effort.

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { levels, fromGrid, adminPick, localModel, describe, DEFAULTS } from '../src/hierarchy.js';
+import { levels, fromGrid, deployActive, readyAdmin, adminPick, localModel, describe, DEFAULTS } from '../src/hierarchy.js';
 import { route, preview } from '../src/router.js';
 
 const list = (...ids) => ids.map(id => ({ id }));
@@ -25,6 +25,19 @@ test('admin work prefers local Ollama and falls back to the cloud when it has no
   assert.equal(adminPick({ admin: [['codex']] }, { available, models }).agent, 'codex');
   assert.equal(adminPick({ admin: [['codex']] }, { available: new Set(['claude']), models }), null);
   assert.equal(localModel(list('gpt-oss:120b-cloud', 'gemma:4b', 'llama:12b')), 'llama:12b');
+});
+
+test('admin work skips a listed model when inference fails and respects disabled providers', async () => {
+  const inventory = { available: new Set(['ollama', 'claude', 'codex']), models: { ollama: list('qwen:8b') } };
+  const pick = await readyAdmin({}, inventory, 'codex', async model => {
+    assert.equal(model, 'qwen:8b');
+    return false;
+  });
+  assert.equal(pick.agent, 'codex');
+  assert.equal(pick.localFailed, true);
+  assert.equal(await readyAdmin({ admin: [['ollama']] }, inventory, 'codex', async () => false), null);
+  assert.equal((await readyAdmin({}, inventory, 'codex', async () => true)).agent, 'ollama');
+  assert.equal((await readyAdmin({ admin: [['claude']] }, inventory, 'codex', assert.fail)).agent, 'claude');
 });
 
 function context(hierarchy) {
@@ -53,4 +66,14 @@ test('the router takes the first level that can start and balances within it', (
   assert.equal(route({ label: 'fix typo' }, null, null, off).agent, 'claude');
   assert.equal(route({ label: 'fix typo' }, { agent: 'codex' }, null, off).agent, 'codex');
   assert.equal(preview({ label: 'fix typo' }, null, null, off.models, off.hierarchy), 'tiny · haiku');
+});
+
+test('only the deploy pane or its active children extend the launch grace', () => {
+  const record = { pane: '%12', at: 100 };
+  const s = { pane: { id: '%12' }, status: 'idle' };
+  assert.equal(deployActive(record, [], 300), true);
+  assert.equal(deployActive(record, [s, { pane: { id: '%13' }, status: 'busy' }], 100000), false);
+  assert.equal(deployActive(record, [{ ...s, status: 'blocked' }], 100000), true);
+  assert.equal(deployActive(record, [{ ...s, subagents: { running: 1 } }], 100000), true);
+  assert.equal(deployActive(100, [s], 100000), false);
 });

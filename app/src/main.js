@@ -3,13 +3,15 @@
 import '@fontsource/audiowide/latin-400.css'; // the title's face, bundled with the app
 import { renderMarkdown, inline as inlineMd } from './markdown.js';
 import { schedulerRuns, schedulerView } from './scheduler.js';
-import { route, capacity, preview, selection, assigned, DEFAULT_MAX_ACTIVE } from './router.js';
-import { adminPick, hierarchyHtml, readRow, levels, describe, ROWS } from './hierarchy.js';
+import { chatView } from './chatview.js';
+import { route, capacity, preview, selection, assigned, waitReason, DEFAULT_MAX_ACTIVE } from './router.js';
+import { readyAdmin, deployActive, hierarchyHtml, readRow, levels, describe, ROWS } from './hierarchy.js';
 import { projectWaits, waitSignature } from './decisions.js';
 import { api } from './api.js';
 import { reassign } from './reassign.js';
+import { neighbours, tree as linkTree } from './links.js';
 import { stranded, target as failoverTarget, note as failoverNote } from './failover.js';
-import { showPane, mountPane, confirmPaneClose } from './pane.js';
+import { showPane, mountPane, confirmPaneClose, onPaneClosed } from './pane.js';
 import { wantMobile, renderMobileList, decorateKanban, setMobileBadge, mobileModal, initBackStack } from './mobile.js';
 import { initPhone, setPhone } from './phone.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
@@ -45,6 +47,7 @@ const state = {
   console: { queue: [], active: null, also: [] }, // also: runs going beside the active slot (D30)
   selected: null,       // card
   detail: null,         // { records, history } of the selected card
+  links: [],            // linked cards (D87): { project_id, child, parent } from get_links
   modal: false,         // kanban open for the selected card
   phaseFilter: 'active',
   settings: { theme: localStorage.getItem('hotswap.theme') ?? 'hotswap', sound: true },
@@ -60,6 +63,7 @@ const state = {
   focusKey: null,       // kanban card to keep focused across re-renders
   leftTab: 'agents',    // left panel tab: agents | overview | squad
   squad: null,          // the selected project's Squad: { id, tickets, events }
+  queueOpenOnly: localStorage.getItem('hotswap.queueOpenOnly') === '1', // queue list: open project only (D89)
   doneAsc: localStorage.getItem('hotswap.doneAsc') === '1',  // Done column oldest first (D29)
   expanded: new Set(),  // work-item cards opened to their full text (item keys)
   showHidden: false,
@@ -298,9 +302,11 @@ async function loadDetail(quiet = false) {
   const card = state.selected;
   if (!card) return;
   if (card.id.startsWith('tour:')) { state.detail = tourDetail(); renderAll(); return; } // sample project, nothing on disk
-  const detail = quiet ? await api.detail(card.id).catch(() => null) : await guard(api.detail(card.id));
+  const [detail, links] = await Promise.all([quiet ? api.detail(card.id).catch(() => null) : guard(api.detail(card.id)), api.getLinks().catch(() => state.links)]);
   if (!detail || state.selected?.id !== card.id) return;
-  if (quiet && JSON.stringify(detail) === JSON.stringify(state.detail)) return;
+  const sameLinks = JSON.stringify(links) === JSON.stringify(state.links);
+  state.links = links ?? [];
+  if (quiet && sameLinks && JSON.stringify(detail) === JSON.stringify(state.detail)) return;
   if (quiet && (drag || state.editing || state.adding || state.phaseEdit)) return;
   state.detail = detail;
   renderAll();
@@ -568,7 +574,7 @@ function editShelfGrid(card) {
 
 /** One work item as a card: headline, detail, blocked reason, its id in the top-right corner.
  *  Drag it to the console, a column or a phase tab. */
-function itemCard(item, { edit = false, ticket = null, kanban = false } = {}) {
+function itemCard(item, { edit = false, ticket = null, kanban = false, fresh = false } = {}) {
   const key = esc(itemKey(item));
   const id = isHashId(item.id) ? '' : item.id;
   const title = id && item.title.startsWith(id) ? item.title.slice(id.length).trim() : item.title;
@@ -583,18 +589,109 @@ function itemCard(item, { edit = false, ticket = null, kanban = false } = {}) {
   // Waiting for review: double-click reviews it in the console; no edit, no drag until decided.
   // The column it shows in: a merged (done) ticket leaves it to the plan line, so go by that.
   const inReview = kanban && columnOf(item, ticket) === 'Review';
-  return `<li tabindex="0" data-key="${key}" class="card st-${item.status}${open ? ' open' : ''}${id ? ' has-id' : ''}${inReview ? ' inreview' : ''}" aria-expanded="${open}" ${inReview ? `title="${ticket?.stage === 'review' ? 'Click to review this ticket' : 'Double-click to review it in the console'}"` : ''}>
+  return `<li tabindex="0" data-key="${key}" class="card st-${item.status}${open ? ' open' : ''}${id ? ' has-id' : ''}${inReview ? ' inreview' : ''}${fresh ? ' fresh' : ''}" ${fresh && !inReview ? 'title="Finished since the last commit"' : ''} aria-expanded="${open}" ${inReview ? `title="${ticket?.stage === 'review' ? 'Click to review this ticket' : 'Double-click to review it in the console'}"` : ''}>
     <div class="ch"><span class="hd">${inlineMd(head)}</span>${edit ? '<button class="small" data-edit-next title="Set your own next step (N)">✎</button>' : ''}${id ? `<span class="cid">${esc(id)}</span>` : ''}</div>
     ${rest && !cut ? `<div class="rest">${inlineMd(rest)}</div>` : ''}
     ${state.settings.auto_route && kanban && columnOf(item, ticket) === 'Ready' ? '<div class="small dim">Estimate · ' + esc(preview({ label: item.title }, prefOf(item), state.selected?.settings, state.models, state.settings.hierarchy)) + '</div>' : ''}
+    ${kanban ? linkBadge(item) : ''}
     ${prefOf(item)?.agent ? `<div class="small dim prefbadge">▸ ${esc(prefOf(item).agent)}${prefOf(item).model ? ` · ${esc(prefOf(item).model)}` : ''}</div>` : ''}
-    <div class="full">${rest ? detailHtml(rest) : ''}${prefOf(item)?.detail ? `<div class="md prefdetail">${renderMarkdown(prefOf(item).detail)}</div>` : ''}<div class="src">${esc(item.source)}:${item.line}${item.phase ? ` · ${esc(short(item.phase, 60))}` : ''}</div>${ticket && kanban && state.selected ? decideBox(ticket, state.selected) : ''}</div>
+    <div class="full">${rest ? detailHtml(rest) : ''}${prefOf(item)?.detail ? `<div class="md prefdetail">${renderMarkdown(prefOf(item).detail)}</div>` : ''}<div class="src">${esc(item.source)}:${item.line}${item.phase ? ` · ${esc(short(item.phase, 60))}` : ''}</div>${kanban && ['Done', 'Review'].includes(item.status) && !state.selected?.external ? `<button class="small followup" data-follow="${key}" title="New To do card that follows this one: its run starts with this card's work as context">↳ Follow up…</button>` : ''}${ticket && kanban && state.selected ? decideBox(ticket, state.selected) : ''}</div>
     ${kanban && orphaned(item, ticket) ? `<div class="note"><span class="tag bad">no agent</span> marked running, but no agent is working on it <button class="small" data-unstick="${key}" title="Put it back in To do">Back to To do</button></div>` : ''}
     ${item.status === 'Blocked' ? `<div class="note"><span class="tag bad">blocked</span>${item.note ? ` ${esc(item.note)}` : ''}</div>` : item.note ? `<div class="note">${esc(item.note)}</div>` : ''}
     ${kanban && columnOf(item, ticket) === 'Decisions' ? waitsFor(item).map(waitNotice).join('') : ''}
     ${kanban && state.selected ? questionsFor(item).map((q) => questionForm(q, true)).join('') : ''}
     ${ticket ? `<div class="squadtag"><span class="tag ${SQUAD_TAG[ticket.stage] ?? ''}">${esc(ticket.worker)} · ${esc(ticket.stage)}</span> <span class="dim">${esc(ticket.job)}</span>${ticket.stage === 'review' || ticket.stage === 'failed' ? ' <span class="dim reviewhint">· click to review</span>' : ''}</div>` : ''}
   </li>`;
+}
+
+// ---------- Linked cards (D87) ----------
+
+/** `D19` (or the title, for a hash id) of an item key in the open project. */
+function linkLabel(key) {
+  const it = itemByKey(key);
+  const id = key.split('#').pop();
+  if (!it) return id;
+  return isHashId(it.id) ? short(it.title, 30) : id;
+}
+
+/** On a card: one link is a chip that goes to the other card, plus the chain; more is a chain icon. */
+function linkBadge(item) {
+  const pid = state.selected?.id;
+  if (!pid || !state.links?.length) return '';
+  const key = itemKey(item);
+  const { parents, children } = neighbours(state.links, pid, key);
+  const n = parents.length + children.length;
+  if (!n) return '';
+  const chain = `<button class="small linkchip chain" data-chain="${esc(key)}" title="Linked cards: show the chain">🔗${n > 1 ? ` ${n}` : ''}</button>`;
+  if (n > 1) return `<div class="links">${chain}</div>`;
+  const [other, word, arrow] = parents.length ? [parents[0], 'Follows', '↰'] : [children[0], 'Followed up by', '↳'];
+  const t = itemByKey(other)?.title ?? 'a card no longer in the plan';
+  return `<div class="links"><button class="small linkchip" data-goto="${esc(other)}" title="${word} ${esc(short(t, 80))}: click to go to it">${arrow} ${esc(linkLabel(other))}</button>${chain}</div>`;
+}
+
+/** Show a card on the Board tab: its phase, opened, focused. */
+function goToCard(key) {
+  const it = itemByKey(key);
+  if (!it) { toast(`${key.split('#').pop()} is no longer in the plan`); return; }
+  state.modalTab = 'board';
+  const p = activePhase(state.detail?.records);
+  const f = state.phaseFilter;
+  if (f !== 'all' && it.phase !== (f === 'active' ? p?.name : f)) state.phaseFilter = 'all';
+  state.expanded.add(key);
+  state.focusKey = key;
+  renderModal();
+  const li = $('#modal')?.querySelector(`li.card[data-key="${CSS.escape(key)}"]`);
+  if (li) li.scrollIntoView({ block: 'center' }); else toast(`${linkLabel(key)} isn't in the shown cards (Done shows the latest 40)`);
+}
+
+/** A follow-up of a done or reviewed card: a To do card linked to it (the adder, prefilled). */
+function followUp(key) {
+  state.modalTab = 'board';
+  const it = itemByKey(key);
+  const p = activePhase(state.detail?.records);
+  // The new card lands in the phase on screen: keep the original's phase when it's a real one.
+  if (it?.phase && state.detail?.records?.phases?.some((x) => x.name === it.phase && !/\(archived\)/i.test(x.name)) && it.phase !== p?.name) state.phaseFilter = it.phase;
+  openAdder('Ready', key);
+}
+
+/** The flowchart of every card linked with `key`: a tree whose branches are the follow-ups made
+ *  from one card. Click a card to go to it. */
+function openChain(key) {
+  const pid = state.selected?.id;
+  if (!pid) return;
+  document.querySelector('dialog.chainView')?.remove();
+  const COL = Object.fromEntries(COLUMNS);
+  const node = (n, parent) => {
+    const it = itemByKey(n.key);
+    const id = n.key.split('#').pop();
+    const title = it ? (it.title.startsWith(id) ? it.title.slice(id.length).trim() : it.title) : 'no longer in the plan';
+    const st = it ? (COL[it.status] ?? it.status) : '';
+    return `<li><div class="cnode st-${it?.status ?? 'gone'}${n.key === key ? ' here' : ''}">
+        <button class="cgo" data-goto="${esc(n.key)}" title="${esc(it?.title ?? n.key)}"><span class="cid">${esc(isHashId(id) ? '' : id)}</span> <span>${esc(short(title, 70))}</span></button>
+        <div class="small dim">${esc(st)}${n.also.length ? ` · also follows ${n.also.map((a) => esc(linkLabel(a))).join(', ')}` : ''}${parent && !state.selected.external ? ` <button class="small cun" data-unlink="${esc(n.key)}|${esc(parent)}" title="Remove the link to ${esc(linkLabel(parent))}">unlink</button>` : ''}</div>
+      </div>${n.children.length ? `<ul>${n.children.map((c) => node(c, n.key)).join('')}</ul>` : ''}</li>`;
+  };
+  const dlg = document.createElement('dialog');
+  dlg.className = 'chainView';
+  const draw = () => {
+    const forest = linkTree(state.links, pid, key);
+    dlg.innerHTML = `<div class="row"><h3>Linked cards</h3><span class="dim small">earlier above, follow-ups below; a split is a branch</span><button class="icon" data-close title="Close (Esc)">✕</button></div>
+      <div class="chart"><ul class="ctree">${forest.map((n) => node(n, null)).join('')}</ul></div>`;
+  };
+  draw();
+  dlg.onclick = async (e) => {
+    if (e.target === dlg || e.target.closest('[data-close]')) { dlg.close(); return; }
+    const go = e.target.closest('[data-goto]');
+    if (go) { dlg.close(); goToCard(go.dataset.goto); return; }
+    const un = e.target.closest('[data-unlink]');
+    if (un) {
+      const [child, parent] = un.dataset.unlink.split('|');
+      try { await guard(api.linkItems(pid, child, parent, true)); state.links = await api.getLinks(); draw(); renderModal(); } catch { /* guard showed it */ }
+    }
+  };
+  dlg.onclose = () => dlg.remove();
+  document.body.append(dlg);
+  dlg.showModal();
 }
 
 // ---------- Squad (decision 0013) ----------
@@ -692,25 +789,43 @@ function strayAgents(squad) {
   return live.slice(Math.min(live.length, loose + tickets)).filter(s => s.status !== 'blocked');
 }
 
-/** D98: a Deploy started from the button is "running" for a short grace (its session takes a moment
- *  to show), then for as long as the project has a stray agent; the record is kept across reloads. */
+// Track the launched pane. Other idle agents can outlive a failed deploy.
 const deployRec = () => { try { return JSON.parse(localStorage.getItem('hotswap.deploys') || '{}'); } catch { return {}; } };
 function deployRunning(card) {
-  const at = deployRec()[card?.id];
-  if (!at) return false;
-  if (Date.now() - at < 90000 || (state.sessionsLoaded && strayAgents(squadOf(card)).length)) return true;
+  const rec = deployRec()[card?.id];
+  if (!rec) return false;
+  if (!state.sessionsLoaded || deployActive(rec, state.sessions, Date.now())) return true;
   const r = deployRec(); delete r[card.id]; localStorage.setItem('hotswap.deploys', JSON.stringify(r));
   return false;
 }
 
 function deployBtn(card) {
   const run = deployRunning(card);
-  return `<button class="act${run ? ' running' : ''}" data-act="deploy" ${run ? 'disabled' : ''} title="An agent commits the uncommitted work, then deploys the project the way its docs say, following the hotswap-deploy skill">${run ? '<span class="spin"></span>Deploying…' : 'Deploy'}</button>`;
+  // While deploying, the button opens the deploy's terminal and the X aborts it (G8).
+  const main = `<button class="act${run ? ' running' : ''}" data-act="deploy" title="${run ? 'Deploying: click to open its terminal' : 'An agent commits the uncommitted work, then deploys the project the way its docs say, following the hotswap-deploy skill'}">${run ? '<span class="spin"></span>Deploying…' : 'Deploy'}</button>`;
+  return run ? `${main}<button class="act" data-deploy-abort title="Abort the deploy and close its session">✕</button>` : main;
+}
+
+const deploySession = (card) => { const pane = deployRec()[card?.id]?.pane; return pane ? state.sessions.find((s) => s.pane?.id === pane) ?? null : null; };
+function viewDeploy(card) {
+  const s = deploySession(card);
+  if (s) openSessionPane(s.session_id, s.pane.id); else toast('The deploy session is still starting');
+}
+async function abortDeploy(card) {
+  const s = deploySession(card);
+  if (!s) { toast('The deploy session is still starting'); return; }
+  try {
+    if (!(await confirmPaneClose(s.pane.id, () => !!deploySession(card)))) return;
+    const r = deployRec(); delete r[card.id]; localStorage.setItem('hotswap.deploys', JSON.stringify(r));
+    toast('Deploy aborted');
+    if (state.modal) renderModal();
+    setTimeout(pollSessions, 1000);
+  } catch (err) { toast(String(err)); }
 }
 
 function strayCard(s, deploy) {
   const said = lastSaid(s);
-  return `<li class="card squadcard st-InProgress" data-stray="${esc(s.session_id)}" data-stray-pane="${esc(s.pane.id)}" title="A live agent with no plan card (a side task, or its card has moved on). Click to open its pane.">
+  return `<li class="card squadcard st-InProgress" data-stray="${esc(s.session_id)}" ${deploy ? 'data-deploy' : ''} data-stray-pane="${esc(s.pane.id)}" title="A live agent with no plan card (a side task, or its card has moved on). Click to open its pane.">
     <div class="ch"><span class="hd">${deploy ? '<span class="spin"></span>Deploy' : esc(s.name || s.session_id.slice(0, 8))}</span></div>
     ${said ? `<div class="rest">${esc(short(String(said.text ?? ''), 120))}</div>` : ''}
     <div class="squadtag"><span class="tag ${s.status === 'blocked' ? 'warn' : 'ok'}">${esc(s.agent)} · ${esc(statusWord(s))}</span> <span class="dim">no plan card</span></div>
@@ -1059,11 +1174,14 @@ function renderModalNow() {
       list = list.map((i, n) => [i, n]).sort(([a, x], [b, y]) => at(b) - at(a) || y - x).map(([i]) => i).slice(0, 40);
       if (state.doneAsc) list.reverse();
     }
+    // Done since the last real commit (D105): not yet committed or deployed.
+    const since = d?.work_commit_at;
+    const isFresh = (i) => status === 'Done' && since != null && (d?.done_at?.[itemKey(i)] ?? 0) > since;
     const canAdd = !locked && status === 'Ready' && target; // new cards start in To do (D42, D44)
     return `<div class="col drop" data-col="${status}">
       <h3>${label} <span class="n">${total + mine.length}</span>${status === 'Done' && total > 1 ? `<button class="small addcard" id="doneOrder" title="${state.doneAsc ? 'Oldest first: show newest first' : 'Newest first: show oldest first'} (by when each was ticked)">${state.doneAsc ? '↑' : '↓'}</button>` : ''}${canAdd ? `<button class="small addcard" data-add="${status}" title="New card in ${esc(label)}">＋</button>` : ''}</h3>
-      ${state.adding === status && canAdd ? `<form class="adder"><input type="text" placeholder="Title. Then details, a sentence each…" title="New card in ${esc(short(target.phase ?? target.source, 40))}: the first sentence is its title, each further sentence a bullet" maxlength="300" autocomplete="off" aria-label="New card title"></form>` : ''}
-      <ul class="items">${list.map((i) => itemCard(i, { ticket: ticketFor(squad, i), kanban: true })).join('')}${waiting.map(waitCard).join('')}${strays.map((s, i) => strayCard(s, i === 0 && deployRunning(card))).join('')}${(squad?.tickets ?? []).filter((tk) => !tk.item_id && (SQUAD_COLUMN[tk.stage] ?? (tk.worktree ? 'Done' : null)) === status).map(ticketCard).join('')}${ownerRows(mine, filter === 'all' || mine.some(t => !phases.some(x => x.name === t.phase)))}</ul>
+      ${state.adding === status && canAdd ? `<form class="adder">${state.addFollows ? `<div class="small follows">↳ follows ${esc(linkLabel(state.addFollows))} <button type="button" class="small" data-unfollow title="Make it a plain card">✕</button></div>` : ''}<input type="text" placeholder="Title. Then details, a sentence each…" title="New card in ${esc(short(target.phase ?? target.source, 40))}: the first sentence is its title, each further sentence a bullet" maxlength="300" autocomplete="off" aria-label="New card title"></form>` : ''}
+      <ul class="items">${list.map((i) => itemCard(i, { ticket: ticketFor(squad, i), kanban: true, fresh: isFresh(i) })).join('')}${waiting.map(waitCard).join('')}${strays.map(s => strayCard(s, deployRec()[card.id]?.pane === s.pane.id && deployRunning(card))).join('')}${(squad?.tickets ?? []).filter((tk) => !tk.item_id && (SQUAD_COLUMN[tk.stage] ?? (tk.worktree ? 'Done' : null)) === status).map(ticketCard).join('')}${ownerRows(mine, filter === 'all' || mine.some(t => !phases.some(x => x.name === t.phase)))}</ul>
       ${status === 'Done' && total > list.length ? `<div class="dim small">latest ${list.length} shown</div>` : ''}
     </div>`;
   };
@@ -1076,7 +1194,7 @@ function renderModalNow() {
         <button data-mtab="board" class="${state.modalTab === 'board' ? 'on' : ''}">Board</button>
         <button data-mtab="history" class="${state.modalTab === 'history' ? 'on' : ''}">History</button>
         <button data-mtab="agents" id="modalAgentsTab" class="${state.modalTab === 'agents' ? 'on' : ''}">Terminal</button>
-        ${card.settings?.commit_button ? '<button class="act" data-act="commit" title="An agent commits all the uncommitted work, following the hotswap-commit-all skill (never pushes)">Commit all</button>' : ''}${card.settings?.deploy_button ? deployBtn(card) : ''}
+        ${card.settings?.commit_button ? '<button class="act" data-act="commit" title="An agent commits all the uncommitted work, following the hotswap-commit-all skill (never pushes)">Commit all</button>' : ''}${card.settings?.deploy_button ? deployBtn(card) : ''}${locked ? '' : '<button class="act" data-qall title="Queue every To do item, then a lightweight agent orders them so tasks do not step on each other: what must run in sequence and what can run in parallel">Add all to queue</button>'}
       </nav>
       <button class="icon" id="mClose" title="Close (Esc)">✕</button>
     </div>
@@ -1111,7 +1229,7 @@ function renderModalNow() {
         ${d?.history.length ? `<ul class="log">${[...d.history].reverse().map((h) => {
           const failed = /^(fail|didn.?t|broke|no luck)/i.test(h.outcome);
           return `<li><div class="when">${esc(h.at.replace('T', ' ').slice(0, 16))} · ${esc(h.actor)}</div><div>${esc(h.tried)}</div>
-            ${h.outcome ? `<div class="out ${failed ? 'failed' : ''}">→ ${esc(h.outcome)}</div>` : ''}${h.next ? `<div class="body">Next: ${esc(h.next)}</div>` : ''}</li>`;
+            ${h.outcome ? `<div class="out ${failed ? 'failed' : ''}">→ ${esc(h.outcome)}</div>` : ''}${h.next ? `<div class="body">Next: ${esc(h.next)}</div>` : ''}${h.item_id && !locked && itemByKey(h.item_id) ? `<div class="histlink"><button class="small linkchip" data-chain="${esc(h.item_id)}" title="Show its card">${esc(linkLabel(h.item_id))}</button> <button class="small followup" data-follow="${esc(h.item_id)}" title="New To do card that follows this one: its run starts with this card's work as context">↳ Follow up…</button></div>` : ''}</li>`;
         }).join('')}</ul>` : '<div class="dim small">None yet.</div>'}
       </section>
       <section>
@@ -1148,25 +1266,38 @@ function renderModalNow() {
   m.querySelectorAll('[data-act]').forEach((b) => {
     b.onclick = async () => {
       const deploy = b.dataset.act === 'deploy';
+      if (deploy && deployRunning(card)) return viewDeploy(card);
       if (deploy && !confirm(`Commit the uncommitted work and deploy ${card.name}?`)) return;
-      if (deploy && deployRunning(card)) return;
       b.disabled = true;
       try {
-        // D85: admin work follows the scheduler hierarchy (local Ollama first by default) and
-        // falls back to the cloud only when Ollama doesn't answer.
         const prefer = card.settings?.agent || startPick().agent;
-        let pick = null;
-        try { pick = adminPick(state.settings.hierarchy, { ...await loadInventory(state.settings, true), ollamaModel: modelFor('ollama') }, prefer); } catch { /* inventory failed: the board's agent */ }
-        const { agent, model } = pick ?? { agent: prefer, model: '' };
-        toast(await guard(api.startSide({ project_id: card.id, agent, model: model || null, mode: modeFor(agent), objective: deploy
+        const inv = await guard(loadInventory(state.settings, true));
+        const pick = await guard(readyAdmin(state.settings.hierarchy, { ...inv, ollamaModel: modelFor('ollama') }, prefer, api.ollamaReady));
+        if (!pick) return toast('No enabled provider is ready for this task. Check the scheduler hierarchy and model server.');
+        const { agent, model } = pick;
+        const started = await guard(api.startSide({ project_id: card.id, agent, model: model || null, track: deploy, mode: modeFor(agent), objective: deploy
           ? 'Deploy this project: commit any uncommitted work first, then follow the hotswap-deploy skill (if you do not have it, read {deploy_skill}).'
-          : 'Commit all the uncommitted work in this project: follow the hotswap-commit-all skill (if you do not have it, read {commit_skill}). Do not push.' })));
-        if (deploy) { localStorage.setItem('hotswap.deploys', JSON.stringify({ ...deployRec(), [card.id]: Date.now() })); renderModal(); }
+          : 'Commit all the uncommitted work in this project: follow the hotswap-commit-all skill (if you do not have it, read {commit_skill}). Do not push.' }));
+        toast((pick.localFailed ? 'Ollama inference unavailable. ' : '') + (started.message ?? started));
+        if (deploy) {
+          const record = { pane: started.pane, at: Date.now() };
+          localStorage.setItem('hotswap.deploys', JSON.stringify({ ...deployRec(), [card.id]: record }));
+          renderModal();
+        }
         setTimeout(pollSessions, 2500);
       } catch { /* guard showed it */ }
-      if (!deploy) b.disabled = false;
+      finally { if (!deploy || !deployRunning(card)) b.disabled = false; }
     };
   });
+  m.querySelectorAll('[data-deploy-abort]').forEach((b) => { b.onclick = () => abortDeploy(card); });
+  // Right-click the running deploy's card: view its terminal or abort it (G8).
+  m.querySelectorAll('li[data-deploy]').forEach((li) => {
+    li.oncontextmenu = (e) => {
+      e.preventDefault();
+      openMenu('Deploy', [['view', 'View terminal'], ['abort', 'Abort deploy']], e.clientX, e.clientY, (cmd) => (cmd === 'abort' ? abortDeploy(card) : viewDeploy(card)));
+    };
+  });
+  m.querySelectorAll('[data-qall]').forEach((b) => { b.onclick = async () => { b.disabled = true; try { await queueAllOrdered(card); } finally { b.disabled = false; } }; });
   m.querySelectorAll('[data-add]').forEach((b) => { b.onclick = () => openAdder(b.dataset.add); });
   $('#doneOrder')?.addEventListener('click', () => {
     state.doneAsc = !state.doneAsc;
@@ -1210,6 +1341,7 @@ function renderModalNow() {
     input.oninput = () => { state.addDraft = input.value; };
     input.onkeydown = (e) => { if (e.key === 'Escape') { e.preventDefault(); closeAdder(); } };
     adder.onsubmit = (e) => { e.preventDefault(); addCard(state.adding, input.value, target, all); };
+    adder.querySelector('[data-unfollow]')?.addEventListener('click', () => { state.addFollows = null; renderModal(); });
   }
   m.querySelectorAll('[data-owner]').forEach(box => {
     box.onchange = async () => {
@@ -1541,8 +1673,8 @@ function addTarget(r, filter, p) {
   return last ? { phase: null, source: last.source } : null;
 }
 
-function openAdder(status) { state.adding = status; state.addDraft = ''; renderModal(); }
-function closeAdder() { if (!state.adding) return; state.adding = null; state.addDraft = ''; renderModal(); }
+function openAdder(status, follows = null) { state.adding = status; state.addDraft = ''; state.addFollows = follows; renderModal(); }
+function closeAdder() { if (!state.adding) return; state.adding = null; state.addDraft = ''; state.addFollows = null; renderModal(); }
 
 async function addCard(status, title, target, all) {
   const card = state.selected;
@@ -1550,8 +1682,9 @@ async function addCard(status, title, target, all) {
   if (!card || !target || !title) return;
   const expect = all.filter((i) => i.source === target.source && (i.phase ?? null) === target.phase).length;
   try {
-    const item = await api.addItem({ project_id: card.id, source: target.source, phase: target.phase, title, status, expect_items: expect });
-    state.adding = null; state.addDraft = '';
+    const follows = status === 'Ready' ? state.addFollows : null;
+    const item = await api.addItem({ project_id: card.id, source: target.source, phase: target.phase, title, status, expect_items: expect, follows });
+    state.adding = null; state.addDraft = ''; state.addFollows = null;
     state.focusKey = itemKey(item);
     toast(`Added ${short(item.title, 50)}  (${item.source})`);
   } catch (err) { toast(String(err)); return; }
@@ -1766,6 +1899,55 @@ function queueInsert(ref, index = state.console.queue.length) {
 
 function queueAdd(card, item = null) {
   if (queueInsert(makeRef(card, item))) toast(`Queued: ${card.name}`);
+}
+
+/** D59: queue every To do item of a project, then have a lightweight agent set their order.
+ *  The agent writes {"order":[["id",..],..]} (groups in sequence; each group can run in parallel)
+ *  to a file Hot Swap collects; the queue is only reordered, so a failed agent leaves plan order. */
+async function queueAllOrdered(card) {
+  const todo = items().filter((i) => columnOf(i, ticketFor(squadOf(card), i)) === 'Ready');
+  if (!todo.length) return toast('No To do items to queue');
+  const refs = todo.map((i) => makeRef(card, i));
+  const fresh = refs.filter((r) => !inConsole(r));
+  state.console.queue.push(...fresh);
+  if (fresh.length) await saveConsole();
+  toast(`Queued ${fresh.length} item${fresh.length === 1 ? '' : 's'}${fresh.length < todo.length ? `; ${todo.length - fresh.length} already in the console` : ''}`);
+  if (fresh.length < 2) return;
+  try {
+    const inv = await guard(loadInventory(state.settings, true));
+    const pick = await guard(readyAdmin(state.settings.hierarchy, { ...inv, ollamaModel: modelFor('ollama') }, card.settings?.agent || startPick().agent, api.ollamaReady));
+    if (!pick) return toast('No provider ready to order the queue; kept plan order.');
+    await api.takeQueueOrder(card.id); // drop a stale file
+    const list = todo.filter((i) => fresh.some((r) => r.item_id === itemKey(i))).map((i) => `- ${i.id}: ${i.title}`).join('\n');
+    await guard(api.startSide({ project_id: card.id, agent: pick.agent, model: pick.model || null, mode: modeFor(pick.agent),
+      objective: `Order these queued items so tasks do not step on each other. Read plan/PLAN.md and the code each item would touch (read only; change nothing, no log, no commit).\n${list}\nGroup them: items in one group touch separate files and can run in parallel with several agents; groups run in sequence (put prerequisites and items sharing files in earlier/later groups). Write JSON to {order_file}, e.g. {"order":[["D1","D2"],["D3"]],"why":"one line"}, using exactly the ids above, each once. Then stop.` }));
+    toast('Ordering the queue…');
+    for (let n = 0; n < 100; n++) {
+      await new Promise((r) => setTimeout(r, 3000));
+      const got = await api.takeQueueOrder(card.id);
+      if (got) return applyQueueOrder(card, got);
+    }
+    toast('Queue ordering timed out; kept plan order.');
+  } catch { /* guard showed it; the queue keeps plan order */ }
+}
+
+function applyQueueOrder(card, got) {
+  const groups = (got.order ?? []).map((g) => (Array.isArray(g) ? g : [g]).map(String));
+  const rank = new Map();
+  groups.forEach((g, gi) => g.forEach((id) => { if (!rank.has(id)) rank.set(id, gi); }));
+  const mine = (r) => r.project_id === card.id && r.item_id && !r.run;
+  const idOf = (r) => (itemByKey(r.item_id)?.id ?? r.item_id.split('#').pop());
+  const slots = [], list = [];
+  state.console.queue.forEach((r, i) => { if (mine(r) && rank.has(idOf(r))) { slots.push(i); list.push(r); } });
+  if (list.length < 2) return toast('Ordering finished; nothing to reorder.');
+  list.sort((a, b) => rank.get(idOf(a)) - rank.get(idOf(b)));
+  // H2: a group of 2+ is a parallel group; the scheduler may run its members at once.
+  const stamp = Date.now().toString(36), size = new Map();
+  list.forEach((r) => size.set(rank.get(idOf(r)), (size.get(rank.get(idOf(r))) ?? 0) + 1));
+  list.forEach((r) => { const g = rank.get(idOf(r)); if (size.get(g) > 1) r.par = `${stamp}.${g}`; else delete r.par; });
+  slots.forEach((i, n) => { state.console.queue[i] = list[n]; });
+  saveConsole();
+  toast(`Queue ordered: ${groups.map((g) => g.length > 1 ? `[${g.join(' ∥ ')}]` : g[0]).join(' → ')}${got.why ? ' · ' + got.why : ''}`);
 }
 
 /** Put a ref in the active slot, taking it out of the queue if it's there. */
@@ -2003,7 +2185,7 @@ function drawConsole() {
     const rs = runState(active);
     const run = rs?.run;
     const runSession = rs?.session;
-    const here = run ? null : liveHere(active.project_id);
+    const here = run ? null : idleHere(active.project_id);
     state.runSig = runSig(rs);
     // The card's own agent / model first, then the project's, then your last pick.
     const saved = selection(prefOfRef(active), state.cards.get(active.project_id)?.settings, state.settings, startPick().agent);
@@ -2143,16 +2325,31 @@ function drawConsole() {
 
   const lb = $('#leftStart button[type=submit]');
   if (lb) lb.disabled = false;
-  $('#queue').innerHTML = queue.length
-    ? queue.map((r, i) => `<li data-qi="${i}" class="${sel.some((x) => sameRef(x, r)) ? 'sel' : ''}" title="Click to select; select two or more to run them together">
+  // D89: optionally show only the open project's rows; indexes stay those of the full queue.
+  const scope = $('#queueScope');
+  const openId = state.selected?.id ?? null;
+  const only = state.queueOpenOnly;
+  if (scope) {
+    scope.textContent = only ? 'Open project' : 'All projects';
+    scope.title = only ? 'Showing the open project\'s queue: click for all projects' : 'Showing every project: click for the open project only';
+    scope.classList.toggle('on', only);
+  }
+  const vis = queue.map((r, i) => i).filter((i) => !only || queue[i].project_id === openId);
+  $('#queue').innerHTML = vis.length
+    ? vis.map((i, n) => { const r = queue[i]; return `<li data-qi="${i}" class="${sel.some((x) => sameRef(x, r)) ? 'sel' : ''}" title="Click to select; select two or more to run them together">
         <span class="t"><span class="proj">${esc(nameOf(r.project_id))}</span> ${esc(r.label)}<small class="route dim" style="display:block"></small></span>
-        <button class="small" data-act="up" data-i="${i}" ${i === 0 ? 'disabled' : ''} title="Move up">↑</button>
-        <button class="small" data-act="down" data-i="${i}" ${i === queue.length - 1 ? 'disabled' : ''} title="Move down">↓</button>
+        <button class="small" data-act="up" data-i="${i}" ${n === 0 ? 'disabled' : ''} title="Move up">↑</button>
+        <button class="small" data-act="down" data-i="${i}" ${n === vis.length - 1 ? 'disabled' : ''} title="Move down">↓</button>
         <button class="small" data-act="dock" data-i="${i}" title="Dock in the active slot">▸</button>
         <button class="small" data-act="drop" data-i="${i}" title="Remove">✕</button>
-      </li>`).join('')
-    : '<li class="empty">Empty</li>';
+      </li>`; }).join('')
+    : `<li class="empty">${only && queue.length ? 'Nothing queued for this project' : 'Empty'}</li>`;
 
+  if (scope) scope.onclick = () => {
+    state.queueOpenOnly = !state.queueOpenOnly;
+    localStorage.setItem('hotswap.queueOpenOnly', state.queueOpenOnly ? '1' : '0');
+    renderConsole();
+  };
   $('#queue').querySelectorAll('li[data-qi]').forEach((li) => {
     li.onclick = (e) => {
       if (e.target.closest('button') || performance.now() < suppressClickUntil) return;
@@ -2162,8 +2359,9 @@ function drawConsole() {
   $('#queue').querySelectorAll('button[data-act]').forEach((b) => {
     b.onclick = () => {
       const i = +b.dataset.i, q = state.console.queue;
-      if (b.dataset.act === 'up') [q[i - 1], q[i]] = [q[i], q[i - 1]];
-      if (b.dataset.act === 'down') [q[i + 1], q[i]] = [q[i], q[i + 1]];
+      const at = vis.indexOf(i);   // swap with the neighbouring visible row
+      if (b.dataset.act === 'up' && at > 0) { const j = vis[at - 1]; [q[j], q[i]] = [q[i], q[j]]; }
+      if (b.dataset.act === 'down' && at < vis.length - 1) { const j = vis[at + 1]; [q[j], q[i]] = [q[i], q[j]]; }
       if (b.dataset.act === 'drop') q.splice(i, 1);
       if (b.dataset.act === 'dock') { const [ref] = q.splice(i, 1); dock(ref); return; }
       saveConsole();
@@ -2467,6 +2665,16 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('[data-edit-next]')) { editNext(); return; }
   const stray = e.target.closest('[data-stray]');
   if (stray) { openSessionPane(stray.dataset.stray, stray.dataset.strayPane); return; }
+  const lk = e.target.closest('[data-goto], [data-chain], [data-follow]');
+  if (lk && !lk.closest('dialog.chainView')) {
+    if (lk.dataset.goto) goToCard(lk.dataset.goto);
+    else if (lk.dataset.chain) {
+      const { parents, children } = neighbours(state.links, state.selected?.id, lk.dataset.chain);
+      (parents.length + children.length ? openChain : goToCard)(lk.dataset.chain); // a history entry of an unlinked card: just show it
+    }
+    else followUp(lk.dataset.follow);
+    return;
+  }
   const unstick = e.target.closest('[data-unstick]');
   if (unstick) { const it = itemByKey(unstick.dataset.unstick); if (it) changeStatus(it, 'Ready'); return; }
   if (e.target.closest('[data-open]')) openModal();
@@ -2735,7 +2943,8 @@ async function loadInventory(settings, fresh = false) {
     const available = new Set(deps.deps.filter(d => d.path).map(d => d.id));
     available.delete('ollama');
     if (!available.has('tmux')) available.delete('codex');
-    if (available.has('tmux') && (available.has('codex') || available.has('claude'))) available.add('ollama');
+    // G7: Hot Swap's own loop drives Ollama, so it needs only tmux (and a model, checked by the router).
+    if (available.has('tmux')) available.add('ollama');
     inventory = { models, available, host: settings.ollama_host };
     inventoryAt = Date.now();
   }
@@ -2829,22 +3038,44 @@ async function dispatchQueue() {
     // An explicitly assigned task can run beside another model in this project.
     // Leave unassigned work serial within the project, including during startup.
     const projectBusy = names.has(card?.name) || occupied.has(ref.project_id);
+    // H2: same-project runs may overlap when they all share this item's parallel group, nothing
+    // earlier in the queue belongs to another group, and no usage hold is active.
+    const mineRuns = [active, ...snapshot.also].filter((a, i) => a?.run && a.project_id === ref.project_id && !snapshot.handed_off.includes(i));
+    const overlap = !!ref.par && !limits.holds.length && mineRuns.length > 0 && mineRuns.every((a) => a.par === ref.par) &&
+      !queue.slice(0, index).some((r) => r.project_id === ref.project_id && !r.run && r.par !== ref.par);
     const waiting = !card || ref.squad || questions.has(ref.project_id) || retryAfter.has(prefKey(ref.project_id, ref.item_id)) ||
-      (!pick.pinned && projectBusy && !(quiet && active.project_id === ref.project_id && !names.has(card.name)));
+      (!pick.pinned && projectBusy && !overlap && !(quiet && active.project_id === ref.project_id && !names.has(card.name)));
+    // H1: say what it waits for, and the agent/model it would get once its project is free
+    // (planned without this project's own runs, which would otherwise block their provider).
+    const retryAt = retryAfter.get(prefKey(ref.project_id, ref.item_id));
+    const why = waiting ? waitReason(ref, { card, squad: ref.squad, question: questions.has(ref.project_id),
+      retryMs: retryAt != null ? retryAt - Date.now() : null, runs: [active, ...snapshot.also].filter((a, i) => !snapshot.handed_off.includes(i)),
+      sessions: state.sessions.filter((s) => ['busy', 'blocked'].includes(s.status) && card && (s.project === card.name || s.working_in === card.name)),
+      ahead: queue.slice(0, index).filter((r) => r.project_id === ref.project_id) }) : null;
+    let plan = pick;
+    if (why && card && !ref.squad && projectBusy) {
+      const free = capacity(snapshot, state.sessions, limits, Date.now(), { id: card.id, name: card.name });
+      const later = { ...ctx, ...free };
+      plan = settings.auto_route ? route(ref, pref, card.settings, later) : assigned(pref, card.settings, settings, fallback, later);
+      // Manual routing names its assigned agent even while that agent is busy elsewhere.
+      if (!settings.auto_route && !plan.agent && !plan.full) plan = selection(pref, card.settings, settings, fallback);
+    }
     // D110: no agent for it while the limit guard holds one: say so, with the reset.
     const lim = !waiting && !pick.full && !pick.agent && limits.holds.length ? limits.holds.reduce((a, h) => h.until < a.until ? h : a) : null;
     const limText = lim ? `limit guard: ${AGENT_NAMES[lim.agent] ?? lim.agent} held until ${clock(lim.until)}` : '';
-    const hold = retryAfter.has(prefKey(ref.project_id, ref.item_id)) ? 'Retry delay'
-      : waiting ? 'Project or task unavailable' : pick.full ? `Agent cap reached (${running.size} running)`
+    const hold = why ? why.hold : pick.full ? `Agent cap reached (${running.size} running)`
       : lim ? `Held by the limit guard until ${clock(lim.until)}`
       : !pick.agent ? 'No eligible agent has capacity' : '';
     if (hold) holds.add(hold);
     const hint = $('#queue [data-qi="' + index + '"] .route');
     if (hint) {
+      const planned = plan.agent ? plan.agent + ' / ' + (plan.model || 'default') : plan.full ? 'agent cap reached' : 'no agent free yet';
       hint.textContent = (pick.tier ? pick.tier + ' · ' : '') + (pick.pinned ? 'pinned · ' : '') +
-        (waiting ? 'waiting for project' : pick.full ? `waiting · ${running.size} agents running` : pick.agent ? pick.agent + ' / ' + (pick.model || 'default') : limText || 'waiting for capacity');
+        (why ? `${why.text} · plan: ${planned}` : pick.full ? `waiting · ${running.size} agents running` : pick.agent ? pick.agent + ' / ' + (pick.model || 'default') : limText || 'waiting for capacity');
       hint.classList.toggle('limit-held', !!limText);
-      hint.title = limText ? 'Held while the limit guard waits for the usage limit to reset' : '';
+      hint.classList.toggle('waits', !!why);
+      hint.title = limText ? 'Held while the limit guard waits for the usage limit to reset'
+        : why ? `Waiting: ${why.long ?? why.text}. Planned pick when it starts: ${planned} (rechecked at start against usage and free agents).` : '';
     }
     if (!next && !waiting && pick.agent) next = { index, pick, pref, card };
   }
@@ -2950,7 +3181,7 @@ async function pollSessionsOnce() {
     // Redraw only when something shown changed, so a half-typed note survives the refresh.
     if (runSig(rs) !== state.runSig) renderConsole();
   } else if (state.console.active) {
-    const h = liveHere(state.console.active.project_id);
+    const h = idleHere(state.console.active.project_id);
     const sig = h && `${h.session_id}:${h.status}`;
     if (sig !== state.hereSig) { state.hereSig = sig; renderConsole(); }
   }
@@ -2975,6 +3206,17 @@ function liveHere(projectId) {
   return [...state.sessions]
     .filter((s) => s.pane && ['busy', 'idle', 'blocked'].includes(s.status) && workingIn(s) === name)
     .sort((a, b) => (RANK[b.status] ?? 0) - (RANK[a.status] ?? 0))[0] ?? null;
+}
+
+// A new card cannot interrupt another card or be delivered as a tool result.
+function idleHere(projectId) {
+  const name = nameOf(projectId);
+  const { active, also = [], handed_off = [] } = state.console;
+  return state.sessions.find(s => s.pane && s.kind === 'interactive' && s.status === 'idle'
+    && !s.needs && !s.subagents?.running && !s.subagents?.idle && workingIn(s) === name
+    && !state.limits?.paused.some(p => p.session_id === s.session_id)
+    && !s.messages?.some(m => !m.delivered_at)
+    && ![active, ...also].some((a, i) => a?.run?.pane === s.pane.id && !handed_off.includes(i))) ?? null;
 }
 
 const runSig = (rs) => rs && JSON.stringify([rs.session?.status, rs.ready, state.review?.handoffs.length, state.review?.commits.length, state.review?.changes.length]);
@@ -3167,6 +3409,33 @@ function renderShell(el, card, ended = []) {
 // A shell view that ended (you typed exit, or its window closed): find or open the project's
 // shell again and reconnect (F6).
 const closingPanes = new Set();
+
+/** A run's pane was closed by hand (G5). Without a handoff the run is dead: free its slot and
+ *  mark the card Blocked with a reason, so it shows up needing attention instead of sitting in
+ *  Running. A run that already logged its handoff stays for review. */
+async function releaseClosedRun(pane) {
+  const c = await api.getConsole();
+  const runs = [c.active, ...(c.also ?? [])];
+  const i = runs.findIndex((r) => r?.run?.pane === pane);
+  if (i < 0 || c.handed_off?.includes(i) || runs[i].squad) return;
+  const ref = runs[i];
+  const [source, id] = (ref.item_id ?? '').split('#');
+  if (id) {
+    const { records } = await api.detail(ref.project_id);
+    const item = records.items.find((x) => x.source === source && x.id === id);
+    if (item?.status === 'InProgress') {
+      await api.setItemStatus({ project_id: ref.project_id, source, item_id: id, line: item.line, status: 'Blocked', note: 'agent pane closed before a handoff', reopened: false });
+    }
+  }
+  const drop = (r) => !sameRef(r, ref);
+  state.console = { ...state.console, queue: c.queue, active: runs[0]?.run?.pane === pane ? null : c.active, also: (c.also ?? []).filter(drop), dispatches: c.dispatches };
+  if (!state.console.active) promoteRun();
+  await saveConsole();
+  toast(`${nameOf(ref.project_id)} ${id ?? ''}: pane closed with no handoff, card marked blocked`);
+  if (state.selected?.id === ref.project_id) await loadDetail();
+  loadBoard();
+}
+onPaneClosed(releaseClosedRun);
 onViewEnd((pane) => {
   const id = Object.keys(state.shellPanes ?? {}).find((k) => state.shellPanes[k] === pane);
   if (!id || closingPanes.has(pane)) return;
@@ -4057,6 +4326,9 @@ function renderSettings() {
         <button class="small" id="ollamaReset" ${state.settings.ollama_host ? '' : 'disabled'}>Local</button></div>
       <div class="small" id="ollamaResult" aria-live="polite"></div>
       <div class="dim small">Where Ollama runs: an address like <span class="mono">192.168.1.5</span>, <span class="mono">gpu-box:11434</span> or a full URL. A bare address uses port 11434; a URL keeps its own (<span class="mono">https://…</span> is 443). The model list and Ollama runs use it. Leave empty for this machine.</div>
+      <div class="row"><span class="small">Ollama runs with</span>
+        <select id="ollamaHarness" class="small" aria-label="What drives Ollama runs">${[['', 'Hot Swap (built in)'], ['codex', 'Codex'], ['claude', 'Claude Code']].map(([v, l]) => `<option value="${v}" ${(state.settings.ollama_harness ?? '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
+      <div class="dim small">Hot Swap's own agent talks to Ollama directly, so local runs keep working when Codex or Claude is missing, signed out or rate limited. Codex and Claude Code are stronger agents but need to be installed (a missing one falls back to Hot Swap's).</div>
       <h3>Agent skill</h3>
       ${(() => {
         const k = state.skill;
@@ -4183,6 +4455,7 @@ function renderSettings() {
   $('#ollamaSave')?.addEventListener('click', () => setOllama($('#ollamaHost').value.trim()));
   $('#ollamaHost')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') setOllama(e.target.value.trim()); });
   $('#ollamaReset')?.addEventListener('click', () => setOllama(''));
+  $('#ollamaHarness')?.addEventListener('change', (e) => { state.settings.ollama_harness = e.target.value || null; saveSettings(); });
   $('#ollamaTest')?.addEventListener('click', async (e) => {
     const out = $('#ollamaResult'), btn = e.target;
     btn.disabled = true;
@@ -4499,6 +4772,11 @@ const scheduler = schedulerView({
   runs: () => schedulerRuns(state.console, state.sessions), openPane: openSessionPane, escape: esc,
   hierarchy: () => ROWS.map(([row, label]) => ({ label, order: describe(levels(state.settings.hierarchy, row)) })),
   editHierarchy: () => { openSettings('general'); $('#hierarchyHead')?.scrollIntoView({ block: 'start' }); },
+});
+
+chatView({
+  button: $('#chatBtn'), escape: esc, load: (id) => api.chatHistory(id),
+  project: () => (state.selected ? { id: state.selected.id, name: state.selected.name } : null),
 });
 
 // The phone app (F1, phone.js) reads this state and acts through these, so the queue runner,
