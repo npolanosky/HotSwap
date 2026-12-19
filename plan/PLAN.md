@@ -149,7 +149,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D113 check why ollama wasn't working earlier. it was giving a 502 even though the test in settings said it was working.
 - [x] D114 when writing a card, pressing tab should switch from entering title to the add description/model screen
 - [x] D115 double clicking a completed card should bring up it's history
-- [ ] (review) D116 in the drop-down status page from the top bar, report total number of connected computers (online and offline), RAM, and VRAM in the herd.
+- [x] D116 in the drop-down status page from the top bar, report total number of connected computers (online and offline), RAM, and VRAM in the herd.
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
