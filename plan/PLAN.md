@@ -100,7 +100,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D62 run a lightweight 'classifier' agent on any queued tasks so that we can add an auto-router as an option
 - [x] D63 add an "unstick" button in the settings to have a lightweight agent check on any open sessions and see how progress is going, if anything is idle/orphaned/stuck and attempt to unstick or reconcile it
 - [x] D65 Allow agents to create to-do items for things only the project owner can do or research; These are separate from decision items. Should show up towards the bottom of the todo list in the appropriate phase group, with a horizontal separator to demarcate user vs agent todos
-- [ ] D66 add multi-user support
+- [x] D66 add multi-user support
 - [x] D67 When clicking a specific pane linked from a session, pane should open as an expanded/fullscreen window or a virtual terminal (showing contents of that tmux session but in a web console that's easy to read and just showing requested session)
 - [x] D69 tmux pane pages sometimes seem to show multiple copies of the same thing at once. figure out why it's working like this and adjust tmux settings or make adjustments to hotswap to make sure terminal page stays as clean and clutter free as possible.
 - [x] D70 If an agent is waiting on me always place it in Decisions
