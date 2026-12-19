@@ -94,7 +94,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D56 add toggle next to Limit Guard info in usage bar
 - [x] D57 claude usage bar sometimes fails to read and shows 100% when it's actually in an error state
 - [x] D58 Tasks sometimes do not respect their provider and model. Queued tasks do not autostart, even if they are for a model that's not currently active and there's a free session or a session could be created
-- [ ] D59 add button next to deploy for "add all to queue". This should run a lightweight agent to set the order of operations so tasks do not step on each other, including what needs to run in sequence and what can run in parallel with several agents.
+- [x] D59 add button next to deploy for "add all to queue". This should run a lightweight agent to set the order of operations so tasks do not step on each other, including what needs to run in sequence and what can run in parallel with several agents.
 - [x] D60 add a simple IRC server so agents working on project can talk with each other and work out shared problems or deconflict when changes may touch the same files. There should be one channel per project.
 - [x] D61 add "working" indictor in top bar for each provider. I want to easily see what's idle, running, or errored
 - [x] D62 run a lightweight 'classifier' agent on any queued tasks so that we can add an auto-router as an option
