@@ -541,6 +541,16 @@ export class Board {
     this.invalidate(true);
   }
 
+  setGroupSizing(fitVisible) {
+    if (this.racks.fitVisible === fitVisible) return;
+    this.racks.fitVisible = fitVisible;
+    if (!this.racks.active()) return;
+    this.racks.sync({ instant: true, resize: true });
+    // History contains absolute slot poses for the previous size.
+    this.undoStack = []; this.redoStack = []; this.rest = null;
+    this.invalidate(true);
+  }
+
   /** Groups shape the layout (not hidden by the `none` style, nor in the sandbox's lack of them). */
   grouping() {
     return this.groupStyle !== 'none' && this.zones.nodes.size > 0;
@@ -1047,7 +1057,7 @@ export class Board {
       c.body.castShadow = m;
       c.match = m;
     }
-    this.racks.sync(); // hidden carts leave their racks, shown ones go back
+    this.racks.sync({ resize: true }); // hidden carts leave their racks, shown ones go back
     this.invalidate(true);
     this.h.onCount?.({ total: this.carts.size, shown, matched });
   }

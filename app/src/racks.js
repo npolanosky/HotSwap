@@ -55,6 +55,7 @@ export class GroupRacks {
     this.items = new Map();  // top-level group key → { node, rack, holder, mat, body, pos, goal, lift, ... }
     this.on = true;
     this.model = 'racks';
+    this.fitVisible = true;
     this.firstLayout = true;
     this.theme = { table: '#1b1f26', accent: '#6fd3c4' };
     this.needSync = false;
@@ -158,10 +159,17 @@ export class GroupRacks {
   /** Bring racks, slots and racked carts up to date with the groups, carts and filter.
    *  Carts new to the board are judged once: racked if their pose is over their rack (or the
    *  rack is new), loose otherwise. `instant`: seat carts at once instead of flying them in. */
-  sync({ instant = false } = {}) {
+  sync({ instant = false, resize = false } = {}) {
     this.needSync = false;
     const b = this.b, carts = [...b.carts.values()];
     const on = this.active();
+    for (const c of carts) {
+      if (c.group.visible || !c.slot) continue;
+      c.slot = null;
+      c.slide = null;
+      // A cart filtered out mid-flight must not follow a slot now assigned to someone else.
+      if (c.mode === 'slot') b.plant(c, 0, 0, { pos: c.group.position, quat: c.group.quaternion });
+    }
     for (const [key, it] of this.items) {
       const n = on && this.nodes.get(key);
       if (n && !n.parent && this.shown(n)) continue;
@@ -175,8 +183,15 @@ export class GroupRacks {
       this.items.delete(key);
     }
     if (on) {
-      for (const n of this.nodes.values()) if (!n.parent && this.shown(n)) this.syncOne(n, carts, instant);
-      if (this.firstLayout && this.items.size) {
+      let grew = false;
+      for (const n of this.nodes.values()) {
+        if (n.parent || !this.shown(n)) continue;
+        const before = this.items.get(n.key)?.rack?.size;
+        this.syncOne(n, carts, instant);
+        const after = this.items.get(n.key).rack.size;
+        grew ||= resize && (!before || after.w > before.w || after.d > before.d);
+      }
+      if (this.items.size && (this.firstLayout || grew)) {
         this.firstLayout = false;
         this.makeRoom();
       }
@@ -187,23 +202,34 @@ export class GroupRacks {
 
   syncOne(n, carts, instant) {
     const b = this.b;
-    const tiers = [n, ...n.kids.filter((k) => this.shown(k)).sort((x, y) => byName(x.key, y.key))];
-    const keys = tiers.map((t) => t.key);
-    const all = carts.filter((c) => keys.includes(c.card.parent));
-    const mem = all.filter((c) => c.group.visible); // hidden ones keep their place in or out, but no slot
+    const kids = [...n.kids].sort((x, y) => byName(x.key, y.key));
+    const fullTiers = [n, ...kids];
+    const tiers = this.fitVisible ? [n, ...kids.filter((t) => this.shown(t))] : fullTiers;
+    const all = carts.filter((c) => fullTiers.some((t) => t.key === c.card.parent));
+    const mem = all.filter((c) => c.group.visible);
     let it = this.items.get(n.key);
     const created = !it;
     if (created) this.items.set(n.key, it = this.create(n));
     it.node = n;
-    const cols = n.card.layout?.cols || 0;
+    const fullCols = n.card.layout?.cols || 0;
     const pending = all.filter((c) => c.rackNew);
     if (pending.length) {
       // As if every member were in (hidden ones too: their slots may have been shown when saved).
-      if (!it.rack) this.build(it, tiers, tiers.map(t => this.cellsFor(t, all.filter(c => c.card.parent === t.key), cols).length), cols);
+      if (!it.rack) this.build(it, fullTiers, fullTiers.map(t => this.cellsFor(t, all.filter(c => c.card.parent === t.key), fullCols).length), fullCols);
       for (const c of pending) c.racked = it.fresh || !c.hasPos || (!it.fall && c.card.racked) || this.inside(it, c.pbody.position.x, c.pbody.position.z);
     }
-    // Each tier's cells, row by row: the saved order (D22) or name order, with empty cells.
-    const rows = tiers.map((t, i) => this.cellsFor(t, mem.filter((c) => c.racked && c.card.parent === keys[i]), cols));
+    // Keep the full cell indices so a drop in a compact tier can edit the saved order.
+    const fullCells = tiers.map((t) => this.cellsFor(t, all.filter((c) => c.racked && c.card.parent === t.key), fullCols));
+    let compact = tiers.length < fullTiers.length;
+    const indices = fullCells.map((cells, tier) => {
+      const filtered = this.fitVisible && cells.some((cell) => cell.some((c) => !c.group.visible));
+      compact ||= filtered;
+      const node = tiers[tier];
+      const held = all.find((c) => c.mode === 'held' && c.card.parent === node.key && c.fromSlot);
+      const heldCell = held && node.card.layout?.order?.findIndex((name) => name?.split('\t').includes(held.card.name));
+      return cells.map((_, i) => i).filter((i) => !filtered || i === heldCell || cells[i].some((c) => c.group.visible));
+    });
+    const rows = indices.map((row, tier) => row.map((i) => fullCells[tier][i].filter((c) => c.group.visible)));
     let counts = rows.map((r) => r.length);
     // A member in the hand keeps its slot's room: lifting one out of the fullest row would
     // otherwise narrow the rack and reflow it into fewer rows until it's put back.
@@ -211,8 +237,12 @@ export class GroupRacks {
       counts = counts.map((n, i) => Math.max(n, it.counts[i]));
       rows.forEach((r, i) => { while (r.length < counts[i]) r.push([]); });
     }
+    const cols = compact && fullCols ? Math.min(fullCols, Math.max(1, ...counts)) : fullCols;
+    it.fullCells = fullCells;
+    it.cellIndices = indices;
+    it.fullCols = fullCols;
     it.cells = rows;
-    it.keys = keys;
+    it.keys = tiers.map((t) => t.key);
     this.build(it, tiers, counts, cols);
     if (!it.placed) this.place(it, mem);
     it.fresh = false;
@@ -507,7 +537,7 @@ export class GroupRacks {
    *  put and the hole shows where it can go back (kept in memory; saved by a reorder). */
   freeze(c) {
     const it = c.slot && this.items.get(c.slot.top), node = this.nodes.get(c.card.parent);
-    const cells = it?.cells?.[c.slot.tier];
+    const cells = it?.fullCells?.[c.slot.tier];
     if (!node || !cells || node.card.layout?.order?.length) return;
     node.card.layout = { ...node.card.layout, order: cells.map((cell) => (cell.length ? cell.map((x) => x.card.name).join('\t') : null)) };
   }
@@ -600,9 +630,11 @@ export class GroupRacks {
 
   /** A held cart dropped on a spot: the tier's cells are reordered and saved. */
   commitDrop(c, sp) {
-    const { it, tier, j, mode } = sp;
+    const { it, tier, mode } = sp;
     const node = this.nodes.get(c.card.parent);
-    const names = (it.cells[tier] ?? []).map((cell) => (cell.length ? cell.map((x) => x.card.name).join('\t') : null)); // a stack: names joined by a tab
+    const cells = it.fullCells[tier];
+    const j = it.cellIndices[tier][sp.j] ?? cells.length;
+    const names = cells.map((cell) => cell.length ? cell.map((x) => x.card.name).join('\t') : null);
     const name = c.card.name;
     const from = names.findIndex((s) => s && s.split('\t').includes(name));
     if (from >= 0) {
@@ -626,7 +658,7 @@ export class GroupRacks {
       }
     }
     while (names.length && names[names.length - 1] == null) names.pop();
-    const cols = it.rack.cols;
+    const cols = it.fullCols || it.rack.cols;
     const rows = Math.max(node.card.layout?.rows || 0, Math.ceil(names.length / cols), 1);
     this.setLayout(node.card, { ...node.card.layout, order: names, rows });
     const top = it.node.card;

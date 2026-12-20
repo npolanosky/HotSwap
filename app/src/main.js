@@ -215,6 +215,7 @@ const board = new Board($('#stage'), {
 });
 const storageStyles = [['racks', 'Racks'], ['case', 'Travel cases'], ['dock', 'Console docks'], ['arcade', 'Arcade cabinets'], ['zones', 'Floor areas']];
 board.setGroupStyle(localStorage.getItem('hotswap.groupStyle') === 'zones' ? 'zones' : 'racks', localStorage.getItem('hotswap.groupModel') || 'racks'); // Settings › Appearance
+board.setGroupSizing(localStorage.getItem('hotswap.groupSizing') !== 'full');
 if (localStorage.getItem('hotswap.groupsHidden') === '1') board.setGroupStyle('none'); // the g key
 
 /** The cards the board shows (F1): the main board's folders, with the Sandbox case listing its
@@ -4729,7 +4730,11 @@ function renderSettings() {
       <label><input type="checkbox" id="doneSoundBox" ${state.settings.done_sound !== false ? 'checked' : ''}> Chime when a run finishes and waits for review</label> <button class="small" id="doneSoundTry">Play</button><br>
       <label><input type="checkbox" id="fpsBox" ${localStorage.getItem('hotswap.fps') === '1' ? 'checked' : ''}> Show the FPS readout</label><br>
       <label>Groups <select id="groupStyle" class="small">${board.groupStyle === 'none' ? '<option disabled selected>Hidden</option>' : ''}${storageStyles.map(([v, l]) => `<option value="${v}" ${(board.groupStyle === 'racks' ? board.racks.model : board.groupStyle) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <div class="dim small">Changing the 3D storage model clears board undo and redo. Use Tidy to repack the table.</div>
+      <br><label>3D group sizing <select id="groupSizing" class="small">
+        <option value="visible" ${board.racks.fitVisible ? 'selected' : ''}>Fit visible cartridges</option>
+        <option value="full" ${board.racks.fitVisible ? '' : 'selected'}>Keep full size</option>
+      </select></label>
+      <div class="dim small">Changing the 3D storage model or sizing clears board undo and redo. Use Tidy to repack the table.</div>
       <h3>Default camera angle</h3>
       <div class="row camdef" title="Where Reset view (Home, double middle-click) goes">
         ${[['camAz', 'Rotation', defaultView().az], ['camEl', 'Tilt', defaultView().el]].map(([id, label, v]) => `<span class="small">${label}</span>
@@ -5068,6 +5073,10 @@ function renderSettings() {
     localStorage.setItem('hotswap.groupsHidden', '0');
     if (style === 'racks') localStorage.setItem('hotswap.groupModel', value);
     board.setGroupStyle(style, style === 'racks' ? value : board.racks.model);
+  });
+  $('#groupSizing')?.addEventListener('change', (e) => {
+    localStorage.setItem('hotswap.groupSizing', e.target.value);
+    board.setGroupSizing(e.target.value === 'visible');
   });
   $('#fpsBox')?.addEventListener('change', (e) => { localStorage.setItem('hotswap.fps', e.target.checked ? '1' : '0'); $('#fps').hidden = !e.target.checked; });
   el.querySelectorAll('[data-bind]').forEach((b) => { b.onclick = () => { capturing = capturing === b.dataset.bind ? null : b.dataset.bind; renderSettings(); }; });

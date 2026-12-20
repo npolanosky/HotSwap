@@ -37,6 +37,8 @@ Done when: groups show as display racks with slots, physics off-rack, and a sett
 - [x] C4 Racks collide and fall over when tidying.
 - [x] C5 cannot drag empty groups; empty groups overlap other groups on Tidy
 - [x] C6 Draft 3 new alternate options for storage of groups of project cartridges.
+- [x] C7 option to size group racks/shelves/etc based on only cartridges visible in current time filter/hide status or to keep cases full size
+- [x] C8 fix default camera angle rotation and tilt settings in Appearance menu. They are literally spinning right now.
 
 ## General Functional Changes
 

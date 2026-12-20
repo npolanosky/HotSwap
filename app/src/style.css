@@ -570,7 +570,7 @@ li.card[data-key] { cursor: pointer; }
 .md .md-link { color: var(--accent); text-decoration: underline dotted; cursor: help; }
 .md .md-task { color: var(--accent); }
 .camdef { align-items: center; gap: 10px; }
-.camdef .spin { display: inline-flex; align-items: center; gap: 2px; margin-right: 8px; }
+.camdef .spin { display: inline-flex; align-items: center; gap: 2px; margin-right: 8px; width: auto; height: auto; border: 0; border-radius: 0; animation: none; vertical-align: baseline; } /* not the global .spin spinner (C8) */
 .camdef .spin button { width: 30px; height: 30px; padding: 0; font-size: 16px; line-height: 1; }
 .camdef .spin input { width: 52px; height: 30px; text-align: center; -moz-appearance: textfield; appearance: textfield; }
 .camdef .spin input::-webkit-inner-spin-button, .camdef .spin input::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }

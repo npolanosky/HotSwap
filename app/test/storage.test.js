@@ -90,3 +90,71 @@ test('a saved rear seat survives a shallower model while a loose member stays lo
   assert(seated.racked && seated.slot);
   assert(!loose.racked && !loose.slot);
 });
+
+test('filter sizing packs visible seats and preserves full tiers and saved order', () => {
+  const b = {
+    carts: new Map(), dims: () => dims, groupActive: (node) => node.key !== 'Games/Old',
+    iso: { hides: () => false }, h: {},
+    plant: (c) => { c.mode = 'free'; c.planted = true; },
+  };
+  const racks = new GroupRacks(b, new THREE.Scene());
+  const top = { name: 'Games', layout: { cols: 3, rows: 2, order: ['A\tB', 'C', 'D'] } };
+  const sub = { name: 'Games/Old', parent: 'Games' };
+  racks.setGroups([top, sub]);
+  const it = { key: top.name, placed: true };
+  racks.items.set(top.name, it);
+  racks.firstLayout = false;
+  const member = (name, parent, visible) => {
+    const c = {
+      card: { name, parent }, group: { visible }, racked: true, mode: 'free',
+      pbody: { position: { distanceTo: () => 1 } },
+    };
+    b.carts.set(name, c);
+    return c;
+  };
+  const a = member('A', top.name, false);
+  const bCart = member('B', top.name, true);
+  member('C', top.name, false);
+  const d = member('D', top.name, true);
+  const old = member('Old game', sub.name, false);
+  a.mode = 'slot';
+  a.slot = { top: top.name, tier: 0, i: 0, k: 0 };
+  racks.build = (item, tiers, counts, cols) => {
+    item.rack = { size: { w: cols, d: counts.length }, cols };
+    item.counts = counts;
+  };
+  racks.slotPose = () => ({});
+  racks.seat = () => {};
+
+  racks.sync({ instant: true });
+  assert.deepEqual(it.keys, [top.name]);
+  assert.deepEqual(it.counts, [2]);
+  assert.equal(it.rack.cols, 2);
+  assert.equal(a.mode, 'free');
+  assert(a.racked && !a.slot);
+  assert.equal(bCart.slot.k, 0);
+  assert.equal(d.slot.i, 1);
+
+  racks.fitVisible = false;
+  racks.sync({ instant: true });
+  assert.deepEqual(it.keys, [top.name, sub.name]);
+  assert.deepEqual(it.counts, [6, 3]);
+  assert.equal(it.rack.cols, 3);
+  assert.equal(d.slot.i, 2);
+  assert(!old.slot);
+  assert.deepEqual(top.layout.order, ['A\tB', 'C', 'D']);
+
+  racks.fitVisible = true;
+  racks.sync({ instant: true });
+  racks.release(d);
+  racks.commitDrop(d, { it, tier: 0, j: 0, mode: 'before' });
+  assert.deepEqual(top.layout.order, ['D', 'A\tB', 'C']);
+  d.racked = true;
+  for (const c of b.carts.values()) c.group.visible = true;
+  b.groupActive = () => true;
+  racks.sync({ instant: true });
+  assert.deepEqual(it.counts, [6, 3]);
+  assert.equal(a.slot.i, 1);
+  assert.equal(bCart.slot.k, 1);
+  assert.equal(old.slot.tier, 1);
+});

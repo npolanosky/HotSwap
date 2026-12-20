@@ -1,5 +1,17 @@
 # Progress
 
+## 2026-12-19 C7 Size group storage around the activity and hidden filters
+
+- Added Settings → Appearance → Board → 3D group sizing for racks, travel cases, console docks and arcade cabinets. Fit visible cartridges is the default. Keep full size reserves the unfiltered tier and seat capacity of groups shown on the board. The browser remembers the choice.
+- Compact sizing leaves the saved shelf order intact. Reordering in a filtered tier uses its full shelf order, including filtered members.
+- All 86 JS tests and the Vite build passed. The first fixture launch was blocked by the sandbox's localhost restriction. The retry reached Chromium, where the smoke test raced the restored Settings panel on reload. With the reload check fixed, Chromium verified all four model settings, preference persistence and switching the activity filter.
+- Handoff for Review. Uncommitted.
+
+## 2026-12-19 Deploy of 6124c29 (side task)
+
+- Committed the D120 review round 2 work (broad search fallback: `search`/`score` in cardsearch.js, "More results" and any-word note in main.js, css, tests, plan notes) as 6124c29 after 85 JS tests and the Vite build passed.
+- Published via tools/web/publish.sh as release 0.7.5+20261219233251.6124c29; auto-update switched the server's `current` symlink to it. Rollback: previous release 0.7.5+20261219232824.c1db89e in Settings › About › Server. This log entry is uncommitted.
+
 ## 2026-12-19 D120 Broad search (sent back)
 
 - Search is now strict first (every word), then broad when fewer than 3 cards or entries match, or when "More results" is pressed beside the box: any word counts, a word may start or be started by a text word (racks/rack) or be one edit off (swaped/swapped), best matches first. A dim "any word" note shows while broad. Logic in app/src/cardsearch.js (`search`, `score`), which now also feeds the History list.
