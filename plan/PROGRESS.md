@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-12-20 Deploy of e73da99 (side task)
+
+- Committed the accepted C7 (3D group sizing by visible cartridges) and C8 (camera field spinner fix) front-end work plus plan notes as e73da99 after 86 JS tests and the Vite build passed.
+- Published via tools/web/publish.sh as release 0.7.5+20261220005912.e73da99; auto-update switched the server's `current` symlink to it (verified). Rollback: previous release 0.7.5+20261219233251.6124c29 in Settings › About › Server. This log entry is uncommitted.
+
 ## 2026-12-19 C7 Size group storage around the activity and hidden filters
 
 - Added Settings → Appearance → Board → 3D group sizing for racks, travel cases, console docks and arcade cabinets. Fit visible cartridges is the default. Keep full size reserves the unfiltered tier and seat capacity of groups shown on the board. The browser remembers the choice.
