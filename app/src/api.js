@@ -64,6 +64,14 @@ export const api = {
   removeProjectLink: (id) => invoke('remove_project_link', { id }),
   checkRoot: (text) => invoke('check_root', { text }),
   setProjectSettings: (id, settings) => invoke('set_project_settings', { id, settings }),
+  // Cartridge logo (D125): `att:<id>` or `file:<path in the project>`; null clears it.
+  setProjectLogo: (id, logo) => invoke('set_project_logo', { id, logo }),
+  projectLogo: (id) => invoke('project_logo', { id }),
+  logoCandidates: (id) => invoke('logo_candidates', { id }),
+  logoFilePreview: (id, path) => invoke('logo_file_preview', { id, path }),
+  /** spec = { project_id, engine: 'codex'|'claude', prompt, base?, context?, model? } */
+  logoGenerate: (spec) => invoke('logo_generate', { spec }),
+  logoJobs: (id) => invoke('logo_jobs', { id }),
   setNextStep: (id, text) => invoke('set_next_step', { id, text }),
   setHidden: (id, hidden) => invoke('set_hidden', { id, hidden }),
   createProject: (req) => invoke('create_project', { req }),

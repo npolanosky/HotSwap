@@ -595,7 +595,6 @@ li.card.inreview { cursor: pointer; border-color: var(--warn); }
 .deps .ok .mark { color: var(--ok); }
 .deps .miss .mark { color: var(--warn); }
 .deps .hint { flex-basis: 100%; font-size: 12px; }
-h3 #depsRecheck { margin-left: 8px; font-weight: 400; }
 
 /* first-launch tour (H3): a ring round the part being explained, and a card that moves beside it */
 #tutorial { position: fixed; inset: 0; z-index: 31; }
@@ -620,10 +619,6 @@ h3 #depsRecheck { margin-left: 8px; font-weight: 400; }
   background: var(--panel2); color: var(--ink); border: 1px solid var(--accent); border-radius: 4px; font-size: 12px; line-height: 1.4; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
 #tip[hidden] { display: none; }
 
-/* Settings › Agents: Claude and Codex lines share columns */
-.agentmodes { display: grid; grid-template-columns: auto auto auto auto; justify-content: start; align-items: center; gap: 6px 10px; margin: 6px 0; }
-
-.integ { margin: 4px 0; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .okmark { color: var(--ok); }
 .warnmark { color: var(--warn); cursor: help; }
 
@@ -692,6 +687,26 @@ table.hierarchy td { padding: 2px 6px; }
 .prefdlg label { display: block; margin-bottom: 8px; }
 .prefdlg textarea { display: block; width: 100%; box-sizing: border-box; margin-top: 4px; resize: vertical; }
 .prefdlg .row { display: flex; gap: 10px; align-items: end; }
+/* Project settings › Logo (D125) */
+.lgbox { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin: 4px 0 12px; display: grid; gap: 8px; }
+.lgbox .lgsrc { align-items: center; flex-wrap: wrap; }
+.lgbox .lgsrc label { margin: 0; }
+.lgnow { display: flex; gap: 12px; align-items: center; }
+.lgcur { width: 64px; height: 64px; border-radius: 10px; background: #ebe6da; display: grid; place-items: center; overflow: hidden; flex: none; }
+.lgcur img, .lgpick img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.lggrid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(76px, 1fr)); gap: 8px; max-height: 260px; overflow: auto; }
+.lgtile { display: grid; gap: 3px; justify-items: stretch; }
+.lgpick { aspect-ratio: 1; padding: 4px; border-radius: 8px; background: #ebe6da; border: 2px solid transparent; display: grid; place-items: center; overflow: hidden; cursor: pointer; }
+.lgtile.on .lgpick { border-color: var(--accent, #4aa3ff); }
+.lgtile.base .lgpick { outline: 2px dashed var(--warn); outline-offset: 1px; }
+.lgtile .lgrev { padding: 1px 4px; }
+.lgcap { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lggen { display: grid; gap: 6px; border-top: 1px solid var(--line); padding-top: 8px; }
+.lggen .row { align-items: center; flex-wrap: wrap; }
+.lggen label { margin: 0; }
+.lgbase { display: inline-flex; align-items: center; gap: 6px; }
+.lgbase img { width: 28px; height: 28px; object-fit: contain; background: #ebe6da; border-radius: 4px; }
+.lggen .warn { color: var(--warn); }
 .prefbadge { margin-top: 4px; }
 .prefdetail { margin-top: 6px; }
 
@@ -893,10 +908,7 @@ body.mobile .shead .tabs { order: 3; flex-basis: 100%; overflow-x: auto; scrollb
 body.mobile .shead .tabs .tab { flex: none; min-height: 44px; font-size: 15px; }
 body.mobile .sbody { padding: 8px 14px calc(24px + var(--sab)); }
 body.mobile .sbody :is(input, select, textarea, button):not([type=checkbox]):not([type=radio]) { max-width: 100%; }
-body.mobile .sbody .row, body.mobile .sbody .integ { flex-wrap: wrap; }
-body.mobile .agentmodes { display: flex; flex-direction: column; align-items: stretch; gap: 4px; }
-body.mobile .agentmodes > span:nth-of-type(odd) { margin-top: 8px; font-weight: 700; }
-body.mobile .agentmodes > select { width: 100%; }
+body.mobile .sbody .row { flex-wrap: wrap; }
 body.mobile .deps { display: flex; flex-direction: column; gap: 6px; }
 body.mobile .col h3 { display: flex; align-items: center; min-height: 40px; margin: 0 0 4px; }
 body.mobile .col h3 .addcard { float: none; margin: 0 -4px 0 auto; }
@@ -1110,3 +1122,139 @@ li.card.msel { border-color: var(--accent) !important; box-shadow: 0 0 0 2px col
 .cattachbox { margin-bottom: 8px; }
 .cattach { list-style: none; margin: 6px 0 0; padding: 0; }
 .cattach li { display: flex; gap: 6px; align-items: center; }
+
+/* ---------- Settings layout (D124): one column of section cards, label | control rows ---------- */
+#settings .sbody { max-width: 880px; padding: 16px 24px 32px; }
+#settings.side .sbody { padding: 12px 14px 24px; }
+#settings .sec { margin: 0 0 14px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 6px;
+  background: color-mix(in srgb, var(--panel2) 55%, transparent); }          /* the .keycols section look */
+#settings .sec > :last-child { margin-bottom: 0; }
+#settings .sec-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; margin: 0 0 8px; padding-bottom: 8px;
+  border-bottom: 1px solid var(--line); }
+#settings .sec-head h3 { margin: 0; color: var(--accent); flex: 1; }
+#settings .sec-group { margin: 22px 2px 8px; font-size: 12px; font-weight: 400; color: var(--dim); text-transform: uppercase; letter-spacing: .12em;
+  display: flex; align-items: center; gap: 10px; }
+#settings .sec-group::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+#settings .sbody > .sec-group:first-child { margin-top: 4px; }
+#settings .sec-lead { margin: 0 0 6px; font-size: 12px; line-height: 1.5; color: var(--dim); max-width: 72ch; }
+#settings .set-row { display: grid; grid-template-columns: 13rem minmax(0, 1fr); gap: 2px 16px; align-items: baseline; padding: 8px 0; }
+#settings .set-row + .set-row, #settings .set-wide + .set-row, #settings .set-row + .set-wide { border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+#settings .set-label { color: var(--ink); overflow-wrap: anywhere; }
+#settings .set-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+#settings .set-ctl label { display: inline-flex; align-items: baseline; gap: 6px; }
+#settings .set-row.check .set-ctl:has(> label + button) { flex-wrap: nowrap; align-items: baseline; }
+#settings .set-ctl input[type=text] { flex: 0 1 36ch; min-width: 12ch; }
+#settings .set-ctl input[type=number] { width: 5em; }
+#settings :is(.set-help, .set-row > .dim) { grid-column: 2; margin: 2px 0 0; font-size: 12px; line-height: 1.5; color: var(--dim); max-width: 72ch; overflow-wrap: anywhere; }
+#settings .set-row.check { grid-template-columns: minmax(0, 1fr); }
+#settings .set-row.check :is(.set-help, .set-row > .dim) { grid-column: 1; }
+#settings input[type=number] { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 3px 6px; }
+#settings .camdef { display: grid; grid-template-columns: max-content auto; justify-content: start; align-items: center; gap: 6px 12px; }
+#settings .camdef .camdef-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; }
+/* Six tabs: the side panel and phones put the title and close on one line, tabs wrap below */
+#settings.side .shead h2 { order: 1; flex: 1; }
+#settings.side .shead #settingsClose { order: 2; }
+#settings.side .shead .tabs, body.mobile #settings .shead .tabs { order: 3; flex-basis: 100%; flex-wrap: wrap; overflow: visible; }
+#settings .set-wide { padding: 8px 0; overflow-x: auto; }
+#settings .set-wide > .dim, #settings .sec > .dim { font-size: 12px; line-height: 1.5; max-width: 72ch; }
+#settings .sec > .dim.small { margin: 4px 0; }
+#settings details.more { margin-top: 2px; }
+#settings details.more > summary { cursor: pointer; color: var(--accent); width: max-content; list-style: none; font-size: 12px; }
+#settings details.more > summary::-webkit-details-marker { display: none; }
+#settings details.more > summary::before { content: "▸ "; }
+#settings details.more[open] > summary::before { content: "▾ "; }
+#settings details.more[open] > summary { margin-bottom: 2px; }
+/* Other disclosures in cards (Models for automatic routing, Releases): same summary look, contents boxed */
+#settings .sec details:not(.more) > summary { cursor: pointer; color: var(--accent); width: max-content; list-style: none; font-size: 13px; padding: 4px 0; }
+#settings .sec details:not(.more) > summary::-webkit-details-marker { display: none; }
+#settings .sec details:not(.more) > summary::before { content: "▸ "; }
+#settings .sec details:not(.more)[open] > summary::before { content: "▾ "; }
+#settings .sec details > p { max-width: 72ch; font-size: 12px; margin: 2px 0 8px; }
+#settings .sec details fieldset { border: 1px solid var(--line); border-radius: 6px; padding: 6px 12px 8px; margin: 0 0 8px;
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); gap: 2px 12px; }
+#settings .sec details fieldset legend { padding: 0 6px; font-size: 12px; color: var(--dim); text-transform: uppercase; letter-spacing: .1em; }
+#settings .sec details fieldset label { display: inline-flex; gap: 6px; align-items: baseline; overflow-wrap: anywhere; }
+#settings .sec details > .row { margin: 4px 0; }
+/* Status chips: Programs, connections, skill, MCP */
+#settings .chip { display: inline-flex; align-items: baseline; gap: 4px; padding: 0 8px; border-radius: 999px; font-size: 12px; line-height: 1.6;
+  border: 1px solid var(--line); color: var(--dim); white-space: nowrap; }
+#settings .chip.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); background: color-mix(in srgb, var(--ok) 10%, transparent); }
+#settings .chip.warn { color: var(--warn); border-color: color-mix(in srgb, var(--warn) 55%, var(--line)); background: color-mix(in srgb, var(--warn) 10%, transparent); }
+#settings .chip.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 55%, var(--line)); background: color-mix(in srgb, var(--bad) 10%, transparent); }
+#settings .okmark:not(.chip) { font-size: 12px; }
+#settings .deps { gap: 6px; }
+/* Actions: one button size inside cards; .primary marks the one that needs doing */
+#settings .sec button:not(.icon):not(.theme):not(.bind) { padding: 2px 10px; font-size: 13px; }
+#settings .sec .spin button { padding: 0; }
+#settings .sec button:disabled { opacity: .35; }
+#settings .sec select.small { padding: 2px 4px; }
+/* Tables in cards (agents, hierarchy, MCP) */
+#settings table.set-table { border-collapse: collapse; font-size: 13px; }
+#settings table.set-table th { font-weight: 400; font-size: 12px; color: var(--dim); text-align: left; padding: 2px 12px 4px 0; }
+#settings table.set-table td { padding: 3px 12px 3px 0; }
+#settings table.set-table tbody th { color: var(--ink); font-size: 13px; font-weight: 400; text-align: left; padding: 3px 12px 3px 0; }
+/* First column = the label column of .set-row, so the selects start under the other cards' controls */
+#settings table:is(.agentmodes-t, .hierarchy) :is(td, th):first-child { width: 13rem; padding-right: 16px; box-sizing: content-box; }
+#settings table.agentmodes-t select[data-agentmodel] { min-width: 14em; }
+#settings table.hierarchy { margin-bottom: 4px; }
+#settings table.mcp { margin: 4px 0; }
+/* Narrow: the Appearance side panel and phones stack label over control */
+#settings.side .set-row { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+#settings.side :is(.set-help, .set-row > .dim) { grid-column: 1; }
+#settings.side .sec { padding: 10px 12px; }
+body.mobile #settings .sbody { padding: 10px 12px calc(24px + var(--sab)); }
+body.mobile #settings .shead .tabs { gap: 0; }
+body.mobile #settings .shead .tabs .tab { min-height: 40px; padding: 4px 8px; font-size: 14px; }
+body.mobile #settings .sec { padding: 10px 12px; }
+/* Phone rows: label and a short control share a line when they fit, else the control wraps under */
+body.mobile #settings .set-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+body.mobile #settings .set-label { flex: 0 1 auto; }
+body.mobile #settings .set-ctl { flex: 1 1 auto; justify-content: flex-end; }
+body.mobile #settings .set-row.check .set-ctl, body.mobile #settings .set-ctl:has(input[type=text]) { justify-content: flex-start; flex-basis: 100%; }
+body.mobile #settings :is(.set-help, .set-row > .dim) { flex-basis: 100%; }
+/* Starting an agent on a phone: the agent name over its two selects */
+body.mobile #settings table.agentmodes-t, body.mobile #settings table.agentmodes-t :is(thead, tbody) { display: block; width: 100%; }
+body.mobile #settings table.agentmodes-t tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 2px 8px; padding: 4px 0; }
+body.mobile #settings table.agentmodes-t :is(td, th) { padding: 0; }
+body.mobile #settings table.agentmodes-t :is(td, th):first-child { grid-column: 1 / -1; }
+body.mobile #settings table.agentmodes-t thead th:first-child { display: none; }
+body.mobile #settings table.agentmodes-t tbody :is(td, th):first-child { font-weight: 700; margin-top: 4px; }
+body.mobile #settings table.agentmodes-t select[data-agentmodel] { min-width: 0; }
+body.mobile #settings .set-ctl input[type=text] { flex: 1 1 100%; }
+body.mobile #settings .set-ctl :is(button, select) { min-height: 40px; }
+body.mobile #settings .sec button:not(.icon):not(.theme):not(.bind) { padding: 4px 12px; font-size: 14px; }
+body.mobile #settings table.set-table select { width: 100%; min-height: 40px; }
+body.mobile #settings details.more > summary { padding: 6px 0; }
+/* Hierarchy on a phone: the Order text drops to its own line under the selects */
+body.mobile #settings table.hierarchy, body.mobile #settings table.hierarchy :is(thead, tbody) { display: block; }
+body.mobile #settings table.hierarchy thead th:last-child { display: none; }
+body.mobile #settings table.hierarchy th { padding: 0; }
+body.mobile #settings table.hierarchy tr { display: grid; grid-template-columns: 1fr repeat(3, 4.2em); gap: 4px 6px; align-items: center;
+  padding: 6px 0; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+body.mobile #settings table.hierarchy td { padding: 0; }
+body.mobile #settings table.hierarchy thead tr { border-top: 0; padding-bottom: 0; }
+body.mobile #settings table.hierarchy td:last-child { grid-column: 1 / -1; }
+body.mobile #settings table.hierarchy select { width: 100%; min-height: 36px; }
+body.mobile #settings .deps { flex-direction: row; flex-wrap: wrap; }
+/* MCP on a phone: each server is a small block; provider cells carry data-label for their heading */
+body.mobile #settings table.mcp, body.mobile #settings table.mcp tbody { display: block; }
+body.mobile #settings table.mcp thead { display: none; }
+body.mobile #settings table.mcp tr { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+body.mobile #settings table.mcp td { border: 0; padding: 0; }
+body.mobile #settings table.mcp .mcptarget { max-width: none; }
+body.mobile #settings table.mcp td[data-label]::before { content: attr(data-label); display: block; font-size: 12px; color: var(--dim); }
+body.mobile #settings table.mcp td:empty { display: none; }
+body.mobile #settings table.mcp [data-mcp-rm] { min-width: 40px; min-height: 40px; }
+body.mobile #settings .camdef .spin button { width: 36px; height: 36px; min-height: 36px; padding: 0; font-size: 16px; }
+body.mobile #settings .camdef .spin input { width: 52px; height: 36px; }
+body.mobile #settings table:is(.agentmodes-t, .hierarchy) :is(td, th):first-child { width: auto; padding-right: 0; }
+/* Keybinds keeps its wide masonry (the 880px column is for reading forms, not key tables) */
+#settings .sbody:has(> .keycols) { max-width: 1400px; }
+#settings .sbody > .row:has(> .sec-lead) { justify-content: space-between; flex-wrap: nowrap; }
+#settings .sbody > .row > .sec-lead { margin: 0; }
+#settings table.mcp td[data-label] { white-space: nowrap; }
+body.mobile #settings table.mcp td[data-label] { white-space: normal; }
+body.mobile #settings table.mcp td[data-label] { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; }
+body.mobile #settings table.mcp td[data-label]::before { flex-basis: 100%; }
+body.mobile #settings dl.info { grid-template-columns: minmax(0, 1fr); gap: 0; }
+body.mobile #settings dl.info dd { margin-bottom: 8px; }

@@ -9,7 +9,7 @@ Hot Swap stores its data on the machine running the desktop app or web server. Y
 - **Board:** one cartridge per folder in your projects folder, with git status (clean, dirty, last commit) and the next step read from your plan files. To keep experiments together, create a folder named `Sandbox` directly inside your projects folder. Double-click the Sandbox case on the 3D board, or tap **Sandbox** under **Tasks → Projects** on the phone. Each immediate subfolder is an experiment.
 - **Kanban per project:** reads `plan/PLAN.md`, `TASKS.md`, `TODO.md` or a similar checklist and shows the items as cards (To do, Queued, Running, Review, Done). Moving a card edits that one checklist line.
 - **Console:** queue work or dock a card in the active slot for a manual start. Concurrent runs appear under **Also running**. Open a live session’s **Terminal** tab to read output and type into tmux. A finished run lands in **Review**, where you can accept it or send it back with a note.
-- **Queued tasks start automatically while a board is open**, using each agent’s configured permissions. Turn on **Settings → General → Agents → Auto-route queued tasks** for complexity and quota based model selection. This can send work to cloud providers. Pin an agent and model in the card’s **Description & agent** dialog to require them.
+- **Queued tasks start automatically while a board is open**, using each agent’s configured permissions. Turn on **Settings → Agents → Queue → Auto-route queued tasks** for complexity and quota based model selection. This can send work to cloud providers. Pin an agent and model in the card’s **Description & agent** dialog to require them.
 - **Agents:** Claude Code, Codex, and Ollama (a local model, driven by Hot Swap's own agent loop, or by Codex or Claude Code if you choose).
 - **Squad (run together):** split several items between agents in separate Git worktrees. See **Squads** below.
 - **Service status:** Claude and Codex show activity and plan usage. Ollama or Ollama Herd shows activity and whether the configured server’s model list is reachable. Open a service bar on desktop or **More** on phone for details.
@@ -39,7 +39,7 @@ The app checks for these when it first starts and tells you what's missing.
 - **Claude Code** (`claude`), **Codex** (`codex`), or an **Ollama** server with a model. Built-in Ollama runs work independently of the two cloud CLIs, even if the setup check suggests installing one.
 - **Python 3** if you use the Claude Code usage meter or message hook.
 
-For local models, open **Settings → General → Ollama server**. Leave the host blank for local Ollama on port 11434, or enter the full URL of a remote Ollama or Herd server. **Test connection and generation** checks the address in the field and asks the configured model for a short reply. Select **Hot Swap (built in)** under **Ollama runs with** to use the built-in agent.
+For local models, open **Settings → Agents → Ollama**. Leave the host blank for local Ollama on port 11434, or enter the full URL of a remote Ollama or Herd server. **Test** checks the address in the field and asks the configured model for a short reply. Select **Hot Swap (built in)** under **Runs with** to use the built-in agent.
 
 The first-launch tour covers the desktop basics. **Settings → General → Agent skill** installs the skills used to report back, commit, and deploy. Under **Claude Code connections**, you can set up the usage meter and message hook separately. Each of these two integrations adds its own entry to Claude Code’s settings and keeps a backup.
 

@@ -8,8 +8,10 @@ import { findSimilar } from './similar.js';
 import { chooseNext, ORDERS } from './order.js';
 import { clean as cleanPage, same as samePage, mouseStep } from './nav.js';
 import { route, capacity, preview, selection, assigned, waitReason, warmSessions, DEFAULT_MAX_ACTIVE } from './router.js';
+import { GROUP_BY, dateGroups, isVirtual } from './datebands.js';
 import { readyAdmin, updateDeploy, deploySessionFor, hierarchyHtml, readRow, levels, describe, ROWS } from './hierarchy.js';
 import { modelExclusionsHtml } from './model-exclusions.js';
+import { sec, group, row, check, wide, more, chip, keepOpen, keepScroll } from './settings-ui.js';
 import { projectWaits, waitSignature } from './decisions.js';
 import { api } from './api.js';
 import { cardIdentity, creatorLabel, editIdentity, saveCardIdentity } from './identity.js';
@@ -21,6 +23,7 @@ import { wantMobile, renderMobileList, decorateKanban, setMobileBadge, mobileMod
 import { initPhone, setPhone } from './phone.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
 import { mountAssets } from './assets.js';
+import { logoImage, mountLogo } from './logo.js';
 import { mountCardAttach } from './cardattach.js';
 import { mcpSettingsHtml, wireMcpSettings, mountMcpProject } from './mcp.js';
 import { mountTerms, focusedTerm, sweepTerms, onViewEnd, resetPane } from './term.js';
@@ -105,7 +108,7 @@ async function guard(p) {
 }
 
 const savePositions = (positions) => {
-  const real = positions.filter((p) => !String(p.id).startsWith('tour:')); // the tour's sample cards aren't saved
+  const real = positions.filter((p) => !String(p.id).startsWith('tour:') && !isVirtual(p.id)); // the tour's sample cards aren't saved
   return real.length && guard(api.saveLayout(real));
 };
 const itemKey = (i) => `${i.source}#${i.id}`;
@@ -140,6 +143,7 @@ function queueMany(cards) {
 }
 
 const board = new Board($('#stage'), {
+  logo: logoImage, // D125: the label's picture, loaded on first sight
   onSelect: (card) => {
     const changed = card?.id !== state.selected?.id;
     state.selected = card;
@@ -162,6 +166,7 @@ const board = new Board($('#stage'), {
   onLayout: (card, layout) => {
     const mine = state.cards.get(card.id);
     if (mine) mine.layout = layout;
+    if (isVirtual(card.id)) return; // a date shelf (D127): its order follows the dates
     api.setGroupLayout(card.id, layout).catch(() => toast('Could not save the shelf layout'));
   },
   onStats: ({ hz, fps, ms, calls, idle }) => {
@@ -216,21 +221,27 @@ const board = new Board($('#stage'), {
 const storageStyles = [['racks', 'Racks'], ['case', 'Travel cases'], ['dock', 'Console docks'], ['arcade', 'Arcade cabinets'], ['zones', 'Floor areas']];
 board.setGroupStyle(localStorage.getItem('hotswap.groupStyle') === 'zones' ? 'zones' : 'racks', localStorage.getItem('hotswap.groupModel') || 'racks'); // Settings › Appearance
 board.setGroupSizing(localStorage.getItem('hotswap.groupSizing') !== 'full');
+board.setRandomColors(localStorage.getItem('hotswap.randomColors') === '1'); // Settings › Appearance
 if (localStorage.getItem('hotswap.groupsHidden') === '1') board.setGroupStyle('none'); // the g key
 
 /** The cards the board shows (F1): the main board's folders, with the Sandbox case listing its
  *  experiments, or, inside the sandbox, just its mini projects. `state.cards` keeps them all. */
 function boardCards(list) {
   // Group folders are drawn as areas, not carts (groups.js); the board gets them from here.
-  const groups = [...state.cards.values()].filter((c) => c.is_group);
+  let groups = [...state.cards.values()].filter((c) => c.is_group);
   board.setGroups(state.sandbox ? [] : groups);
   if (state.sandbox) return list.filter((c) => c.group === state.sandbox);
   // A hidden group hides what's in it.
   const hiddenGroups = new Set(groups.filter((g) => g.hidden).map((g) => g.name));
   const inHidden = (c) => [...hiddenGroups].some((g) => c.parent === g || c.parent?.startsWith(`${g}/`));
-  return list.filter((c) => !c.group && !c.is_group).map((c) => (c.case
+  const cards = list.filter((c) => !c.group && !c.is_group).map((c) => (c.case
     ? { ...c, minis: [...state.cards.values()].filter((m) => m.group === c.name).map((m) => m.name.slice(c.name.length + 1)) }
     : !c.hidden && inHidden(c) ? { ...c, hidden: true } : c));
+  if (state.groupBy === 'folder') return cards;
+  // D127: shelves by age instead of by folder; the folder groups stay as they are on disk.
+  const dated = dateGroups(cards, state.groupBy);
+  board.setGroups(dated.groups);
+  return dated.cards;
 }
 
 /** Whether a folder can be made a group: a top-level folder, or one directly in a group. */
@@ -539,6 +550,8 @@ function editProjectSettings(card) {
   const agents = [['', 'your default'], ['claude', 'Claude'], ['codex', 'Codex'], ['ollama', 'Ollama']];
   dlg.innerHTML = `<form method="dialog">
     <h3>${esc(card.name)} · project settings</h3>
+    <div class="small">Logo on the cartridge label <span class="dim">(saved as you pick)</span></div>
+    <div class="lgbox" id="psLogo"></div>
     <label class="small">Instructions (Markdown), added to every run's prompt here
       <textarea id="psInstr" rows="8" placeholder="Conventions, what not to touch, how to test…">${esc(st.instructions ?? '')}</textarea></label>
     <div class="row"><label class="small">Agent <select id="psAgent">${agents.map(([v, l]) => `<option value="${v}" ${v === (st.agent ?? '') ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
@@ -552,6 +565,7 @@ function editProjectSettings(card) {
     <div class="row"><button value="save" class="primary">Save</button><button value="cancel" formnovalidate>Cancel</button></div></form>`;
   document.body.append(dlg);
   mountMcpProject(dlg.querySelector('#psMcp'), card.id, toast);
+  mountLogo(dlg.querySelector('#psLogo'), card, { toast, guard, changed: () => loadBoard() });
   const agent = dlg.querySelector('#psAgent'), model = dlg.querySelector('#psModel');
   agent.onchange = () => { model.innerHTML = modelOptions(agent.value, ''); };
   dlg.onclose = async () => {
@@ -2437,7 +2451,7 @@ function quietFor(rs) {
   return (Date.now() - q[k]) / 1000;
 }
 
-/** The permissions an agent starts with unless changed for the run (Settings › General › Agents). */
+/** The permissions an agent starts with unless changed for the run (Settings › Agents › Starting an agent). */
 const modeFor = (agent) => state.settings.agent_modes?.[agent] ?? 'default';
 /** `<option>`s for an agent's models, with "default" first and any other current value kept so it isn't lost. */
 function modelOptions(agent, value = '', cardOverride = false) {
@@ -3205,7 +3219,7 @@ function renderUsagePanel() {
     try { await guard(api.limitResumeNow()); toast('Resuming the paused sessions'); state.limits = await api.limitGuard(); } catch {}
     renderUsagePanel();
   });
-  // D56: the same guard switch as Settings › General, next to its info here.
+  // D56: the same guard switch as Settings › Agents › Usage limit, next to its info here.
   $('#limitToggle')?.addEventListener('change', async (e) => {
     const on = e.target.checked;
     try {
@@ -4638,6 +4652,19 @@ function depsList(d, hints = false) {
   }).join('')}</div>`;
 }
 
+// "git version 2.43.0", "2.1.353 (Claude Code)" → the number: the chip already names the program (the tip keeps it all).
+const bareVersion = (v) => String(v ?? '').replace(/^[a-z][\w.-]*\s+(?:version\s+(?:is\s+)?)?(?=\d)/i, '').replace(/\s*\([^)]*\)$/, '');
+
+// Settings › General › Programs: the same facts as chips; a needed one missing is red, an optional one amber.
+function depsChips(d) {
+  return `<div class="deps">${d.deps.map((x) => {
+    const need = x.required ? 'needed' : d.agents_ok || ['ollama', 'python3'].includes(x.id) ? 'optional' : 'one agent needed';
+    const tip = `${x.why}\n${x.path ? x.path : `Not found (${need}). Install: ${x.hint}`}`;
+    return chip(x.path ? 'ok' : need === 'optional' ? 'warn' : 'bad',
+      `${x.path ? '✓' : '✗'} <b>${esc(x.name)}</b> <span class="dim">${x.path ? esc(bareVersion(x.version)) : need === 'optional' ? 'not installed' : 'missing'}</span>`, tip);
+  }).join('')}</div>`;
+}
+
 async function recheckDeps() {
   state.deps = await guard(api.checkDeps());
   return state.deps;
@@ -4656,7 +4683,7 @@ async function firstStartDepsCheck() {
     box.hidden = true; $('#stage').focus();
   };
   box.innerHTML = `<div class="card"><h2>Some programs are missing</h2>
-    <div class="dim small">Hot Swap uses tmux and Git. Install Claude Code or Codex to run those agents. You can also connect to Ollama in Settings › General and run models with Hot Swap’s built-in agent. Check installed programs under Settings › General › Programs.</div>
+    <div class="dim small">Hot Swap uses tmux and Git. Install Claude Code or Codex to run those agents. You can also connect to Ollama in Settings › Agents and run models with Hot Swap’s built-in agent. Check installed programs under Settings › General › Programs.</div>
     ${depsList(d, true)}
     <div class="row"><button id="depsOpen">Open Settings</button><button id="depsClose" class="primary">Got it</button></div></div>`;
   box.hidden = false;
@@ -4690,7 +4717,7 @@ function paintOllamaTest() {
   if (!out || !btn) return;
   const result = ollamaTest?.result;
   btn.disabled = !!ollamaTest?.pending;
-  out.className = `small ${result ? (result.ok && !result.inference?.error ? 'ok' : 'warn') : ollamaTest?.error ? 'warn' : 'dim'}`;
+  out.className = `${result ? (result.ok && !result.inference?.error ? 'ok' : 'warn') : ollamaTest?.error ? 'warn' : 'dim'}`;
   if (!result) {
     out.textContent = ollamaTest?.pending ? 'Checking catalog and generation…' : ollamaTest?.error ?? '';
     return;
@@ -4703,47 +4730,49 @@ function paintOllamaTest() {
 }
 
 let mcpBusy = null; // Settings › MCP: 'work' / 'check' while the provider CLIs run
-let unstickRes = null; // Settings › General: the last Unstick report, or 'busy'
+let unstickRes = null; // Settings › Agents › Idle sessions: the last Unstick report, or 'busy'
 let capturing = null; // action id waiting for a new key
 
 function renderSettings() {
   notePage();
   const el = $('#settings');
   const cur = state.settings.theme;
-  const tabs = [['appearance', 'Appearance'], ['keys', 'Keybinds'], ['general', 'General'], ['mcp', 'MCP'], ['about', 'About']].filter(([k]) => !(k === 'keys' && mobileOn())); // no keyboard on a phone
+  const tabs = [['appearance', 'Appearance'], ['keys', 'Keybinds'], ['general', 'General'], ['agents', 'Agents'], ['mcp', 'MCP'], ['about', 'About']].filter(([k]) => !(k === 'keys' && mobileOn())); // no keyboard on a phone
+  if (!tabs.some(([k]) => k === settingsTab)) settingsTab = 'general'; // a saved tab that's gone or hidden here
   const eff = bindings(state.settings.keys);
   const defaults = Object.fromEntries(ACTIONS.map((a) => [a.id, a.key]));
   const groups = [...new Set(ACTIONS.map((a) => a.group))];
+  const sel = (on) => (on ? 'selected' : '');
   const body = {
     appearance: `
-      <h3>Theme</h3>
-      <div class="themes">${THEMES.map((t) => `
+      ${sec('sec-theme', 'Theme', wide(`<div class="themes">${THEMES.map((t) => `
         <button class="theme ${t.id === cur ? 'on' : ''}" data-theme="${t.id}"
           style="--t-bg:${t.bg};--t-ink:${t.ink};--t-line:${t.line};--t-dim:${t.dim}">
           <span>${esc(t.name)}</span>
           <span class="strip">${[t.accent, t.ok, t.warn, t.bad, t.ext, t.panel2].map((c) => `<i style="background:${c}"></i>`).join('')}</span>
           <small>${t.scheme}</small>
         </button>`).join('')}
-      </div>
-      <h3>Board</h3>
-      <label><input type="checkbox" id="soundBox" ${state.settings.sound ? 'checked' : ''}> Click sound when a cartridge lands</label><br>
-      <label><input type="checkbox" id="doneSoundBox" ${state.settings.done_sound !== false ? 'checked' : ''}> Chime when a run finishes and waits for review</label> <button class="small" id="doneSoundTry">Play</button><br>
-      <label><input type="checkbox" id="fpsBox" ${localStorage.getItem('hotswap.fps') === '1' ? 'checked' : ''}> Show the FPS readout</label><br>
-      <label>Groups <select id="groupStyle" class="small">${board.groupStyle === 'none' ? '<option disabled selected>Hidden</option>' : ''}${storageStyles.map(([v, l]) => `<option value="${v}" ${(board.groupStyle === 'racks' ? board.racks.model : board.groupStyle) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
-      <br><label>3D group sizing <select id="groupSizing" class="small">
-        <option value="visible" ${board.racks.fitVisible ? 'selected' : ''}>Fit visible cartridges</option>
-        <option value="full" ${board.racks.fitVisible ? '' : 'selected'}>Keep full size</option>
-      </select></label>
-      <div class="dim small">Changing the 3D storage model or sizing clears board undo and redo. Use Tidy to repack the table.</div>
-      <h3>Default camera angle</h3>
-      <div class="row camdef" title="Where Reset view (Home, double middle-click) goes">
+      </div>`))}
+      ${sec('sec-sound', 'Sound', `
+        ${check(`<label><input type="checkbox" id="soundBox" ${state.settings.sound ? 'checked' : ''}> Click when a cartridge lands</label>`)}
+        ${check(`<label><input type="checkbox" id="doneSoundBox" ${state.settings.done_sound !== false ? 'checked' : ''}> Chime when a run finishes and waits for review</label> <button class="small" id="doneSoundTry">Play</button>`)}`)}
+      ${sec('sec-board', 'Board', `
+        ${check(`<label><input type="checkbox" id="fpsBox" ${localStorage.getItem('hotswap.fps') === '1' ? 'checked' : ''}> Show the FPS readout</label>`)}
+        ${row('Groups', `<select id="groupStyle" class="small">${board.groupStyle === 'none' ? '<option disabled selected>Hidden</option>' : ''}${storageStyles.map(([v, l]) => `<option value="${v}" ${sel((board.groupStyle === 'racks' ? board.racks.model : board.groupStyle) === v)}>${l}</option>`).join('')}</select>`, '', 'groupStyle')}
+        ${check(`<label><input type="checkbox" id="randomColors" ${localStorage.getItem('hotswap.randomColors') === '1' ? 'checked' : ''}> Random colours for cards you haven't coloured</label>`)}
+        ${row('3D group sizing', `<select id="groupSizing" class="small">
+          <option value="visible" ${sel(board.racks.fitVisible)}>Fit visible cartridges</option>
+          <option value="full" ${sel(!board.racks.fitVisible)}>Keep full size</option>
+        </select>`, 'Changing the 3D storage model or sizing clears board undo and redo. Use Tidy to repack the table.', 'groupSizing')}`)}
+      ${sec('sec-camera', 'Default camera angle', `
+        ${check(`<div class="row camdef">
         ${[['camAz', 'Rotation', defaultView().az], ['camEl', 'Tilt', defaultView().el]].map(([id, label, v]) => `<span class="small">${label}</span>
           <span class="spin" title="Scroll over it to change; Shift for steps of 5"><button data-bump="${id}" data-by="-1" aria-label="${label} down">−</button><input type="number" id="${id}" step="1" value="${Math.round(v)}" aria-label="${label} in degrees"><button data-bump="${id}" data-by="1" aria-label="${label} up">+</button>°</span>`).join('')}
-        <button class="small" id="camUse">Use current view</button>
-        <button class="small" id="camBuiltin" ${state.settings.default_view ? '' : 'disabled'}>Built-in</button>
-      </div>`,
+        <span class="camdef-actions"><button class="small" id="camUse">Use current view</button>
+        <button class="small" id="camBuiltin" ${state.settings.default_view ? '' : 'disabled'}>Built-in</button></span>
+      </div>`, 'Where Reset view goes (Home, or a double middle-click).')}`)}`,
     keys: `
-      <div class="row"><span class="dim small">Click a binding, then press the new key. Esc cancels, Backspace unbinds. A key that's already taken swaps with it.</span>
+      <div class="row"><div class="sec-lead">Click a binding, then press the new key. Esc cancels, Backspace unbinds. A key that's already taken swaps with it.</div>
         <button id="keysReset" ${Object.keys(state.settings.keys ?? {}).length ? '' : 'disabled'}>Reset all</button></div>
       <div class="keycols">
         ${groups.map((g) => `<section><h3>${g}</h3><table class="keys">${ACTIONS.filter((a) => a.group === g).map((a) => `
@@ -4755,99 +4784,103 @@ function renderSettings() {
         <section><h3>Mouse</h3><table class="keys">${MOUSE.map(([k, v]) => `<tr><td>${esc(v)}</td><td><kbd>${esc(k)}</kbd></td><td></td></tr>`).join('')}</table>
           <div class="dim small">Esc always closes panels and clears the selection.</div></section>
       </div>`,
+    // D124: General is you and setup (mostly ticks once done); day-to-day behaviour is under Agents.
     general: `
-      <h3>Card identity</h3>
-      <button class="small" id="cardIdentity">${cardIdentity() ? esc(creatorLabel(cardIdentity())) : 'Set identity…'}</button>
-      <h3>Programs <button class="small" id="depsRecheck" title="Look for them again">Check again</button></h3>
-      ${state.deps ? depsList(state.deps) : '<div class="dim small">Checking…</div>'}
-      <h3>Projects folder</h3>
-      <div class="row"><input id="rootInput" type="text" size="38" aria-label="Projects folder" placeholder="~/Projects" value="${esc(state.settings.projects_root ?? '')}">
-        <button class="small" id="rootBrowse">Browse…</button>
-        <button class="small" id="rootSave">Save</button>
-        <button class="small" id="rootReset" ${state.settings.projects_root ? '' : 'disabled'}>Default</button></div>
-      <div class="dim small">Where Hot Swap looks for projects. Now: ${esc(state.paths.root)}. Takes effect after a restart.</div>
-      <h3>Agents</h3>
-      <label class="small"><input type="checkbox" id="autoRoute" ${state.settings.auto_route ? 'checked' : ''}> Auto-route queued tasks</label>
-      <label class="small">Agents at once, all projects <input id="maxActive" type="number" min="1" max="20" style="width:5em" value="${state.settings.max_active ?? ''}" placeholder="${DEFAULT_MAX_ACTIVE}"></label>
-      <label class="small">Scheduler picks <select id="queueOrder">${ORDERS.map(([k, n, t]) => `<option value="${k}" title="${esc(t)}" ${(state.settings.queue_order ?? 'manual') === k ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></label>
-      <div class="dim small">Queued tasks start when capacity opens. Enable automatic selection to choose models by complexity and quota, including cloud providers. Cards assigned to different models can run together. Each agent uses its permissions below.</div>
-      <div class="agentmodes">${[['claude', 'Claude'], ['codex', 'Codex'], ['ollama', 'Ollama']].map(([a, label]) => `<span class="small">${label} starts with</span>
-        <select data-agentmode="${a}" class="small" aria-label="${label} permissions">${[['default', 'your defaults'], ['auto', 'auto'], ['full', 'full access']].map(([v, l]) => `<option value="${v}" ${modeFor(a) === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
-        <span class="small">model</span>
-        <select data-agentmodel="${a}" class="small" aria-label="${label} model">${modelOptions(a, modelFor(a))}</select>`).join('')}</div>
-      <div class="dim small">Full access: no permission prompts, and Codex runs without its sandbox. You can still change it for one run when starting.</div>
-      ${modelExclusionsHtml(state.models, state.settings.excluded_auto_models, esc)}
-      <h3 id="hierarchyHead">Scheduler hierarchy</h3>
-      ${hierarchyHtml(state.settings.hierarchy, esc)}
-      <div class="dim small">Which agents the scheduler tries for each kind of work, by level: it uses level 2 only when nothing on level 1 can start (offline, held by the limit guard, busy or no suitable model), and balances agents on the same level by quota. Task rows apply when Auto-route is on; a card or project pinned to an agent keeps it. Commit all and Deploy always follow their row. Ollama counts only while its server answers with a model, so local work falls back to the cloud when it's down.</div>
-      <h3>Ollama server</h3>
-      <div class="row"><input id="ollamaHost" type="text" size="38" aria-label="Ollama server" placeholder="this machine (localhost:11434)" value="${esc(state.settings.ollama_host ?? '')}">
-        <button class="small" id="ollamaSave">Save</button>
-        <button class="small" id="ollamaTest" title="Check the catalog and generate a short reply with the configured Ollama runner and model">Test connection and generation</button>
-        <button class="small" id="ollamaReset" ${state.settings.ollama_host ? '' : 'disabled'}>Local</button></div>
-      <div class="small" id="ollamaResult" aria-live="polite"></div>
-      <div class="dim small">Where Ollama runs: an address like <span class="mono">192.168.1.5</span>, <span class="mono">gpu-box:11434</span> or a full URL. A bare address uses port 11434; a URL keeps its own (<span class="mono">https://…</span> is 443). The model list and Ollama runs use it. Leave empty for this machine.</div>
-      <div class="row"><span class="small">Ollama runs with</span>
-        <select id="ollamaHarness" class="small" aria-label="What drives Ollama runs">${[['', 'Hot Swap (built in)'], ['codex', 'Codex'], ['claude', 'Claude Code']].map(([v, l]) => `<option value="${v}" ${(state.settings.ollama_harness ?? '') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
-      <div class="dim small">Hot Swap's own agent talks to Ollama directly, so local runs keep working when Codex or Claude is missing, signed out or rate limited. Codex and Claude Code are stronger agents but need to be installed (a missing one falls back to Hot Swap's).</div>
-      <h3>Agent skill</h3>
+      ${sec('sec-you', 'You', `
+        ${row('Name on new cards', `<button class="small" id="cardIdentity" aria-label="Card identity: ${cardIdentity() ? esc(creatorLabel(cardIdentity())) : 'not set'}">${cardIdentity() ? esc(creatorLabel(cardIdentity())) : 'Set identity…'}</button>`, 'Each browser or device can have its own.')}
+        ${row('Projects folder', `<input id="rootInput" type="text" size="38" placeholder="~/Projects" value="${esc(state.settings.projects_root ?? '')}">
+          <button class="small" id="rootBrowse">Browse…</button>
+          <button class="small" id="rootSave">Save</button>
+          <button class="small" id="rootReset" ${state.settings.projects_root ? '' : 'disabled'}>Default</button>`,
+          `Where Hot Swap looks for projects. Now: ${esc(state.paths.root)}. Takes effect after a restart.`, 'rootInput')}`)}
+      ${group('Setup')}
+      ${sec('sec-programs', 'Programs', wide(state.deps ? depsChips(state.deps) : '<div class="dim small">Checking…</div>'),
+        { head: '<button class="small" id="depsRecheck" title="Look for them again">Check again</button>', lead: 'Hover one for what it\'s for and where it was found.' })}
       ${(() => {
         const k = state.skill;
-        if (!k) return '<div class="dim small">Checking…</div>';
+        if (!k) return sec('sec-skill', 'Agent skill', '<div class="dim small">Checking…</div>');
         const ok = k.claude && k.codex && k.current && k.extras;
         const where = [k.claude && 'Claude Code', k.codex && 'Codex'].filter(Boolean).join(' and ');
-        return `<div class="small">${ok ? `Installed for ${where}.` : where ? `Installed for ${where}${k.current ? (k.extras ? '' : '; the Commit all and Deploy skills are missing') : ', out of date'}.` : 'Not installed.'}
-          Teaches agents to post back and ask through Hot Swap, so the Start prompt stays short. Also installs the Commit all and Deploy skills.</div>
-          <div class="dim small">${esc(k.path)}, linked from ~/.claude/skills and ~/.codex/skills</div>
-          ${ok ? '' : `<div class="row"><button id="skillInstall" class="primary">${where ? 'Update' : 'Install'} skill</button></div>`}`;
+        const status = ok ? chip('ok', '✓ installed') : !where ? chip('bad', 'not installed') : !k.current ? chip('warn', 'out of date') : !k.extras ? chip('warn', 'Commit all and Deploy skills missing') : chip('warn', 'not everywhere');
+        return sec('sec-skill', 'Agent skill', '', {
+          head: `${status}${ok ? '' : ` <button id="skillInstall" class="small primary">${where ? 'Update' : 'Install'} skill</button>`}`,
+          lead: `${where ? `Installed for ${where}. ` : ''}Lets agents report back and ask through Hot Swap, so the Start prompt stays short. Also installs the Commit all and Deploy skills.
+            ${more('moreSkill', `${esc(k.path)}, linked from ~/.claude/skills and ~/.codex/skills`)}`,
+        });
       })()}
-      <h3>Claude Code connections</h3>
       ${(() => {
         const g = state.integ;
-        if (!g) return '<div class="dim small">Checking…</div>';
-        const row = (id, name, what, done, extra) => `<div class="row integ"><b>${name}</b> <span class="dim small">${what}</span>
-          ${done ? '<span class="small okmark">✓ set up</span>' : `<button class="small" id="${id}">Set up</button>`} ${extra ?? ''}</div>`;
-        return `${row('integLine', 'Usage meters', 'the 5-hour and weekly bars, from a Claude Code status line', g.statusline === 'ours',
-          g.statusline === 'other' ? `<span class="small warnmark" data-tip="You already have a status line:\n${esc(g.statusline_other)}\nHot Swap leaves it alone. To feed the meters, make it also run the script in Hot Swap's data folder (tools/statusline.py).">you already have one</span>` : '')}
-          ${row('integHook', 'Message hook', 'lets messages reach an agent that is busy working; the limit guard needs it too', g.hook, '')}
-          <div class="dim small">Each button edits <code>${esc(g.settings)}</code> (adding only its own entry, keeping a backup copy next to it) and needs Python 3. Click twice to confirm.</div>`;
-      })()}
-      <h3>Usage limit</h3>
+        if (!g) return sec('sec-connect', 'Claude Code connections', '<div class="dim small">Checking…</div>');
+        const item = (id, name, what, done, extra = '') => row(`<b>${name}</b>`,
+          `${done ? chip('ok', '✓ set up') : `<button class="small" id="${id}">Set up</button>`} ${extra}`, what);
+        return sec('sec-connect', 'Claude Code connections', `
+          ${item('integLine', 'Usage meters', 'The 5-hour and weekly bars, from a Claude Code status line.', g.statusline === 'ours',
+            g.statusline === 'other' ? chip('warn', 'you already have one', `You already have a status line:\n${g.statusline_other}\nHot Swap leaves it alone. To feed the meters, make it also run the script in Hot Swap's data folder (tools/statusline.py).`) : '')}
+          ${item('integHook', 'Message hook', 'Lets messages reach an agent that is busy working; the usage limit needs it too.', g.hook)}`,
+          { lead: `Each Set up adds only its own entry to <code>${esc(g.settings)}</code> (keeping a backup copy next to it) and needs Python 3. Click twice to confirm.` });
+      })()}`,
+    agents: `
+      ${sec('sec-queue', 'Queue', `
+        ${check(`<label><input type="checkbox" id="autoRoute" ${state.settings.auto_route ? 'checked' : ''}> Auto-route queued tasks</label>`,
+          'Picks the agent and model by task size and quota, cloud providers included.')}
+        ${row('Agents at once', `<input id="maxActive" class="num" type="number" min="1" max="20" value="${state.settings.max_active ?? ''}" placeholder="${DEFAULT_MAX_ACTIVE}"> <span class="dim small">all projects</span>`, '', 'maxActive')}
+        ${row('Scheduler picks', `<select id="queueOrder" class="small">${ORDERS.map(([k, n, t]) => `<option value="${k}" title="${esc(t)}" ${sel((state.settings.queue_order ?? 'manual') === k)}>${esc(n)}</option>`).join('')}</select>`, '', 'queueOrder')}`,
+        { lead: `Queued tasks start when a slot opens.${more('moreQueue', 'Cards on different models can run at the same time. Each agent starts with the permissions set below.')}` })}
+      ${sec('sec-start', 'Starting an agent', `${wide(`<table class="set-table agentmodes-t"><thead><tr><th>Agent</th><th>Permissions</th><th>Model</th></tr></thead><tbody>
+        ${[['claude', 'Claude'], ['codex', 'Codex'], ['ollama', 'Ollama']].map(([a, label]) => `<tr><th scope="row">${label}</th>
+          <td><select data-agentmode="${a}" class="small" aria-label="${label} permissions">${[['default', 'your defaults'], ['auto', 'auto'], ['full', 'full access']].map(([v, l]) => `<option value="${v}" ${sel(modeFor(a) === v)}>${l}</option>`).join('')}</select></td>
+          <td><select data-agentmodel="${a}" class="small" aria-label="${label} model">${modelOptions(a, modelFor(a))}</select></td></tr>`).join('')}
+        </tbody></table>`)}
+        <div class="set-help">Full access: no permission prompts, and Codex runs without its sandbox. You can change it for one run when starting.</div>`)}
+      ${sec('sec-routing', 'Routing', `${wide(hierarchyHtml(state.settings.hierarchy, esc))}
+        ${modelExclusionsHtml(state.models, state.settings.excluded_auto_models, esc)}`, {
+        hid: 'hierarchyHead',
+        lead: `Scheduler hierarchy: which agents it tries for each kind of work. It uses level 2 only when nothing on level 1 can start, and shares work between agents on one level by quota.${more('moreRouting', 'Can’t start: offline, held by the usage limit, busy or no suitable model. Task rows apply when Auto-route is on; a card or project pinned to an agent keeps it. Commit all and Deploy always follow their row. Ollama counts only while its server answers with a model, so local work falls back to the cloud when it’s down.')}`,
+      })}
+      ${sec('sec-ollama', 'Ollama', `
+        ${row('Server', `<input id="ollamaHost" type="text" size="38" placeholder="this machine (localhost:11434)" value="${esc(state.settings.ollama_host ?? '')}">
+          <button class="small" id="ollamaSave">Save</button>
+          <button class="small" id="ollamaTest" title="Check the catalog and generate a short reply with the configured Ollama runner and model">Test</button>
+          <button class="small" id="ollamaReset" ${state.settings.ollama_host ? '' : 'disabled'}>Local</button>`,
+          `<div id="ollamaResult" aria-live="polite"></div>Leave empty for this machine, or enter an address (<span class="mono">192.168.1.5</span>, <span class="mono">gpu-box:11434</span>) or a URL.${more('moreOllamaHost', 'A bare address uses port 11434; a URL keeps its own (<span class="mono">https://…</span> is 443). The model list and Ollama runs use it. Test checks the model list and generates a short reply with the runner and model set here.')}`, 'ollamaHost')}
+        ${row('Runs with', `<select id="ollamaHarness" class="small">${[['', 'Hot Swap (built in)'], ['codex', 'Codex'], ['claude', 'Claude Code']].map(([v, l]) => `<option value="${v}" ${sel((state.settings.ollama_harness ?? '') === v)}>${l}</option>`).join('')}</select>`,
+          `Hot Swap’s built-in agent needs nothing else installed.${more('moreOllamaHarness', 'It talks to Ollama directly, so local runs keep working when Codex or Claude is missing, signed out or rate limited. Codex and Claude Code are stronger agents but need to be installed (a missing one falls back to Hot Swap’s).')}`, 'ollamaHarness')}`)}
       ${(() => {
         const L = state.limits?.guard;
-        if (!L) return '<div class="dim small">Checking…</div>';
-        return `<div class="row"><label><input type="checkbox" id="limitOn" ${L.enabled ? 'checked' : ''}> Pause agents near the limit and resume them after it resets</label>
-          <label class="small">at <input type="number" id="limitAt" min="50" max="99.5" step="0.5" value="${L.threshold}" style="width:4.5em">% used</label></div>
-          <div class="dim small">Claude sessions stop cleanly after their current tool call once the 5-hour or weekly window reaches this; Hot Swap types a resume prompt into each one after the reset, and the queue can run tasks on other providers with capacity meanwhile. A prompt you type into a paused session lets it carry on. Needs the message hook and the usage meters above. Codex isn't paused (its queue still waits).</div>`;
+        return sec('sec-limit', 'Usage limit', !L ? '<div class="dim small">Checking…</div>' : check(
+          `<label><input type="checkbox" id="limitOn" ${L.enabled ? 'checked' : ''}> Pause Claude sessions near the limit</label>
+          <label class="small">at <input type="number" id="limitAt" class="num" min="50" max="99.5" step="0.5" value="${L.threshold}">% used</label>`,
+          `Resumes them after the reset. Needs the usage meters and the message hook (General › Claude Code connections). Codex isn’t paused (its queue still waits).${more('moreLimit', 'Claude sessions stop cleanly after their current tool call once the 5-hour or weekly window reaches this. After the reset Hot Swap types a resume prompt into each one; meanwhile the queue can run tasks on other providers with capacity. A prompt you type into a paused session lets it carry on.')}`));
       })()}
-      <h3>Unstick</h3>
-      <div class="row"><button class="small" id="unstick" ${unstickRes === 'busy' ? 'disabled' : ''}>Unstick</button>
-        <span class="dim small">Checks the open sessions for idle, orphaned or stuck ones. Nudges an idle session that has unfinished work, re-points a run at its live pane, and closes the tmux pane of a Hot Swap session that finished its card and sat idle for 10 minutes, and of any session stuck or idle for 2 hours or more (never one with an unfinished card, one you are looking at, not one the limit guard paused). Anything else is left as a todo for you. It answers no prompts.</span></div>
-      <div class="row"><label><input type="checkbox" id="declutterOn" ${state.declutter ? 'checked' : ''}> Automatically nudge idle runs and tidy finished sessions</label></div>
-      <div class="dim small">After 5 idle minutes, sends up to two reminders 5 minutes apart. After another idle interval the run is marked stalled and the queue can continue. Closes only the panes of Hot Swap's own sessions that finished their card and sat idle (10 min; an hour if the card waits in Review). Never one with an unfinished card, one you are looking at, or your own sessions. Off by default.</div>
-      ${Array.isArray(unstickRes) ? (unstickRes.length ? `<ul class="unstick">${unstickRes.map((f) => `<li class="${f.state}"><b>${esc(f.label)}</b>${f.project ? ` <span class="dim">${esc(f.project)}</span>` : ''}${f.agent ? ` <span class="tag" title="The agent and model this session is running">${esc(f.agent)}${f.model ? ` · ${esc(f.model)}` : ''}</span>` : ''} · ${esc(f.state)}: ${esc(f.note)}${f.done ? ` <span class="dim">→ ${esc(f.done)}</span>` : ''}${f.pane ? ` <button class="small" ${f.session_id ? `data-pane="${esc(f.pane)}" data-sid="${esc(f.session_id)}"` : 'disabled'} title="Open this session's terminal to check it">View</button> <button class="small" data-unstick-del="${esc(f.pane)}" title="Close this session's tmux pane">Delete</button>` : ''}</li>`).join('')}</ul>` : '<div class="dim small">No open sessions.</div>') : ''}`,
+      ${sec('sec-idle', 'Idle sessions', `
+        ${check(`<label><input type="checkbox" id="declutterOn" ${state.declutter ? 'checked' : ''}> Nudge idle runs and close finished sessions automatically</label>`,
+          `Reminds an idle run twice, then marks it stalled so the queue continues. Closes the panes of Hot Swap’s own sessions that finished their card. Off by default.${more('moreIdle', 'The reminders come after 5 idle minutes, 5 minutes apart; the run is marked stalled after another idle interval. A finished session closes after 10 idle minutes (an hour if its card waits in Review). Never one with an unfinished card, one you are looking at, or your own sessions.')}`)}
+        ${check(`<button class="small" id="unstick" ${unstickRes === 'busy' ? 'disabled' : ''}>Unstick now</button>`,
+          `Checks the open sessions once: nudges idle ones with unfinished work, re-points runs at their live pane, closes finished or long-stuck panes, and leaves anything else as a todo for you.${more('moreUnstick', 'It closes the tmux pane of a Hot Swap session that finished its card and sat idle for 10 minutes, and of any session stuck or idle for 2 hours or more: never one with an unfinished card, one you are looking at, or one the limit guard paused. It answers no prompts.')}`)}
+        ${Array.isArray(unstickRes) ? wide(unstickRes.length ? `<ul class="unstick">${unstickRes.map((f) => `<li class="${f.state}"><b>${esc(f.label)}</b>${f.project ? ` <span class="dim">${esc(f.project)}</span>` : ''}${f.agent ? ` <span class="tag" title="The agent and model this session is running">${esc(f.agent)}${f.model ? ` · ${esc(f.model)}` : ''}</span>` : ''} · ${esc(f.state)}: ${esc(f.note)}${f.done ? ` <span class="dim">→ ${esc(f.done)}</span>` : ''}${f.pane ? ` <button class="small" ${f.session_id ? `data-pane="${esc(f.pane)}" data-sid="${esc(f.session_id)}"` : 'disabled'} title="Open this session's terminal to check it">View</button> <button class="small" data-unstick-del="${esc(f.pane)}" title="Close this session's tmux pane">Delete</button>` : ''}</li>`).join('')}</ul>` : '<div class="dim small">No open sessions.</div>') : ''}`)}`,
     mcp: mcpSettingsHtml(state.mcp, mcpBusy),
     about: `
-      <h3>Paths</h3>
-      <dl class="info">
+      ${sec('sec-paths', 'Paths', `<dl class="info">
         <dt>Projects</dt><dd>${esc(state.paths.root)} <span class="dim">(change it in General)</span></dd>
         <dt>Hot Swap data</dt><dd>${esc(state.paths.data_dir)}</dd>
         <dt>Plan format</dt><dd>${esc(state.paths.data_dir)}/plan-template.md</dd>
-        <dt>Service status</dt><dd>Claude reads usage from a status line set up in General. Codex uses its app server or session logs. Ollama checks the configured server’s model list.</dd>
-      </dl>
+      </dl>`)}
+      ${sec('sec-usage', 'Usage sources', `<dl class="info">
+        <dt>Claude</dt><dd>a status line, set up in General › Claude Code connections</dd>
+        <dt>Codex</dt><dd>its app server or session logs</dd>
+        <dt>Ollama</dt><dd>the configured server’s model list</dd>
+      </dl>`)}
       ${serverSettingsHtml()}
-      <h3>Welcome tour</h3>
-      <div class="row"><button class="small" id="tutorialReplay">Show the tutorial again</button></div>`,
+      ${sec('sec-tour', 'Welcome tour', check('<button class="small" id="tutorialReplay">Show the tutorial again</button>'))}`,
   }[settingsTab];
   el.classList.toggle('side', settingsTab === 'appearance'); // slides in so the board shows the theme live
-  const modelsOpen = el.querySelector('#modelExclusions')?.open ?? false;
-  el.innerHTML = `
+  keepScroll(el, settingsTab, () => keepOpen(el, () => { el.innerHTML = `
     <div class="shead">
       <h2>Settings</h2>
       <nav class="tabs">${tabs.map(([id, l]) => `<button class="tab ${id === settingsTab ? 'on' : ''}" data-tab="${id}">${l}</button>`).join('')}</nav>
       <button class="icon" id="settingsClose" title="Close (Esc)">✕</button>
     </div>
-    <div class="sbody">${body}</div>`;
+    <div class="sbody">${body}</div>`; }));
 
   $('#settingsClose').onclick = closeSettings;
   el.querySelectorAll('[data-tab]').forEach((b) => { b.onclick = () => { settingsTab = b.dataset.tab; capturing = null; renderSettings(); }; });
@@ -4865,7 +4898,6 @@ function renderSettings() {
   }));
   $('#tutorialReplay')?.addEventListener('click', () => { closeSettings(); showTutorial(true); });
   if (settingsTab === 'about') wireServerSettings(el, renderSettings, toast);
-  if (el.querySelector('#modelExclusions')) el.querySelector('#modelExclusions').open = modelsOpen;
   el.querySelectorAll('[data-auto-model]').forEach(box => {
     box.onchange = async () => {
       const { autoAgent: agent, autoModel: model } = box.dataset;
@@ -5078,6 +5110,7 @@ function renderSettings() {
     localStorage.setItem('hotswap.groupSizing', e.target.value);
     board.setGroupSizing(e.target.value === 'visible');
   });
+  $('#randomColors')?.addEventListener('change', (e) => { localStorage.setItem('hotswap.randomColors', e.target.checked ? '1' : '0'); board.setRandomColors(e.target.checked); });
   $('#fpsBox')?.addEventListener('change', (e) => { localStorage.setItem('hotswap.fps', e.target.checked ? '1' : '0'); $('#fps').hidden = !e.target.checked; });
   el.querySelectorAll('[data-bind]').forEach((b) => { b.onclick = () => { capturing = capturing === b.dataset.bind ? null : b.dataset.bind; renderSettings(); }; });
   el.querySelectorAll('[data-unbind-reset]').forEach((b) => {
@@ -5156,6 +5189,16 @@ $('#sandboxBtn').addEventListener('click', async () => {
 });
 $('#backBtn').addEventListener('click', () => { openSandbox(null); $('#stage').focus(); });
 $('#search').addEventListener('input', (e) => { board.setFilter({ query: e.target.value }); renderMobile(); });
+// Shelves by folder, last activity or creation date (D127), remembered.
+state.groupBy = (() => { try { const v = localStorage.getItem('hotswap.groupBy'); return GROUP_BY.some((g) => g[0] === v) ? v : 'folder'; } catch { return 'folder'; } })();
+$('#groupBy').innerHTML = GROUP_BY.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
+$('#groupBy').value = state.groupBy;
+$('#groupBy').addEventListener('change', (e) => {
+  state.groupBy = e.target.value;
+  try { localStorage.setItem('hotswap.groupBy', state.groupBy); } catch { /* private mode */ }
+  board.setCards(boardCards([...state.cards.values()]));
+  renderMobile();
+});
 // Only projects active in the last X (D27), remembered.
 const withinSaved = () => { try { return Number(localStorage.getItem('hotswap.activeWithin')) || 0; } catch { return 0; } };
 state.within = withinSaved();
@@ -5293,7 +5336,7 @@ const scheduler = schedulerView({
   button: $('#schedulerStatus'), status: () => state.scheduler,
   runs: () => schedulerRuns(state.console, state.sessions), openPane: openSessionPane, escape: esc,
   hierarchy: () => ROWS.map(([row, label]) => ({ label, order: describe(levels(state.settings.hierarchy, row)) })),
-  editHierarchy: () => { openSettings('general'); $('#hierarchyHead')?.scrollIntoView({ block: 'start' }); },
+  editHierarchy: () => { openSettings('agents'); $('#hierarchyHead')?.scrollIntoView({ block: 'start' }); },
 });
 
 chatView({

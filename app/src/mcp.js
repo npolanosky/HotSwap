@@ -3,6 +3,7 @@
 // The provider configs are edited by their own CLIs on the server; values of env vars and
 // headers never reach the page, only their names.
 import { api } from './api.js';
+import { sec, check, wide, more, chip } from './settings-ui.js';
 
 const PROVIDERS = [['claude', 'Claude Code'], ['codex', 'Codex']];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -38,11 +39,12 @@ function cell(s, key, checked) {
   const [text, cls, login] = authLabel(p, checked);
   const remove = s.kind === 'connector' || s.kind === 'plugin' ? '' : ` <button class="icon small" data-mcp-rm="${esc(s.name)}" data-from="${key}" title="Remove from ${key === 'claude' ? 'Claude Code' : 'Codex'}">✕</button>`;
   const signIn = login || (p.can_login && p.auth === 'unknown') ? ` <button class="small" data-mcp-login="${esc(s.name)}" data-provider="${key}" title="Sign in, in a terminal: open the link it prints, then paste the redirect address back if asked">Sign in</button>` : '';
-  return `<span class="small ${cls}" ${p.detail ? `data-tip="${esc(p.detail)}"` : ''}>${esc(text)}</span>${signIn}${remove}`;
+  const kind = { okmark: 'ok', warnmark: 'warn', badmark: 'bad' }[cls] ?? ''; // Settings shows every status as a chip
+  return `${chip(kind, esc(text), p.detail ?? '')}${signIn}${remove}`;
 }
 
 export function mcpSettingsHtml(st, busy) {
-  if (!st) return '<div class="dim small">Reading the providers\' MCP settings…</div>';
+  if (!st) return sec('sec-mcp', 'MCP servers', '<div class="dim small">Reading the providers\' MCP settings…</div>');
   const prov = (k) => st.providers.find((p) => p.key === k);
   const rows = st.servers.map((s) => {
     const todo = missingFrom(s);
@@ -50,19 +52,18 @@ export function mcpSettingsHtml(st, busy) {
     return `<tr>
       <td><b>${esc(s.name)}</b><div class="dim small">${esc(s.kind)}${env.length ? ` · ${esc(env.join(', '))}` : ''}</div></td>
       <td class="small mcptarget" title="${esc(s.target)}">${esc(s.target)}</td>
-      ${PROVIDERS.map(([k]) => `<td>${prov(k)?.installed ? cell(s, k, st.checked) : '<span class="dim small">not installed</span>'}</td>`).join('')}
+      ${PROVIDERS.map(([k, l]) => `<td data-label="${l}">${prov(k)?.installed ? cell(s, k, st.checked) : '<span class="dim small">not installed</span>'}</td>`).join('')}
       <td>${todo.length > 1 ? `<button class="small" data-mcp-all="${esc(s.name)}">Add to all</button>` : ''}</td></tr>`;
   }).join('');
   const missing = st.servers.filter((s) => missingFrom(s).length).length;
-  return `
-    <h3>MCP servers</h3>
-    <div class="dim small">Every server Claude Code and Codex have in their user settings (plus Claude's claude.ai connectors and plugin servers after a check). <b>Add</b> copies one across in that provider's own format; a Claude bearer header becomes Codex's token env var and back. Values of env vars and headers stay on the server.</div>
-    <div class="row"><button class="small" id="mcpCheck" ${busy ? 'disabled' : ''}>${busy === 'check' ? 'Checking…' : 'Check sign-in'}</button>
-      ${missing > 1 ? `<button class="small" id="mcpSync" ${busy ? 'disabled' : ''}>Add every server everywhere it's missing (${missing})</button>` : ''}
-      <span class="dim small">Checking starts or connects to each server (several seconds).</span></div>
-    ${st.servers.length ? `<table class="mcp"><thead><tr><th>Server</th><th>Runs</th>${PROVIDERS.map(([, l]) => `<th>${l}</th>`).join('')}<th></th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="dim small">No MCP servers yet. Add one with <code>claude mcp add</code> or <code>codex mcp add</code>, then copy it here.</div>'}
-    <dl class="info">${st.providers.map((p) => `<dt>${esc(PROVIDERS.find(([k]) => k === p.key)?.[1] ?? 'Ollama (built in)')}</dt><dd>${p.note ? esc(p.note) : p.installed ? `<code>${esc(p.config)}</code>` : 'not installed'}</dd>`).join('')}</dl>
-    <div class="dim small">Per project: right-click a project › Project settings › MCP servers turns them off for runs there (Claude also honours it when you run it yourself there).</div>`;
+  return sec('sec-mcp', 'MCP servers', `
+    ${check(`<button class="small" id="mcpCheck" ${busy ? 'disabled' : ''}>${busy === 'check' ? 'Checking…' : 'Check sign-in'}</button>
+      ${missing > 1 ? `<button class="small" id="mcpSync" ${busy ? 'disabled' : ''}>Add every server everywhere it's missing (${missing})</button>` : ''}`,
+      'Checking starts or connects to each server (several seconds).')}
+    ${wide(st.servers.length ? `<table class="set-table mcp"><thead><tr><th>Server</th><th>Runs</th>${PROVIDERS.map(([, l]) => `<th>${l}</th>`).join('')}<th></th></tr></thead><tbody>${rows}</tbody></table>` : '<div class="dim small">No MCP servers yet. Add one with <code>claude mcp add</code> or <code>codex mcp add</code>, then copy it here.</div>')}`,
+    { lead: `Every MCP server in Claude Code's and Codex's user settings. <b>Add</b> copies one to the other provider in its own format.${more('moreMcp', "Claude's claude.ai connectors and plugin servers appear after a check. A Claude bearer header becomes Codex's token env var and back. Values of env vars and headers stay on the server.")}` })
+    + sec('sec-mcpfiles', 'Where they live', `<dl class="info">${st.providers.map((p) => `<dt>${esc(PROVIDERS.find(([k]) => k === p.key)?.[1] ?? 'Ollama (built in)')}</dt><dd>${p.note ? esc(p.note) : p.installed ? `<code>${esc(p.config)}</code>` : 'not installed'}</dd>`).join('')}</dl>
+    <div class="set-help">Per project: right-click a project › Project settings › MCP servers turns them off for runs there (Claude also honours it when you run it yourself there).</div>`);
 }
 
 /** Wire the tab. `set(st, busy)` stores and re-renders; `showPane` is pane.js's viewer. */

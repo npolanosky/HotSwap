@@ -82,6 +82,10 @@ pub struct ProjectSettings {
     /// Show the Board's "Commit all" / "Deploy" buttons for this project (D41; off by default).
     pub commit_button: bool,
     pub deploy_button: bool,
+    /// The picture on the cartridge label (D125): `att:<attachment id>` or `file:<path in the
+    /// project>`; see `logo`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
 }
 
 impl ProjectSettings {

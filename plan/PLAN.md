@@ -160,6 +160,11 @@ Done when: the open items below are done or consciously dropped.
 - [x] D121 Check if attachments to cards were implemented properly - Can't seem to paste, drag, or otherwise attach files to a card. No upload attachment(s) button in card description editor either
 - [x] D122 Make Sandbox more discoverable from main page - Can't find where to use it right now
 - [x] D123 Allow window select/multi-select of cards in board columns
+- [x] D124 Settings menu overhaul
+- [x] D125 Add thumbnail images/icons to cartridges
+  Project settings › Logo: pick a repo image or an upload, or generate with Codex (gpt-image) / Claude (SVG) and revise with feedback. decisions/0006.
+- [x] D126 in appearance settings, add option to randomize project cards' color when they have not had a color assigned by the user
+- [x] D127 add option to group by last active date, and put on shelves accordingly (so instead of by category folder, it is by date group). Maybe have the date ranges we have now in the filter system, and also a created-on filter with a few options so cards can end up grouped chronologically
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).

@@ -73,12 +73,12 @@ export async function readyAdmin(hierarchy, inventory, prefer, probe) {
   return fallback && { ...fallback, localFailed: true };
 }
 
-// Settings › General › Scheduler hierarchy: one row per tier, a level picker per agent.
+// Settings › Agents › Routing: one row per tier, a level picker per agent.
 export function hierarchyHtml(hierarchy, esc) {
   const opts = n => `<option value="0" ${n ? '' : 'selected'}>off</option>` +
     Array.from({ length: MAX_LEVELS }, (_, i) => `<option value="${i + 1}" ${n === i + 1 ? 'selected' : ''}>${i + 1}</option>`).join('');
   const custom = ROWS.some(([row]) => hierarchy?.[row]);
-  return `<table class="hierarchy"><thead><tr><th></th>${AGENTS.map(a => `<th>${AGENT_LABELS[a]}</th>`).join('')}<th>Order</th></tr></thead><tbody>
+  return `<table class="set-table hierarchy"><thead><tr><th></th>${AGENTS.map(a => `<th>${AGENT_LABELS[a]}</th>`).join('')}<th>Order</th></tr></thead><tbody>
     ${ROWS.map(([row, label]) => {
       const lv = levels(hierarchy, row);
       return `<tr data-hrow="${row}"><td>${esc(label)}</td>${AGENTS.map(a => `<td><select class="small" data-hagent="${a}" aria-label="${esc(label)}: ${AGENT_LABELS[a]} level">${opts(rank(lv, a) + 1)}</select></td>`).join('')}

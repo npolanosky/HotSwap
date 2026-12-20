@@ -105,7 +105,16 @@ function wrap(ctx, text, maxW, maxLines) {
 
 function hex(n) { return '#' + n.toString(16).padStart(6, '0'); }
 
-function shellOf(card) {
+// Settings › Appearance › Random colours: a card nobody coloured gets a stable one from its id.
+const RANDOM_SHELLS = Object.keys(SHELL_COLORS).filter((k) => k !== 'neutral' && k !== 'grey');
+let randomShells = false;
+export function randomShell(id) {
+  let h = 2166136261;
+  for (const ch of String(id)) h = Math.imul(h ^ ch.charCodeAt(0), 16777619);
+  return RANDOM_SHELLS[(h >>> 0) % RANDOM_SHELLS.length];
+}
+export function shellOf(card) {
+  if (randomShells && card.shell_source !== 'override') return SHELL_COLORS[randomShell(card.id)];
   return card.case && card.shell === 'neutral' ? SAND_SHELL : (SHELL_COLORS[card.shell] ?? SHELL_COLORS.neutral);
 }
 
@@ -200,7 +209,8 @@ function mixColor(a, b, t) {
   return new THREE.Color(a).lerp(new THREE.Color(b), t);
 }
 
-function drawLabel(canvas, card) {
+/** `logo`: the project's picture (D125), a loaded image or null; it sits top right, under the band. */
+function drawLabel(canvas, card, logo = null) {
   const ctx = canvas.getContext('2d');
   const w = canvas.width, h = canvas.height, pad = 30;
   if (card.case) { drawCaseLabel(canvas, card); return; }
@@ -222,11 +232,15 @@ function drawLabel(canvas, card) {
   ctx.fillText(badges.join('  ') || (card.git.is_checkout ? 'GIT' : 'NO GIT'), pad, 30);
 
   ctx.textBaseline = 'alphabetic';
+  // logo: text beside it wraps short of it, text below it uses the full width
+  const S = logo ? Math.round(Math.min(190, h * 0.34)) : 0, logoBottom = 58 + 16 + S;
+  const room = (y) => (logo && y - 34 < logoBottom ? w - pad * 2 - S - 18 : w - pad * 2);
+  if (logo) drawLogo(ctx, logo, w - pad + 8 - S, 58 + 16, S);
   // name: shrink to fit at most 2 lines
   let size = 58, lines;
   do {
     ctx.font = `700 ${size}px ui-monospace, monospace`;
-    lines = wrap(ctx, card.group || card.parent ? card.name.split('/').pop() : card.name, w - pad * 2, 2); // a mini or a grouped project shows its own folder
+    lines = wrap(ctx, card.group || card.parent ? card.name.split('/').pop() : card.name, room(58 + size * 2 + 30), 2); // a mini or a grouped project shows its own folder
     size -= 4;
   } while (size > 30 && (lines.length > 2 || lines.some((l) => l.endsWith('…'))));
   ctx.fillStyle = '#16181c';
@@ -241,14 +255,15 @@ function drawLabel(canvas, card) {
     ? `${g.branch ?? '?'} · ${g.last_commit ?? 'no commits'}`
     : (card.last_handoff ? `last note ${card.last_handoff.at.slice(0, 10)}` : 'no git');
   y += 4;
-  for (const l of wrap(ctx, status, w - pad * 2, 1)) { ctx.fillText(l, pad, y); y += 32; }
+  for (const l of wrap(ctx, status, room(y), 1)) { ctx.fillText(l, pad, y); y += 32; }
 
   // phase, then the next step (at most 3 lines, bigger so it reads from further out)
   if (card.active_phase) {
     ctx.font = '700 25px ui-monospace, monospace';
     ctx.fillStyle = hex(shell);
-    for (const l of wrap(ctx, card.active_phase.toUpperCase(), w - pad * 2, 1)) { ctx.fillText(l, pad, y + 4); y += 36; }
+    for (const l of wrap(ctx, card.active_phase.toUpperCase(), room(y + 4), 1)) { ctx.fillText(l, pad, y + 4); y += 36; }
   }
+  if (logo) y = Math.max(y, logoBottom + 30);
   y += 8;
   ctx.font = '700 22px ui-monospace, monospace';
   ctx.fillStyle = '#8a8f98';
@@ -256,10 +271,20 @@ function drawLabel(canvas, card) {
   y += 36;
   ctx.font = card.next_step ? '600 30px ui-monospace, monospace' : 'italic 500 30px ui-monospace, monospace';
   ctx.fillStyle = card.next_step ? '#26292f' : '#8a8f98';
-  const room = Math.max(1, Math.min(3, Math.floor((h - y + 24) / 38)));
-  for (const l of wrap(ctx, card.next_step || 'No next step yet', w - pad * 2, room)) {
+  const nLines = Math.max(1, Math.min(3, Math.floor((h - y + 24) / 38)));
+  for (const l of wrap(ctx, card.next_step || 'No next step yet', w - pad * 2, nLines)) {
     ctx.fillText(l, pad, y); y += 38;
   }
+}
+
+/** The logo fitted (whole, centred) in an `s`-sized rounded square at x, y. */
+function drawLogo(ctx, img, x, y, s) {
+  const iw = img.naturalWidth || img.width || s, ih = img.naturalHeight || img.height || s;
+  const k = Math.min(s / iw, s / ih), dw = iw * k, dh = ih * k;
+  ctx.save();
+  ctx.beginPath(); ctx.roundRect(x, y, s, s, 14); ctx.clip();
+  ctx.drawImage(img, x + (s - dw) / 2, y + (s - dh) / 2, dw, dh);
+  ctx.restore();
 }
 
 const FLAT = new THREE.Quaternion();
@@ -541,6 +566,12 @@ export class Board {
     this.invalidate(true);
   }
 
+  setRandomColors(on) {
+    if (randomShells === on) return;
+    randomShells = on;
+    for (const c of this.carts.values()) this.updateCart(c, c.card);
+  }
+
   setGroupSizing(fitVisible) {
     if (this.racks.fitVisible === fitVisible) return;
     this.racks.fitVisible = fitVisible;
@@ -674,7 +705,9 @@ export class Board {
     const color = new THREE.Color(shellOf(card));
     cart.bodyMat.color.copy(color);
     cart.gripMat.color.copy(color).multiplyScalar(0.7);
-    drawLabel(cart.canvas, card);
+    // The logo loads on its own; the label is drawn again once it has.
+    const logo = card.settings?.logo ? this.h.logo?.(card, (id) => { const c = this.carts.get(id); if (c) this.updateCart(c, c.card); }) ?? null : null;
+    drawLabel(cart.canvas, card, logo);
     cart.tex.needsUpdate = true;
     this.invalidate();
   }

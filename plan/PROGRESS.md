@@ -1,5 +1,34 @@
 # Progress
 
+## 2026-12-20 D125 Logos on cartridges
+
+- Project settings › Logo (top of the dialog; saved as you pick): current logo + Remove. Pick from "Pictures & uploads" (the project's image attachments, newest first; Upload… / From host PC… add one on the `logo` pseudo-card and use it) or "Project folder" (images found in the repo, likely names first, build output and hidden folders skipped).
+- Generate with **Codex · image (gpt-image)** (Codex CLI's built-in image tool, headless `codex exec`) or **Claude · SVG drawing** (`claude -p`, Claude has no image model). After a picture is made, it becomes the base and the box asks "What to change"; Revise sends the picture plus the feedback (Codex gets it with `-i`; Claude gets the SVG source). Revise on any tile picks another base; Start over clears it. Runs in the background (one at a time per project), polled every 4 s, and survives closing the dialog. Research and choices: decisions/0006.
+- Code: new core/src/logo.rs (candidates, safe project-file reads, jobs, prompts, SVG safety check, 9 tests with fake CLIs); `ProjectSettings.logo` (`att:<id>` / `file:<path>`; set_project_settings keeps it); commands set_project_logo, project_logo, logo_candidates, logo_file_preview, logo_generate, logo_jobs; new app/src/logo.js (label image cache, SVG sizing, the settings panel) + app/test/logo.test.js; board.js drawLabel draws the logo top right with the text wrapping beside it; small hooks in main.js, api.js, assets.js (group title), style.css.
+- Checks: 154 core + web Rust tests, 94 JS tests and the Vite build pass. On a fixture server (port 8659): live generations with Codex and Claude, a revision from each (Codex honoured "white background, thicker arm" from the attached picture), the whole flow driven in Chromium (Revise → running → new picture becomes base → click to use → label updates). Path escapes and other projects' attachments are refused. Not checked: desktop (Tauri) build, the phone layout of the dialog, Codex failing for lack of login/quota (it surfaces the CLI's last message).
+- Uncommitted; D124/D126/D127 changes are in the same tree.
+
+## 2026-12-20 D124 Settings menu overhaul
+
+- Two sub-agents reviewed Settings: one for structure, one for visuals. They wrote proposals, which I merged into one spec. One then rewrote the markup while the other wrote the CSS, coordinating directly. They cross-reviewed each other's work and fixed what the reviews found.
+- New **Agents** tab: Queue, Starting an agent, Routing (hierarchy + models for auto-routing), Ollama, Usage limit, Idle sessions. General is now You (identity, projects folder) and Setup (Programs, Agent skill, Claude Code connections). Appearance is split into Theme, Sound, Board and Camera. MCP and About use the same cards.
+- Every section is a card. Rows are label | control, with help under the control. The column is 880px wide; Keybinds stays wide. Long help is folded under "More", with no facts dropped. Status is shown as green/amber/red chips. Phone and side-panel layouts stack. New app/src/settings-ui.js holds the helpers. The CSS is one block scoped under `#settings` in style.css, and dead `.agentmodes`/`.integ` rules were removed.
+- Fixes: open "More" blocks and the scroll position survive the redraws that follow opening Settings. Before, the scheduler's Edit jumped to Routing and then back to the top after about 2 s. A saved tab that's unknown or hidden falls back to General. `editHierarchy` opens Agents. README and the user-visible "Settings ›" pointers now name Agents.
+- Checks: 90 JS tests and the Vite build pass; `cargo check -p hotswap-core` passes. Screenshots on a fixture covered all 6 tabs on desktop, phone (390px), the side panel and Catppuccin Latte. Driven in Chromium: projects folder Save/Default, Agents at once surviving a reload, hierarchy Defaults, More open state, the scroll fix. Not checked: the desktop (Tauri) build.
+- D126 and D127 ran in parallel and also edited main.js; their changes are in the same uncommitted tree. Handoff for Review. Uncommitted.
+
+## 2026-12-20 D126 Random colours for uncoloured cards
+
+- Settings › Appearance › Board: "Random colours for cards you haven't coloured" (off by default, remembered in the browser). When on, a card without a colour set by the user (`shell_source` not `override`, so folder-icon colours are replaced too) gets a stable colour hashed from its id (`randomShell` in board.js, never neutral or grey). Colours you set are untouched; turning it off restores the originals.
+- Hooks: `shellOf` in board.js, `Board.setRandomColors`, one checkbox and handler plus a startup call in main.js. New test app/test/randomcolor.test.js; 90 JS tests and the Vite build pass.
+- Not verified: no browser run or screenshot. Rack and zone rim colours still use the stored group colour. Uncommitted.
+
+## 2026-12-20 D127 Group shelves by date
+
+- New header select "Group by folder / last active / created". Date modes replace the folder shelves with virtual shelves per age band (last active reuses the Active-within ranges: 24 h, 3 d, 1 w, 2 w, 1 m, 3 m, 6 m, 1 y, older; created uses week/month/3 months/6 months/year/older), each ordered newest first. Remembered in the browser; folder groups on disk are untouched, and virtual shelves never save layout or position (ids `date:*`).
+- Core `Card.created` (folder birth time). New app/src/datebands.js with hooks in main.js (`boardCards`, select, save guards) and index.html. 90 JS tests (3 new), 145 core tests, Vite build pass. Driven in headless Chromium on a fixture with aged folders: bands appear in order with the right carts.
+- Not done: the shelves are auto-placed in a column (Tidy not tried); mobile view ignores the mode; dragging a cart onto another date shelf does nothing useful (no date to set). Uncommitted.
+
 ## 2026-12-20 Deploy of e73da99 (side task)
 
 - Committed the accepted C7 (3D group sizing by visible cartridges) and C8 (camera field spinner fix) front-end work plus plan notes as e73da99 after 86 JS tests and the Vite build passed.

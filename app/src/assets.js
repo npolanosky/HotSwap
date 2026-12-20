@@ -36,7 +36,7 @@ export function groups(list, items) {
   for (const a of list) { const k = a.item ?? ''; if (!by.has(k)) by.set(k, []); by.get(k).push(a); }
   const order = ['', ...items.map((i) => i.key)];
   const rest = [...by.keys()].filter((k) => !order.includes(k)); // a card since removed from the plan
-  return [...order, ...rest].filter((k) => by.has(k)).map((k) => ({ key: k, title: k === '' ? 'Project' : (items.find((i) => i.key === k)?.title ?? k), list: by.get(k) }));
+  return [...order, ...rest].filter((k) => by.has(k)).map((k) => ({ key: k, title: k === '' ? 'Project' : k === 'logo' ? 'Logo pictures (Project settings › Logo)' : (items.find((i) => i.key === k)?.title ?? k), list: by.get(k) }));
 }
 
 function lightbox(a, pv) {

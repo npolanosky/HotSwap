@@ -1,7 +1,7 @@
 import { AGENT_LABELS, AGENTS } from './hierarchy.js';
 
 export function modelExclusionsHtml(models, exclusions, esc) {
-  return `<details id="modelExclusions"><summary>Models for automatic routing</summary>
+  return `<details class="more" id="modelExclusions"><summary>Models for automatic routing</summary>
     <p class="dim small">Uncheck a model to skip it when auto-routing tasks. To use it on a specific card, select it in Description &amp; agent.</p>
     ${AGENTS.map(agent => {
       const excluded = exclusions?.[agent] ?? [];

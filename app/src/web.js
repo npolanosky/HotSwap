@@ -2,6 +2,7 @@
 // section (installed release, updates, auto-update) and a banner when the server has been updated
 // under an open page. Everything here is a no-op in the desktop app.
 import { api, web } from './api.js';
+import { sec, row, check, wide } from './settings-ui.js';
 
 let info = null;
 let loaded = null; // the release this page was loaded from
@@ -51,25 +52,30 @@ export function startWebWatch() {
 }
 
 /** Restart button; two clicks, like the other destructive Settings buttons. */
-const restartHtml = (supervised) => `<div class="row"><button class="small" id="srvRestart">Restart server</button>
-  ${supervised ? '' : '<span class="dim small">Not running as a service: it won\'t come back by itself.</span>'}</div>`;
+const restartHtml = (supervised) => check('<button class="small" id="srvRestart">Restart server</button>',
+  supervised ? '' : 'Not running as a service: it won\'t come back by itself.');
+
+const card = (body, head = '') => sec('sec-server', 'Server', body, { head });
 
 /** The Server section of Settings › About, or '' in the desktop app. */
 export function serverSettingsHtml() {
   if (!web) return '';
-  if (!info) return '<h3>Server</h3><div class="dim small">Checking…</div>';
-  if (!info.installed) return `<h3>Server</h3><div class="small">Running from source (<code>${esc(info.release)}</code>), not an installed release: no updates here.</div>${restartHtml(false)}`;
+  if (!info) return card('<div class="dim small">Checking…</div>');
+  if (!info.installed) return card(`<div class="sec-lead">Running from source (<code>${esc(info.release)}</code>), not an installed release: no updates here.</div>${restartHtml(false)}`);
   const rel = (r) => `<code>${esc(r.id)}</code> <span class="dim">${esc(when(r.built))}${r.note ? ` · ${esc(r.note)}` : ''}</span>`;
   const latest = info.latest;
-  return `<h3>Server</h3>
-    <div class="small">Running ${rel(info.releases.find((r) => r.id === info.release) ?? { id: info.release })}</div>
-    ${info.update_available && latest ? `<div class="row"><span class="small">New release: ${rel(latest)}</span>
-      <button class="small primary" id="srvInstall" data-id="${esc(latest.id)}" title="Agents keep running in tmux; open terminal views reconnect after the reload">Install and restart</button></div>` : '<div class="dim small">Up to date.</div>'}
-    <label class="small"><input type="checkbox" id="srvAuto" ${info.auto_update ? 'checked' : ''}> Install new releases automatically</label>
-    <details class="small"><summary>Releases on this server (${info.releases.length})</summary>
-      ${info.releases.map((r) => `<div class="row">${rel(r)} ${r.id === info.release ? '<span class="okmark">running</span>' : `<button class="small" data-srv-switch="${esc(r.id)}">Switch to</button>`}</div>`).join('')}
-    </details>
-    <div class="dim small">Installed in ${esc(info.home)}. Publish a release from a checkout with <code>tools/web/publish.sh</code>.</div>${restartHtml(true)}`;
+  const update = info.update_available && latest;
+  return card(`
+    ${row('Running', rel(info.releases.find((r) => r.id === info.release) ?? { id: info.release }))}
+    ${update ? row('New release', `${rel(latest)}
+      <button class="small primary" id="srvInstall" data-id="${esc(latest.id)}" title="Agents keep running in tmux; open terminal views reconnect after the reload">Install and restart</button>`) : ''}
+    ${check(`<label><input type="checkbox" id="srvAuto" ${info.auto_update ? 'checked' : ''}> Install new releases automatically</label>`)}
+    ${wide(`<details class="small" id="srvReleases"><summary>Releases on this server (${info.releases.length})</summary>
+      ${info.releases.map((r) => `<div class="row">${rel(r)} ${r.id === info.release ? '<span class="chip ok">running</span>' : `<button class="small" data-srv-switch="${esc(r.id)}">Switch to</button>`}</div>`).join('')}
+    </details>`)}
+    ${restartHtml(true)}
+    <div class="set-help">Installed in ${esc(info.home)}. Publish a release from a checkout with <code>tools/web/publish.sh</code>.</div>`,
+    update ? '<span class="chip warn">update available</span>' : '<span class="chip ok">✓ up to date</span>');
 }
 
 /** Wire the section's buttons after Settings renders; `rerender` draws Settings again. */

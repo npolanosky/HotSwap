@@ -134,8 +134,72 @@ fn set_project_settings(app: State<'_, App>, id: String, settings: hotswap_core:
         max_agents: settings.max_agents.filter(|n| *n > 0),
         commit_button: settings.commit_button,
         deploy_button: settings.deploy_button,
+        logo: None,
     };
-    edit(&app, &id, |m| m.settings = s)
+    // The logo has its own command (set_project_logo); saving the other settings keeps it.
+    edit(&app, &id, |m| m.settings = hotswap_core::ProjectSettings { logo: m.settings.logo.take(), ..s })
+}
+
+/// The cartridge label's picture (D125): `att:<id>`, `file:<path in the project>` or none.
+#[tauri::command]
+fn set_project_logo(app: State<'_, App>, id: String, logo: Option<String>) -> Res<()> {
+    let logo = logo.map(|l| l.trim().to_string()).filter(|l| !l.is_empty());
+    if let Some(l) = &logo {
+        // Refuse one that can't be drawn now rather than show a blank label later.
+        project_logo_image(&app, &id, l)?;
+    }
+    edit(&app, &id, |m| m.settings.logo = logo)
+}
+
+fn project_logo_image(app: &State<'_, App>, id: &str, logo: &str) -> Res<String> {
+    let store = app.store.lock().map_err(err)?;
+    let (name, _) = store.by_id(id).ok_or("unknown project")?;
+    hotswap_core::logo::image(store.dir(), id, &app.root.join(name), logo).map_err(err)
+}
+
+/// A project's logo as a data URL, for its label. None: it has none.
+#[tauri::command]
+fn project_logo(app: State<'_, App>, id: String) -> Res<Option<String>> {
+    let logo = app.store.lock().map_err(err)?.by_id(&id).ok_or("unknown project")?.1.settings.logo.clone();
+    logo.map(|l| project_logo_image(&app, &id, &l)).transpose()
+}
+
+/// Pictures in the project folder that could be its logo (relative paths, likely ones first).
+#[tauri::command]
+async fn logo_candidates(app: State<'_, App>, id: String) -> Res<Vec<String>> {
+    let name = app.store.lock().map_err(err)?.by_id(&id).ok_or("unknown project")?.0.clone();
+    let dir = app.root.join(name);
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::logo::candidates(&dir)).await.map_err(err)
+}
+
+/// A picture in the project folder as a data URL (the logo picker's thumbnails).
+#[tauri::command]
+fn logo_file_preview(app: State<'_, App>, id: String, path: String) -> Res<String> {
+    project_logo_image(&app, &id, &format!("file:{path}"))
+}
+
+/// Make a logo with Codex (raster) or Claude (SVG) in the background; `logo_jobs` reports it.
+#[tauri::command]
+fn logo_generate(app: State<'_, App>, mut spec: hotswap_core::logo::Spec) -> Res<hotswap_core::logo::Job> {
+    let store = app.store.lock().map_err(err)?;
+    let (name, _) = store.by_id(&spec.project_id).ok_or("unknown project")?;
+    if spec.name.trim().is_empty() {
+        spec.name = name.rsplit('/').next().unwrap_or(name).to_string();
+    }
+    hotswap_core::logo::start(store.dir(), spec, &now_utc()).map_err(err)
+}
+
+#[derive(serde::Serialize)]
+struct LogoJobs {
+    jobs: Vec<hotswap_core::logo::Job>,
+    history: Vec<hotswap_core::logo::Gen>,
+}
+
+/// This project's logo generations: running and recent ones, and what each kept picture was asked for.
+#[tauri::command]
+fn logo_jobs(app: State<'_, App>, id: String) -> Res<LogoJobs> {
+    let dir = data_dir(&app)?;
+    Ok(LogoJobs { jobs: hotswap_core::logo::jobs(&id), history: hotswap_core::logo::history(&dir, &id) })
 }
 
 /// The folders under `path` for the folder picker (D28); empty path = home.

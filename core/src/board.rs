@@ -56,6 +56,9 @@ pub struct Card {
     pub last_active: Option<i64>,
     /// Folder mtime for cartridge aging when no recorded work or commit is available.
     pub folder_modified: Option<i64>,
+    /// Unix seconds the folder was created (its birth time; None where the filesystem has none).
+    /// For grouping the board by age (D127).
+    pub created: Option<i64>,
     /// Project-level behaviour set in Hot Swap (D20).
     pub settings: crate::store::ProjectSettings,
     /// A group's shelf grid and cell order (D22).
@@ -70,6 +73,11 @@ fn last_active(dir: &Path, sources: &[String], handoff: Option<&HistoryEntry>) -
         best = best.max(mtime(&dir.join(s)));
     }
     best.max(handoff.and_then(|h| crate::store::parse_utc(&h.at)))
+}
+
+fn birth(path: &Path) -> Option<i64> {
+    std::fs::metadata(path).ok()?.created().ok()?
+        .duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs() as i64)
 }
 
 fn mtime(path: &Path) -> Option<i64> {
@@ -120,6 +128,7 @@ pub fn build(store: &mut Store, root: &Path) -> io::Result<Vec<Card>> {
                 } else {
                     None
                 };
+                let created = birth(&e.path);
                 Card {
                     active_phase: rec.active_phase.clone(),
                     description: rec.description.clone(),
@@ -149,6 +158,7 @@ pub fn build(store: &mut Store, root: &Path) -> io::Result<Vec<Card>> {
                     settings: meta.settings.clone(),
                     last_active: active,
                     folder_modified,
+                    created,
                     linked,
                     layout: meta.layout.clone(),
                 }

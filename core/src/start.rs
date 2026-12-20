@@ -36,7 +36,7 @@ impl Agent {
 
     /// The program that actually runs, for everything keyed on a session's agent: delivering
     /// messages, the installed skill, process detection. Ollama runs in Hot Swap's own loop
-    /// (`ollama`) unless Settings › Ollama picks Codex or Claude Code and it's installed.
+    /// (`ollama`) unless Settings › Agents › Ollama picks Codex or Claude Code and it's installed.
     pub fn harness(self) -> &'static str {
         self.harness_with(ollama_harness_setting().as_deref(), has_program)
     }
