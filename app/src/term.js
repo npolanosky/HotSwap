@@ -10,6 +10,7 @@ import { ClipboardAddon } from '@xterm/addon-clipboard';
 import '@xterm/xterm/css/xterm.css';
 import { api } from './api.js';
 import { initTermBar, touchScroll } from './mterm.js';
+import { clipboardProvider } from './termclip.js';
 
 const views = new Map();
 // Told when a view's tmux client exits (its pane or window closed): `(pane)`. The page then
@@ -59,7 +60,7 @@ function create(key, pane) {
   const term = new Terminal({ fontFamily: 'ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace', fontSize: fontSize(), cursorBlink: true, scrollback: 0, theme: theme() });
   const fit = new FitAddon();
   term.loadAddon(fit);
-  term.loadAddon(new ClipboardAddon()); // tmux's drag-select copies by OSC 52: land it on the local clipboard
+  term.loadAddon(new ClipboardAddon(undefined, clipboardProvider())); // tmux's drag-select copies by OSC 52: land it on the local clipboard (J8: empty selection)
   const v = { host, term, fit, pane, id: null, opened: false, closed: false };
   const start = async () => {
     try {

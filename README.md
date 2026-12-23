@@ -19,7 +19,7 @@ Hot Swap stores its data on the machine running the desktop app or web server. Y
 - **Inbox** shows questions, permission prompts, reviews, and your to-dos.
 - **Agents** opens each session’s chat and interactive terminal.
 - **Tasks** shows running and queued work, projects, and their cards. Select a phase when adding a card. Tap a card and choose **Edit card** to make changes where editing is available.
-- **More** opens service details and settings. Choose **Desktop layout** to open the 3D board. Add `?m=1` to the URL to return to the phone layout.
+- The phone layout opens automatically when the window is 900 px wide or narrower. **More** opens service details and settings. Choose **Desktop layout** to keep the 3D board in a small window. Add `?m=1` to the URL to return to the phone layout.
 
 ## Install
 
@@ -107,7 +107,7 @@ In **Settings → General → Card identity**, set the name used on new cards. E
 
 Run `hotswap todo list` in a project to see open owner tasks. For actions or research only the owner can do, use `hotswap todo add "Check the hardware revision" --item A1`. Use `--phase "Exact heading"` to pick a phase directly. Omitting both uses the running card or active phase. A linked task follows its card when it moves.
 
-The owner can check off tasks under **For you** at the bottom of **To do** and reopen them from **Done**. These tasks stay in local Hot Swap data, outside the agent queue and the repository. They never pause a run. Use `hotswap ask "Question" --item ID` when work depends on an answer. Pass the full card key, such as `plan/PLAN.md#A1`, to target a specific parallel run.
+The owner's tasks are consolidated on their own **For you** board, the first tab before the plan phases. It has user-workflow columns (**To do**, **Doing**, **Waiting**, **Done**) with drag-and-drop between them, an add form in **To do**, and each task's phase shown as a link back to that phase's board. The same tasks still appear under **For you** at the bottom of **To do** and under **Done** in the phase they were created in. These tasks stay in local Hot Swap data, outside the agent queue and the repository. They never pause a run. Use `hotswap ask "Question" --item ID` when work depends on an answer. Pass the full card key, such as `plan/PLAN.md#A1`, to target a specific parallel run.
 
 ## Project chat
 

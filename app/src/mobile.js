@@ -2,20 +2,34 @@
 // project opens its kanban board (the project modal), which gets the whole screen; the console
 // is a sheet behind a button. Everything else is the normal app, restyled by `body.mobile`.
 //
-// Used when the screen is narrow, or forced with `?m=1` (off: `?m=0`; remembered).
+// Used when the window is narrow, or forced with `?m=1` (off: `?m=0`; remembered).
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const base = (name) => name.split('/').pop();
 const byName = (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase());
 
-/** Phone layout on? `?m=1` / `?m=0` decide (and stick); else the screen width. */
+/** Below this width the desktop layout is too cramped. It covers the desktop app's old
+ *  900 px minimum width, so a browser, PWA or desktop window can all reach the phone app. */
+export const MOBILE_MAX_WIDTH = 900;
+export const MOBILE_QUERY = `(max-width: ${MOBILE_MAX_WIDTH}px)`;
+
+/** Phone layout on? `?m=1` / `?m=0` decide (and stick); else the window width. Pure, for tests. */
+export function mobileLayout({ query = null, stored = null, narrow = false }) {
+  if (query === '1' || query === '0') return query === '1';
+  if (stored === '1' || stored === '0') return stored === '1';
+  return !!narrow;
+}
+
+/** Phone layout on? `?m=1` / `?m=0` decide (and stick); else the window width. */
 export function wantMobile() {
   const q = new URLSearchParams(location.search).get('m');
-  if (q === '1' || q === '0') { try { localStorage.setItem('hotswap.mobile', q); } catch { /* private mode */ } }
-  const forced = q ?? (() => { try { return localStorage.getItem('hotswap.mobile'); } catch { return null; } })();
-  if (forced === '1') return true;
-  if (forced === '0') return false;
-  return matchMedia('(max-width: 820px)').matches;
+  let stored = null;
+  try { stored = localStorage.getItem('hotswap.mobile'); } catch { /* private mode */ }
+  if (q === '1' || q === '0') {
+    try { if (stored !== q) localStorage.setItem('hotswap.mobile', q); } catch { /* private mode */ }
+    stored = q;
+  }
+  return mobileLayout({ query: q, stored, narrow: matchMedia(MOBILE_QUERY).matches });
 }
 
 const collapsed = () => { try { return new Set(JSON.parse(localStorage.getItem('hotswap.mcollapsed') ?? '[]')); } catch { return new Set(); } };
@@ -174,7 +188,7 @@ export function decorateKanban(modal) {
     fb.querySelector('[data-yes]').onclick = () => keyTo(edit, 'Enter');
     fb.querySelector('[data-no]').onclick = () => keyTo(edit, 'Escape');
   }
-  for (const li of kb.querySelectorAll('li.card[data-key]')) {
+  for (const li of kb.querySelectorAll('li.card[data-key], li.owner-task[data-owner-row]')) {
     if (li.querySelector('.mmore')) continue;
     const b = document.createElement('button');
     b.className = 'mmore';

@@ -117,6 +117,8 @@ fn catalog(bytes: &[u8], id: &str) -> io::Result<Value> {
         .get_mut(0)
         .and_then(Value::as_object_mut)
         .ok_or_else(|| io::Error::other("Codex did not provide a bundled model catalog"))?;
+    // Use direct tools and standard Responses instead of inheriting Codex's Code Mode
+    // and Responses Lite from the bundled model.
     for (field, value) in json!({
         "slug": id, "display_name": "SubQ Savant",
         "context_window": 4000000, "max_context_window": 4000000,
@@ -127,6 +129,7 @@ fn catalog(bytes: &[u8], id: &str) -> io::Result<Value> {
             {"effort":"max","description":"Deepest"}
         ],
         "service_tiers": [], "default_service_tier": null, "additional_speed_tiers": [],
+        "tool_mode": "direct", "use_responses_lite": false,
         "apply_patch_tool_type": null, "supports_reasoning_summary_parameter": false,
         "support_verbosity": false
     })
@@ -208,13 +211,23 @@ mod tests {
 
     #[test]
     fn savant_catalog_replaces_provider_specific_capabilities() {
-        let catalog = catalog(br#"{"models":[{"slug":"gpt","service_tiers":[1],"supports_reasoning_summary_parameter":true,"other":"preserved"}]}"#, MODEL).unwrap();
+        let bundled = json!({"models": [{
+            "slug": "gpt",
+            "service_tiers": [1],
+            "tool_mode": "code_mode_only",
+            "use_responses_lite": true,
+            "shell_type": "unified_exec",
+            "supports_reasoning_summary_parameter": true,
+        }]});
+        let catalog = catalog(&serde_json::to_vec(&bundled).unwrap(), MODEL).unwrap();
         let model = &catalog["models"][0];
         assert_eq!(model["slug"], MODEL);
         assert_eq!(model["context_window"], 4_000_000);
         assert_eq!(model["service_tiers"], json!([]));
+        assert_eq!(model["tool_mode"], "direct");
+        assert_eq!(model["use_responses_lite"], false);
+        assert_eq!(model["shell_type"], "unified_exec");
         assert_eq!(model["supports_reasoning_summary_parameter"], false);
-        assert_eq!(model["other"], "preserved");
         assert!(super::catalog(b"{\"models\":[]}", MODEL).is_err());
     }
 

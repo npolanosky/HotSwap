@@ -1,5 +1,74 @@
 # Progress
 
+## 2026-12-23 F3 Auto switch to mobile view when the window is too small
+
+- The phone layout now switches on at a 900 px window width and back off above it, in a browser, an installed PWA or the desktop app. The desktop app's minimum width was 900 px while the phone breakpoint was 820 px, so its window could never be small enough; it is now 360 px. The breakpoint and the media query are one exported constant (`MOBILE_MAX_WIDTH`, `MOBILE_QUERY` in `app/src/mobile.js`), and `main.js` reacts to both the media query change and a window resize fallback so a webview that misses the change event still switches.
+- The remembered `?m=1` / `?m=0` choice still wins (the phone's **Desktop layout** button keeps working); without one, the window width decides. `app/test/mobile.test.js` covers the decision and checks that the desktop minimum width can reach the breakpoint.
+- Checked: all 24 front-end test files pass (including 3 new tests in `app/test/mobile.test.js`) and the Vite build passes. In headless Chromium on an isolated fixture, resizing 1440 → 901 → 900 → 500 → 1200 switched desktop/mobile in both directions, a fresh and a reloaded 500 px window opened in mobile, resizing with `MediaQueryList` change events disabled still switched via the resize fallback, and `?m=0` / `?m=1` overrides were honoured and remembered across reloads. An installed Chromium PWA launched in standalone mode switched desktop → mobile at 900 and back at 1100.
+- Failed attempts: the first headless Chromium launches were blocked by the command sandbox and needed escalation. Emulating `display-mode: standalone` through CDP did not change `matchMedia` in this Chromium, so the PWA check installed and launched the app instead.
+- Not checked: the native Tauri window at 360 px (the webkit libraries are not installed here); the config change is `minWidth` 360.
+
+### Handoff
+
+- Ready for F3 review with local changes only. No commit or release.
+
+## 2026-12-23 F4 Board header buttons overlapping the Console
+
+- Cause: the board modal ends where the Console starts, but its header row (tabs, Architect, Commit all, Deploy, Add all to queue, search) could not wrap, so below about 1300px wide the right-hand controls spilled over the Console.
+- Fix: two CSS rules at the end of `app/src/style.css`. On desktop the row wraps, reversed so the tabs stay on the line above the content; the action buttons no longer break their labels. Mobile layout unchanged.
+- Checked on a fixture server in headless Chromium with Commit all and Deploy enabled: before, controls overflowed at 1280, 1100, 1000 and 900px; after, none do from 1600 to 900px. 119 front-end tests and the Vite build pass.
+- At some widths the buttons split across two rows (e.g. 1100px: Add all to queue above, Commit all and Deploy beside the tabs). Desktop (Tauri) webview not checked.
+
+### Handoff
+
+- Ready for F4 review with local changes. No commit or release.
+
+## 2026-12-23 D137 Consolidated For you board
+
+- Added **For you** as the first tab before the phases. It collects every owner to-do across phases in user-workflow columns (**To do**, **Doing**, **Waiting**, **Done**), shows each task's phase as a link to that phase's board, and keeps the same tasks inside the phase they belong to. Tasks can be dragged between columns, moved from the card menu, edited or deleted as before, and added from **To do** with a phase picker (`app/src/ownerboard.js`, `app/src/main.js`, `app/src/style.css`, `app/src/mobile.js`).
+- `core/src/owner.rs` stores a `status` (`todo`/`doing`/`waiting`/`done`) alongside `done`, and reads old done-only owner files as Done. New `set_owner_status` and `add_owner_todo` commands (`app/src-tauri/src/commands.rs`, `main.rs`, `app/src/api.js`) back the board.
+- Tests: 23 front-end test files (3 new owner-board tests) and the Vite build pass. Rust: hotswap-core 167 passed + 1 ignored, fixture 1, hotswap-web 5; `cargo build -p hotswap-web` passes. In headless Chromium on an isolated fixture, verified the tab order, tasks in all four columns, legacy done data, phase-board duplicates, adding to a selected phase, search, drag between columns, the status menu, phase jump, and the mobile column strip and ⋯ menu, with no console errors.
+- Failed attempts: the first owner-board test expected a phase-less task to be hidden from the Active phase view (J1 keeps it visible), so the assertion was corrected. The first browser script selected the active phase by its display name instead of `data-pf="active"` and stopped after the initial screenshot; reran using `data-phase`.
+- Not verified: the Tauri desktop shell (webkit libraries are not installed here). No commit or release.
+
+### Handoff
+
+- Ready for D137 review with local changes only. Nothing is committed or released.
+
+## 2026-12-23 J7 SubQ errors when running via Codex
+
+- The screenshot shows SubQ rejecting `functions.exec` as a duplicate after a shell call. Hot Swap based Savant's catalog on Codex's first bundled model, which in Codex 0.179.0 uses Code Mode and Responses Lite. Savant now requests direct tools and standard Responses, with a regression assertion in the catalog test.
+- The fixture initially hit the sandbox's loopback restriction and then exposed the inherited Responses Lite format. With a disposable Codex configuration and a fake key, the loopback comparison captured `functions.exec` in the old catalog's requests. The fixed catalog sent direct `exec_command` definitions with unique tool names and returned a real shell result to the mock endpoint. The fixture did not reproduce SubQ's server-side validation.
+- Core and web tests passed on retry with 173 passed and one ignored. The first run hit a transient executable-file race in an unrelated logo fixture.
+
+### Handoff
+
+- Review the local J7 changes. After the fix is deployed, start a fresh SubQ-via-Codex session and verify one read-only shell call against the live API. The live provider and existing panes were not exercised. No commit or deployment was made.
+
+## 2026-12-23 D139 Breathing highlight for Deploying
+
+- The Deploying button now pulses between two theme-accent tints while a rollout is active. Reduced motion keeps the highlight steady and pauses the button's spinner. The idle Deploy styling returns when the run clears.
+- The first Chromium launch was blocked by the command sandbox, and the first fixture check caught a button being replaced during startup. Retried with an isolated fixture and waited for the rendered button. On the production build, headless Chromium verified desktop and mobile animation, reduced motion, and return to idle.
+- The Vite build passed. The full front-end suite passed all 112 tests on rerun after an in-progress D137 owner-board test initially failed.
+
+### Handoff
+
+- Ready for D139 review with local changes. Verification used a simulated deploy session. No commit or release was made.
+
+## 2026-12-23 J8 Copying text from terminals (tmux drag-copy)
+
+- Asked: copying text out of an agent's terminal (drag-select in the tmux view) does not reach the clipboard.
+- Cause: tmux copies with OSC 52 and an empty selection parameter (`ESC]52;;<base64>`, checked with a private tmux 3.4 server: the copy and the bytes are right). xterm's `ClipboardAddon` default provider writes only when the parameter is exactly `c`, so it dropped every tmux copy. D42 added the addon but its tmux path was never tried in a browser.
+- Fix: `app/src/termclip.js` (new) is a clipboard provider that treats an empty parameter as `c`, and falls back to a hidden textarea + `execCommand('copy')` if the async clipboard API refuses. `term.js` passes it to the addon (2-line change).
+- Checked: `node --test app/test/*.test.js` 116 pass (4 new in `termclip.test.js`); the Vite build passes. In headless Chromium with the real xterm.js and addon, tmux's exact bytes: clipboard stays `before` with the old addon, reads `hello copy ` with the provider.
+- Not checked: a real drag in a Hot Swap tmux view on a fixture (needs a live agent pane); the Tauri desktop webview; the phone. Not committed or released.
+
+## 2026-12-23 D138 Double-click opens Description & agent, with a title field
+
+- Double-clicking a To do or Queued card (also a two-tap on touch) now opens Description & agent instead of editing the text in place. Right-click › Edit text still edits in place. Review, Running and Done double-clicks are unchanged.
+- The dialog has a Title field on top (Enter saves). It follows the Edit text rule: editable for To do and Queued (now also a To do card held in Decisions, menu too), read-only otherwise and for external projects. `editItemPref`, `renameCard`, `canRename` in main.js; the phone sheet uses the same dialog.
+- 109 front-end tests and the Vite build pass. Checked on a fixture server in headless Chromium: double-click, rename, description kept after reopening, menu entry, read-only on a Done card. Phone layout and a hash-id card's rename not tried. Not committed or released.
+
 ## 2026-12-23 Deploy 0.7.5+20261223221023.a8df0d4
 
 - Committed the J6 send-back work (Claude `waiting` → blocked with `waitingFor`, built-in loop approval text "Permission to …", plan D137/D138) as `a8df0d4` after core 166 + web 5/1 and 109 front-end tests passed, then ran `tools/web/publish.sh --note "J6 permission prompts in Decisions"`. Release `0.7.5+20261223221023.a8df0d4` is named in latest.json; auto-update is on so the server installs it within ~10 s. The running server's installed version was not read back (`/api/_server` needs a sign-in) — check Settings › About › Server. Nothing pushed.

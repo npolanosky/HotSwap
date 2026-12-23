@@ -22,7 +22,7 @@ import { reassign } from './reassign.js';
 import { neighbours, tree as linkTree } from './links.js';
 import { showPane, confirmPaneClose, onPaneClosed } from './pane.js';
 import { handedOff, returnedReviewNote } from './phonemodel.js';
-import { wantMobile, renderMobileList, decorateKanban, setMobileBadge, mobileModal, initBackStack } from './mobile.js';
+import { MOBILE_QUERY, wantMobile, renderMobileList, decorateKanban, setMobileBadge, mobileModal, initBackStack } from './mobile.js';
 import { initPhone, setPhone } from './phone.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
 import { mountAssets } from './assets.js';
@@ -32,6 +32,7 @@ import { mcpSettingsHtml, wireMcpSettings, mountMcpProject } from './mcp.js';
 import { mountTerms, focusedTerm, sweepTerms, onViewEnd, resetPane } from './term.js';
 import { Board, SHELL_COLORS, DEFAULT_VIEW, TILT } from './board.js';
 import { search, cardText, historyText } from './cardsearch.js';
+import { OWNER_COLUMNS, OWNER_STATUS_LABELS, ownerColumns, ownerInPhase, ownerOpenCount, ownerStatus, ownerStatusLabel } from './ownerboard.js';
 import { mountMultiSelect, paintSelection, cardKeys, inOrder } from './multisel.js';
 import { THEMES, themeById, applyTheme } from './themes.js';
 import { ACTIONS, MOUSE, combo, bindings, keymap, overridesFrom, pretty } from './keys.js';
@@ -54,6 +55,8 @@ const COLUMNS = [
 ];
 /** Columns a card can't be dropped into: only an agent puts a card there. */
 const AGENT_COLUMNS = ['InProgress', 'Decisions', 'Review'];
+/** Special phase filter: the consolidated board of owner to-dos (D137). */
+const OWNER_FILTER = '@you';
 // Panel widths (px), resizable by dragging their edge; double-click an edge resets it.
 const SIZES = { left: ['--left-w', 360, 280, 0.5], console: ['--console-w', 340, 260, 0.45] };
 
@@ -91,6 +94,8 @@ const state = {
   msel: new Set(),      // kanban cards picked together (D123): item keys
   mselProject: null,    // the project those keys belong to
   modalTab: 'board',    // kanban window tab: board | history | assets | agents
+  ownerAdding: false,   // D137: the add form on the For you board
+  ownerAddDraft: '',
   drafts: JSON.parse(localStorage.getItem('hotswap.drafts') ?? '{}'), // unsent messages per session
 };
 
@@ -407,7 +412,14 @@ function applyMobile() {
   setPhone(on); // the phone app (F1) over the restyled desktop: main's dialogs still open over it
   renderMobile();
 }
-matchMedia('(max-width: 820px)').addEventListener('change', applyMobile);
+
+// Keep the layout in step with the window: the media query is the trigger, and a resize check
+// covers webviews where its change event is late or missing (only redraws when the answer changes).
+const onMobileQuery = () => { if (wantMobile() !== mobileOn()) applyMobile(); };
+const mobileQuery = matchMedia(MOBILE_QUERY);
+if (mobileQuery.addEventListener) mobileQuery.addEventListener('change', onMobileQuery);
+else mobileQuery.addListener?.(onMobileQuery);
+window.addEventListener('resize', onMobileQuery);
 initBackStack();
 matchMedia('(orientation: landscape) and (max-height: 500px)').addEventListener('change', () => { if (mobileOn() && state.modal) renderModal(); });
 $('#mConsoleBtn').onclick = () => $('#console').classList.toggle('sheet');
@@ -529,15 +541,41 @@ function editCardAttribution(item) {
   } });
 }
 
-/** Right-click a card › Description & agent: a long (Markdown) description, and the agent and
- *  model Start picks for it. */
+/** A card's title without the id in front of it: what editing shows. */
+const cardTitle = (item) => (!isHashId(item.id) && item.title.startsWith(item.id) ? item.title.slice(item.id.length).trim() : item.title);
+
+/** A card's text is its plan line, editable only before work starts (D46). A card in Decisions
+ *  counts if its line still says so. */
+function canRename(item) {
+  if (state.selected?.external) return false;
+  const col = columnOf(item, ticketFor(squadOf(state.selected), item));
+  return ['Ready', 'Queued'].includes(col === 'Decisions' ? item.status : col);
+}
+
+/** Rewrite a card's line in its plan file. Resolves to the item (a hash id changes with the text). */
+async function renameCard(projectId, item, title) {
+  const got = await guard(api.setItemTitle({ project_id: projectId, source: item.source, item_id: item.id, line: item.line, title }));
+  if ([...state.console.queue, state.console.active, ...(state.console.also ?? [])].some(q => q?.project_id === projectId && q.item_id === itemKey(item))) {
+    state.console = await api.getConsole();
+    renderConsole();
+  }
+  if (got.id !== item.id) await loadItemPrefs();
+  return got;
+}
+
+/** Double-click a card (or right-click › Description & agent): its title, a long (Markdown)
+ *  description, and the agent and model Start picks for it. */
 function editItemPref(item) {
   const pref = prefOf(item) ?? {};
+  const projectId = state.selected.id, title = cardTitle(item);
+  const renamable = canRename(item);
   const dlg = document.createElement('dialog');
   dlg.className = 'prefdlg';
   const agents = [['', 'default'], ...Object.entries(AGENT_NAMES)];
   dlg.innerHTML = `<form method="dialog">
-    <h3>${esc(item.id)} · ${esc(short(item.title.startsWith(`${item.id} `) ? item.title.slice(item.id.length).trim() : item.title, 60))}</h3>
+    <h3>${esc(isHashId(item.id) ? 'Card' : item.id)}</h3>
+    <label class="small">Title${renamable ? '' : ` <span class="dim">(${state.selected.external ? 'external project: read-only' : 'can only change while the card is in To do or Queued'})</span>`}
+      <textarea id="prefTitle" rows="2" required ${renamable ? '' : 'readonly'}>${esc(title)}</textarea></label>
     <label class="small">Description (Markdown), sent to the agent with the card
       <textarea id="prefDetail" rows="10" placeholder="Context, constraints, links, acceptance criteria…">${esc(pref.detail ?? '')}</textarea></label>
     <div class="cattachbox" id="prefAttach"></div>
@@ -548,15 +586,25 @@ function editItemPref(item) {
   document.body.append(dlg);
   const agent = dlg.querySelector('#prefAgent'), model = dlg.querySelector('#prefModel');
   agent.onchange = () => { model.innerHTML = modelOptions(agent.value, '', true); };
-  mountCardAttach(dlg.querySelector('#prefAttach'), dlg, dlg.querySelector('#prefDetail'), state.selected.id, itemKey(item), { toast, guard });
+  mountCardAttach(dlg.querySelector('#prefAttach'), dlg, dlg.querySelector('#prefDetail'), projectId, itemKey(item), { toast, guard });
+  const titleBox = dlg.querySelector('#prefTitle');
+  titleBox.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); dlg.querySelector('button[value="save"]').click(); } };
   dlg.onclose = async () => {
     const save = dlg.returnValue === 'save';
+    const newTitle = titleBox.value.replace(/\s+/g, ' ').trim();
     const next = { detail: dlg.querySelector('#prefDetail').value, agent: agent.value || null, model: agent.value ? model.value || null : null, deploy_after: !!dlg.querySelector('#prefDeploy')?.checked };
     dlg.remove();
     if (!save) return;
     try {
-      await guard(api.setItemPref(state.selected.id, itemKey(item), next));
+      await guard(api.setItemPref(projectId, itemKey(item), next));
       await loadItemPrefs();
+      // After the pref: the rename carries it to the new id.
+      if (renamable && newTitle && newTitle !== title) {
+        const now = state.selected?.id === projectId ? itemByKey(itemKey(item)) : null; // its line may have moved
+        state.focusKey = itemKey(await renameCard(projectId, now ?? item, newTitle));
+        if (state.selected?.id === projectId) await loadDetail();
+        loadBoard();
+      }
       renderModal(); renderConsole();
     } catch { /* guard showed it */ }
   };
@@ -678,7 +726,7 @@ function itemCard(item, { edit = false, ticket = null, kanban = false, fresh = f
   const key = esc(itemKey(item));
   const id = isHashId(item.id) ? '' : item.id;
   const title = id && item.title.startsWith(id) ? item.title.slice(id.length).trim() : item.title;
-  // Being edited (double-click in the kanban, D17): a text box in its place.
+  // Being edited (right-click › Edit text, D17): a text box in its place.
   if (kanban && state.editing === itemKey(item)) {
     return `<li data-key="${key}" class="card st-${item.status} editing${id ? ' has-id' : ''}">${id ? `<div class="ch"><span class="hd"></span><span class="cid">${esc(id)}</span></div>` : ''}
       <textarea class="cardedit" rows="3" maxlength="300" aria-label="Card text">${esc(state.editDraft ?? title)}</textarea>
@@ -1297,7 +1345,23 @@ function renderModal() {
   if (mobileOn()) decorateKanban($('#modal'));
 }
 
-// Owner actions have no plan status, drag handles or console controls.
+/** One owner to-do. In the For you board it can be dragged between columns and carries its
+ *  phase; in a phase board it stays in To do / Done as before. */
+function ownerTask(t, { board = false } = {}) {
+  const status = ownerStatus(t), done = status === 'done';
+  const tag = !done && status !== 'todo' ? `<span class="tag owner-status">${esc(ownerStatusLabel(t))}</span>` : '';
+  const phase = board && t.phase
+    ? `<button type="button" class="small linkchip owner-phase" data-owner-phase="${esc(t.phase)}" title="Open ${esc(t.phase)}">${esc(short(t.phase, 28))}</button>`
+    : (board ? '<span class="dim">Project</span>' : '');
+  const item = t.item ? `<small class="dim">${esc(t.item)}</small>` : '';
+  const meta = phase || tag || item ? `<small class="owner-meta">${phase}${tag}${item}</small>` : '';
+  return `<li class="owner-task${board ? ' owner-board-task' : ''}" data-owner-row="${esc(t.id)}" data-owner-status="${esc(status)}"${board ? ' data-owner-drag="1"' : ''}><div>
+      <input type="checkbox" data-owner="${esc(t.id)}" ${done ? 'checked' : ''} title="${done ? 'Untick to move it back to To do' : 'Tick when done: it moves to Done'}" aria-label="Done">
+      ${state.ownerEditing === t.id ? `<textarea class="cardedit" data-owner-edit rows="1">${esc(state.ownerDraft ?? t.title)}</textarea>` : ''}<span${state.ownerEditing === t.id ? ' hidden' : ''}>${esc(t.title)}${meta}</span>
+    </div></li>`;
+}
+
+// Owner actions in a phase board have no plan status, drag handles or console controls.
 function ownerRows(todos, showPhase) {
   const groups = new Map();
   for (const t of todos) {
@@ -1307,10 +1371,19 @@ function ownerRows(todos, showPhase) {
   }
   return [...groups].map(([phase, tasks]) => `
     <li class="owner-divider">For you${phase ? ' · ' + esc(phase) : ''}</li>
-    ${tasks.map(t => `<li class="owner-task" data-owner-row="${esc(t.id)}"><div>
-      <input type="checkbox" data-owner="${esc(t.id)}" ${t.done ? 'checked' : ''} title="${t.done ? 'Untick to move it back to To do' : 'Tick when done: it moves to Done'}" aria-label="Done">
-      ${state.ownerEditing === t.id ? `<textarea class="cardedit" data-owner-edit rows="1">${esc(state.ownerDraft ?? t.title)}</textarea>` : ''}<span${state.ownerEditing === t.id ? ' hidden' : ''}>${esc(t.title)}${t.item ? `<small class="dim">${esc(t.item)}</small>` : ''}</span>
-    </div></li>`).join('')}`).join('');
+    ${tasks.map((t) => ownerTask(t)).join('')}`).join('');
+}
+
+/** Move one of the owner's own to-dos between the For you board's columns. */
+async function changeOwnerStatus(todo, status) {
+  const card = state.selected;
+  if (!card || !todo || !OWNER_STATUS_LABELS[status] || ownerStatus(todo) === status) return;
+  if (card.external) { toast(`${card.name} is external: Hot Swap won't write to it`); return; }
+  try {
+    await api.setOwnerStatus(card.id, todo.id, status);
+    toast(`${short(todo.title, 46)} → ${OWNER_STATUS_LABELS[status]}`);
+    if (state.selected?.id === card.id) await loadDetail();
+  } catch (err) { toast(String(err)); }
 }
 
 function renderModalNow() {
@@ -1323,6 +1396,7 @@ function renderModalNow() {
   const archived = r?.archived ?? [];
   if (state.phaseFilter === 'archived' && !archived.length) state.phaseFilter = 'active';
   const filter = state.phaseFilter === 'active' && !p ? 'all' : state.phaseFilter;
+  const ownerBoard = filter === OWNER_FILTER;
   state.modalWaits = projectWaits(card, state.sessions, state.console);
   const deploy = deployState(card);
   const deployAgent = deploySessionFor(deploy.run, state.sessions);
@@ -1331,21 +1405,21 @@ function renderModalNow() {
   // Decisions remain visible across phase filters. A missing or retired item
   // leaves its waiting session a standalone card instead of hiding the prompt.
   const mq = state.modalQuery;
+  const owners = d?.owner_todos ?? [];
+  const phases = r?.phases ?? [];
+  const ownerHits = ownerColumns(owners, mq);
+  const ownerMatches = ownerHits.flatMap((c) => c.items);
   // Searching looks across every phase; Decisions stay visible as always.
   const cs = search(all, (i) => cardText(i, itemKey(i), d?.history), mq, state.modalMore);
   const hs = search([...(d?.history ?? [])].reverse(), historyText, mq, state.modalMore);
   const hits = new Set(cs.hits);
   const shown = all.filter((i) => columnOf(i, ticketFor(squad, i)) === 'Decisions' || (mq ? hits.has(i) : filter === 'all' || i.phase === (filter === 'active' ? p.name : filter)));
-  const live = state.modalTab === 'history' ? hs : cs;
+  const live = state.modalTab === 'history' ? hs : ownerBoard ? { hits: ownerMatches, broad: false, canMore: false } : cs;
   const locked = card.external;
-  const phases = r?.phases ?? [];
   const target = addTarget(r, filter, p);
 
-  const owners = d?.owner_todos ?? [];
   // Owner to-dos stay visible when the plan advances past a phase with no open cards.
-  const visible = owners.filter(t => filter === 'all' || (filter === 'active'
-    ? t.phase === p.name || !phases.some(x => x.name === t.phase && x.open > 0)
-    : t.phase === filter));
+  const visible = ownerBoard ? owners : ownerInPhase(owners, filter, p?.name ?? null, phases);
   const unlinked = state.modalWaits.filter(w => !w.key || !shown.some(i =>
     itemKey(i) === w.key && columnOf(i, ticketFor(squad, i)) === 'Decisions'));
   // H12: a question whose item matches no card (a short or retired id, or none with several runs
@@ -1355,8 +1429,8 @@ function renderModalNow() {
     let list = shown.filter((i) => columnOf(i, ticketFor(squad, i)) === status);
     // Queued is in line order: the active slot first, then the queue.
     if (status === 'Queued') list.sort((a, b) => (consoleSpot(a) ?? 1e9) - (consoleSpot(b) ?? 1e9));
-    const mine = visible.filter(t => status === (t.done ? 'Done' : 'Ready'));
-    const groupOwners = filter === 'all' || (filter === 'active' && mine.some(t => t.phase !== p.name));
+    const mine = visible.filter(t => status === (ownerStatus(t) === 'done' ? 'Done' : 'Ready'));
+    const groupOwners = filter === 'all' || (filter === 'active' && mine.some(t => t.phase !== (p?.name ?? null)));
     // J5: agents no card stands for belong to no phase: Running shows them only under All phases (the console panel lists every live session).
     const strays = status === 'InProgress' && filter === 'all' ? strayAgents(squad, deploy) : [];
     const waiting = status === 'Decisions' ? unlinked : [];
@@ -1380,7 +1454,23 @@ function renderModalNow() {
     </div>`;
   };
 
-  const elsewhere = filter === 'all' ? 0 : all.length - shown.length + owners.length - visible.length;
+  const ownerCol = ({ key, label, items }) => {
+    const canAdd = !locked && key === 'todo';
+    const phasePick = phases.length
+      ? `<select class="small owner-phase-pick" aria-label="Phase for the new to-do">${phases.map((x) => `<option value="${esc(x.name)}"${x.name === p?.name ? ' selected' : ''}>${esc(short(x.name, 30))}</option>`).join('')}</select>`
+      : `<span>${esc(r?.active_phase ?? 'the project')}</span>`;
+    return `<div class="col drop owner-col" data-col="${key}" data-owner-col="${key}">
+      <h3>${label} <span class="n">${items.length}</span>${canAdd ? '<button class="small addcard" data-owner-add title="New to-do for yourself">＋</button>' : ''}</h3>
+      ${canAdd && state.ownerAdding ? `<form class="adder owner-adder">
+        <div class="small dim">Adds to ${phasePick}</div>
+        <input type="text" maxlength="1024" placeholder="A task only you can do…" value="${esc(state.ownerAddDraft ?? '')}" autocomplete="off" aria-label="New to-do title">
+      </form>` : ''}
+      <ul class="items">${items.map((t) => ownerTask(t, { board: true })).join('')}</ul>
+    </div>`;
+  };
+
+  const elsewhere = filter === 'all' ? 0
+    : all.length - (ownerBoard ? 0 : shown.length) + owners.length - (ownerBoard ? ownerMatches.length : visible.length);
   m.innerHTML = `
     <div class="mhead">
       ${titleRow(card)}
@@ -1395,18 +1485,21 @@ function renderModalNow() {
       </nav>
       <button class="icon" id="mClose" title="Close (Esc)">✕</button>
     </div>
-    ${state.modalTab === 'board' && (phases.length || archived.length) ? phaseTabs(phases, p, filter, elsewhere, locked, archived.length, owners) : ''}
+    ${state.modalTab === 'board' && (phases.length || archived.length || owners.length) ? phaseTabs(phases, p, filter, elsewhere, locked, archived.length, owners) : ''}
     ${locked ? '<div class="banner">External project: read-only here. Items can still go to the console.</div>' : ''}
     ${d?.owner_error ? `<div class="banner">Could not load owner tasks · ${esc(d.owner_error)}</div>` : ''}
     ${state.modalTab === 'board' ? `<div class="mbody">
       ${!r ? '<div class="notice">Loading…</div>'
         : filter === 'archived' ? archivedView(r, locked)
+        : ownerBoard ? ''
         : all.length ? ''
         : `<div class="notice">No checklist found in this project.
             ${locked ? '' : `<div class="row"><select id="setupAgent" class="small" aria-label="Agent">${agentOptions(startPick().agent)}</select>
               <button class="primary" id="setupPlan" title="Start an agent that looks at what's in the project and writes plan/PLAN.md in Hot Swap's format. It runs alongside the active item, without a Review.">Set up a plan ▸</button></div>`}
             <div class="dim small">Or write <code>plan/PLAN.md</code> yourself: phases as <code>##</code> headings, items as <code>- [ ]</code> lines (HotSwap/docs/plan-template.md).</div></div>`}
-      ${r && filter !== 'archived' && (all.length || owners.length || unlinked.length) ? `<div class="kanban">${COLUMNS.map(col).join('')}</div>` : ''}
+      ${r && filter !== 'archived' ? (ownerBoard
+        ? `<div class="kanban ownerboard">${ownerHits.map(ownerCol).join('')}</div>`
+        : (all.length || owners.length || unlinked.length ? `<div class="kanban">${COLUMNS.map(col).join('')}</div>` : '')) : ''}
     </div>` : state.modalTab === 'agents' ? '<div id="modalAgents"></div>' : state.modalTab === 'assets' ? '<div id="modalAssets" class="massets"></div>' : `<div class="mhist">
       <section>
         <h3>Plan log ${r?.log_source ? `<span class="dim">${esc(r.log_source)}</span>` : ''}</h3>
@@ -1490,7 +1583,7 @@ function renderModalNow() {
   });
   // Right-click (or the menu key) on a card: move or delete it;
   // anywhere in a column: a new card there.
-  if (!locked) m.querySelectorAll('.col[data-col]').forEach((c) => {
+  if (!locked) m.querySelectorAll('.col[data-col]:not([data-owner-col])').forEach((c) => {
     c.oncontextmenu = (e) => {
       const li = e.target.closest('li[data-key]');
       const item = li && itemByKey(li.dataset.key);
@@ -1503,8 +1596,8 @@ function renderModalNow() {
       }
       if (item) phases.filter((x) => x.source === item.source && x.name !== item.phase).forEach((x) => entries.push([`phase:${x.name}`, `Move to ${short(x.name, 40)}`]));
       if (item && ['Ready', 'Blocked'].includes(item.status)) entries.push(item.status === 'Blocked' ? ['unblock', 'Unblock'] : ['block', 'Mark blocked']);
-      // D86: also in the menu, so editing doesn't depend on knowing to double-click (To do and Queued only).
-      if (item && ['Ready', 'Queued'].includes(columnOf(item, ticketFor(squad, item))) && !card.external) entries.push(['edit', 'Edit text']);
+      // D86: edit the card's text in place (To do and Queued only).
+      if (item && canRename(item)) entries.push(['edit', 'Edit text']);
       if (item && reviewDraggable(item)) entries.push(['return-review', 'Back to To do…']);
       if (item) entries.push(['pref', prefOf(item) ? 'Description & agent…' : 'Add description & agent…']);
       if (item && mobileOn()) entries.unshift(...mobileCardEntries(item, columnOf(item, ticketFor(squad, item))));
@@ -1529,7 +1622,7 @@ function renderModalNow() {
       });
     };
   });
-  const adder = m.querySelector('form.adder');
+  const adder = m.querySelector('form.adder:not(.owner-adder)');
   if (adder) {
     const input = adder.querySelector('input');
     input.value = state.addDraft ?? '';
@@ -1542,6 +1635,32 @@ function renderModalNow() {
     };
     adder.onsubmit = (e) => { e.preventDefault(); addCard(state.adding, input.value, target, all); };
     adder.querySelector('[data-unfollow]')?.addEventListener('click', () => { state.addFollows = null; renderModal(); });
+  }
+  m.querySelectorAll('[data-owner-add]').forEach((b) => {
+    b.onclick = () => { state.ownerAdding = true; state.ownerAddDraft = ''; renderModal(); };
+  });
+  const ownerAdder = m.querySelector('form.owner-adder');
+  if (ownerAdder) {
+    const input = ownerAdder.querySelector('input');
+    input.focus();
+    input.oninput = () => { state.ownerAddDraft = input.value; };
+    input.onkeydown = (e) => {
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); state.ownerAdding = false; state.ownerAddDraft = ''; renderModal(); }
+    };
+    ownerAdder.onsubmit = async (e) => {
+      e.preventDefault();
+      const title = input.value.trim();
+      if (!title) return;
+      input.disabled = true;
+      try {
+        const phase = ownerAdder.querySelector('select')?.value || null;
+        const msg = await api.addOwnerTodo(card.id, title, phase);
+        state.ownerAdding = false;
+        state.ownerAddDraft = '';
+        toast(msg);
+        if (state.selected?.id === card.id) await loadDetail();
+      } catch (err) { toast(String(err)); input.disabled = false; }
+    };
   }
   m.querySelectorAll('[data-owner]').forEach(box => {
     box.onchange = async () => {
@@ -1560,12 +1679,18 @@ function renderModalNow() {
   const ownerTodo = (id) => (state.detail?.owner_todos ?? []).find(t => t.id === id);
   m.querySelectorAll('li[data-owner-row]').forEach(li => {
     const id = li.dataset.ownerRow;
-    li.ondblclick = (e) => { if (!e.target.closest('input,textarea') && !locked) { state.ownerEditing = id; state.ownerDraft = null; renderModal(); } };
+    li.ondblclick = (e) => { if (!e.target.closest('input,textarea,button') && !locked) { state.ownerEditing = id; state.ownerDraft = null; renderModal(); } };
     li.oncontextmenu = (e) => {
       e.preventDefault(); e.stopPropagation();
       if (locked) { toast(`${card.name} is external: Hot Swap won't write to it`); return; }
       const t = ownerTodo(id); if (!t) return;
-      openMenu(short(t.title, 40), [['edit', 'Edit text'], ['delete', 'Delete to-do']], e.clientX, e.clientY, (cmd) => {
+      const here = ownerStatus(t);
+      const entries = [
+        ...OWNER_COLUMNS.filter(([key]) => key !== here).map(([key, label]) => [`status:${key}`, `Move to ${label}`]),
+        ['edit', 'Edit text'], ['delete', 'Delete to-do'],
+      ];
+      openMenu(short(t.title, 40), entries, e.clientX, e.clientY, async (cmd) => {
+        if (cmd.startsWith('status:')) { await changeOwnerStatus(t, cmd.slice(7)); return; }
         if (cmd === 'edit') { state.ownerEditing = id; state.ownerDraft = null; renderModal(); return; }
         const projectId = card.id, run = async (c) => {
           if (c !== 'confirm-delete' || state.selected?.id !== projectId) return;
@@ -1574,6 +1699,15 @@ function renderModalNow() {
         openMenu(short(t.title, 40), [['confirm-delete', 'Click again to delete']], e.clientX, e.clientY, run);
         setTimeout(() => { if ($('#ctxmenu')._run === run) closeContext(); }, 4000);
       });
+    };
+  });
+  m.querySelectorAll('[data-owner-phase]').forEach((b) => {
+    b.onclick = (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const name = b.dataset.ownerPhase;
+      state.phaseFilter = phases.some((x) => x.name === name) ? name : 'archived';
+      state.ownerAdding = false;
+      saveProjectView(); renderModal();
     };
   });
   const ownerBox = m.querySelector('textarea[data-owner-edit]');
@@ -1607,7 +1741,7 @@ function renderModalNow() {
   };
   $('#mMore')?.addEventListener('click', () => { state.modalMore = true; renderModal(); });
   m.querySelectorAll('[data-mtab]').forEach((b) => { b.onclick = () => { state.modalTab = b.dataset.mtab; saveProjectView(); renderModal(); }; });
-  m.querySelectorAll('[data-pf]').forEach((b) => { b.onclick = () => { state.phaseFilter = b.dataset.pf; saveProjectView(); renderModal(); }; });
+  m.querySelectorAll('[data-pf]').forEach((b) => { b.onclick = () => { state.phaseFilter = b.dataset.pf; if (b.dataset.pf !== OWNER_FILTER) state.ownerAdding = false; saveProjectView(); renderModal(); }; });
   // Right-click a phase tab to set it active, edit it, archive it or delete it.
   if (!locked) m.querySelectorAll('.ptab[data-phase]').forEach((b) => {
     const x = phases.find((ph) => ph.name === b.dataset.phase && ph.source === b.dataset.source);
@@ -2074,7 +2208,8 @@ function phaseTabs(phases, active, filter, elsewhere, locked, archived = 0, owne
   };
   const last = phases[phases.length - 1];
   const plus = locked || !last ? '' : `<button class="ptab" id="addPhase" title="New phase">＋</button>`;
-  return `<nav class="phasetabs" aria-label="Phases">${phases.map(tab).join('')}${plus}
+  const openOwners = ownerOpenCount(owners);
+  return `<nav class="phasetabs" aria-label="Phases"><button class="ptab owner-tab ${filter === OWNER_FILTER ? 'on' : ''}" data-pf="${OWNER_FILTER}" title="Every task for you, across phases">For you${openOwners ? ` <span class="n">${openOwners}</span>` : ''}</button>${phases.map(tab).join('')}${plus}
     <button class="ptab ${filter === 'all' ? 'on' : ''}" data-pf="all" title="Every phase">All${elsewhere ? ` <span class="n">+${elsewhere}</span>` : ''}</button>${archived ? `
     <button class="ptab ${filter === 'archived' ? 'on' : ''}" data-pf="archived" title="Phases archived once all their cards were done">Archived <span class="n">${archived}</span></button>` : ''}</nav>`;
 }
@@ -2301,7 +2436,7 @@ function openRunningTerminal(item) {
   if (!session) toast('No agent of this project is running right now');
 }
 
-/** Double-click a kanban card to edit its text (D17). Enter or leaving the box saves; Esc cancels. */
+/** Right-click › Edit text: rewrite a kanban card in place (D17). Enter or leaving the box saves; Esc cancels. */
 function editCard(key) {
   if (state.selected?.external) { toast(`${state.selected.name} is external: Hot Swap won't write to it`); return; }
   state.editing = key;
@@ -2320,19 +2455,11 @@ function wireCardEdit(m) {
   const finish = async (save) => {
     if (done) return;
     done = true;
-    const key = state.editing, item = itemByKey(key), text = box.value.replace(/\s+/g, ' ').trim();
+    const item = itemByKey(state.editing), text = box.value.replace(/\s+/g, ' ').trim();
     state.editing = null; state.editDraft = null;
-    const id = item && !isHashId(item.id) ? item.id : '';
-    const before = item && (id && item.title.startsWith(id) ? item.title.slice(id.length).trim() : item.title);
-    if (!save || !item || !text || text === before) { renderModal(); return; }
+    if (!save || !item || !text || text === cardTitle(item)) { renderModal(); return; }
     try {
-      const got = await guard(api.setItemTitle({ project_id: state.selected.id, source: item.source, item_id: item.id, line: item.line, title: text }));
-      if ([...state.console.queue, state.console.active, ...(state.console.also ?? [])].some(q => q?.project_id === state.selected.id && q.item_id === key)) {
-        state.console = await api.getConsole();
-        renderConsole();
-      }
-      if (got.id !== item.id) await loadItemPrefs();
-      state.focusKey = itemKey(got);
+      state.focusKey = itemKey(await renameCard(state.selected.id, item, text));
     } catch { /* guard showed it */ }
     await loadDetail();
     loadBoard();
@@ -2962,6 +3089,10 @@ function markInsert(index) {
 
 function dropTarget(e) {
   const el = document.elementFromPoint(e.clientX, e.clientY);
+  if (drag.owner) {
+    const col = el?.closest('.kanban.ownerboard .col[data-owner-col]');
+    return col ? { kind: 'owner-col', el: col } : null;
+  }
   const col = el?.closest('.col[data-col]');
   if (drag.item?.status === 'Review' && columnOf(drag.item) === 'Review') {
     // Dropping in To do opens the review note form. The card stays put until confirmed.
@@ -3034,7 +3165,7 @@ function reviewDraggable(item) {
 
 document.addEventListener('pointerdown', (e) => {
   if (e.button !== 0 || e.target.closest('button, input, textarea, select, a')) return;
-  const li = e.target.closest('li[data-key], li[data-qi]');
+  const li = e.target.closest('li[data-key], li[data-qi], li[data-owner-row][data-owner-drag]');
   if (li && (!li.classList.contains('inreview') || reviewDraggable(itemByKey(li.dataset.key)))) {
     drag = { li, x: e.clientX, y: e.clientY, started: false };
     // D77: a finger scrolls; only a press-and-hold (without moving) picks the card up.
@@ -3089,8 +3220,9 @@ document.addEventListener('pointermove', (e) => {
     if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) < 5) return;
     const li = drag.li, r = li.getBoundingClientRect();
     drag.item = li.dataset.key ? itemByKey(li.dataset.key) : null;
+    drag.owner = li.dataset.ownerRow ?? null;
     drag.qi = li.dataset.qi != null ? +li.dataset.qi : null;
-    if (!drag.item && drag.qi == null) { drag = null; return; }
+    if (!drag.item && drag.qi == null && !drag.owner) { drag = null; return; }
     drag.started = true;
     drag.dx = drag.x - r.left; drag.dy = drag.y - r.top;
     // Wrap the copy in the same list type so it keeps its styling.
@@ -3131,9 +3263,14 @@ document.addEventListener('pointerup', (e) => {
   }
   if (drag.touch) { clearTimeout(drag.timer); drag.li.classList.remove('lifted'); }
   const t = dropTarget(e);
-  const { item, qi, group } = drag;
+  const { item, qi, group, owner } = drag;
   endDrag(true);
   if (!t) return;
+  if (owner) {
+    const todo = (state.detail?.owner_todos ?? []).find((x) => x.id === owner);
+    if (todo && t.kind === 'owner-col') changeOwnerStatus(todo, t.el.dataset.ownerCol);
+    return;
+  }
   if (group) { // D123: the whole selection goes to the column under the drop (or the queue)
     if (t.kind === 'card' || t.kind === 'col') groupCmd(t.kind === 'card' ? t.col : t.el.dataset.col);
     else if (t.kind === 'queue') groupCmd('Queued');
@@ -3215,12 +3352,12 @@ document.addEventListener('dblclick', (e) => {
     return;
   }
   if (li && itemByKey(li.dataset.key)) {
-    // Text can change only before work starts (D46): To do and Queued. A running card opens the
-    // Terminal tab on its agent; a done one does nothing.
+    // To do and Queued open Description & agent (title included, D138). A running card opens the
+    // Terminal tab on its agent; a done one its history.
     const item = itemByKey(li.dataset.key);
     const col = columnOf(item, ticketFor(state.squad, item));
     if (col === 'InProgress' || (col === 'Decisions' && waitsFor(item).length)) openRunningTerminal(item);
-    else if (col !== 'Done') editCard(li.dataset.key);
+    else if (col !== 'Done') editItemPref(item);
     else openCardHistory(li.dataset.key); // D115
     return;
   }

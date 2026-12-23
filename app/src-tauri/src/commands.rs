@@ -91,6 +91,24 @@ fn set_owner_done(app: State<'_, App>, id: String, todo: String, done: bool) -> 
 }
 
 #[tauri::command]
+fn set_owner_status(app: State<'_, App>, id: String, todo: String, status: String) -> Res<()> {
+    let status = hotswap_core::owner::Status::parse(&status)
+        .ok_or("use To do, Doing, Waiting or Done")?;
+    let store = app.store.lock().map_err(err)?;
+    store.by_id(&id).ok_or("unknown project")?;
+    hotswap_core::owner::set_status(store.dir(), &id, &todo, status).map_err(err)
+}
+
+#[tauri::command]
+async fn add_owner_todo(app: State<'_, App>, id: String, title: String, phase: Option<String>) -> Res<String> {
+    let store = app.store.lock().map_err(err)?;
+    let (name, _) = store.by_id(&id).ok_or("unknown project")?;
+    let records = records::read(&app.root.join(name));
+    let phase = phase.filter(|p| !p.trim().is_empty());
+    hotswap_core::owner::command(store.dir(), &id, &records, &["add".into(), title], None, phase, None).map_err(err)
+}
+
+#[tauri::command]
 fn set_owner_title(app: State<'_, App>, id: String, todo: String, title: String) -> Res<()> {
     let store = app.store.lock().map_err(err)?;
     store.by_id(&id).ok_or("unknown project")?;

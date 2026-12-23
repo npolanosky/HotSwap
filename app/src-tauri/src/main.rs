@@ -84,6 +84,8 @@ fn main() {
             get_board,
             project_detail,
             set_owner_done,
+            set_owner_status,
+            add_owner_todo,
             set_owner_title,
             remove_owner_todo,
             set_next_step,

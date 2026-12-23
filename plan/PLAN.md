@@ -175,8 +175,9 @@ Done when: the open items below are done or consciously dropped.
 - [x] D134 Indicate clearly if the review has identified a problem/conflict and recommends a different approach or is potentially dangerous
 - [x] D135 Add SubQ usage indicator and status in top bar button
 - [x] D136 Artifact viewer & markdown viewer -support for rich markdown and any artifacts or equivalent which are created when agents output needs to be more than simple text.
-- [ ] D137 User to-do items should be consolidated on their own board (as well as showing in the phase they were created in). Should show at the far left before phases. Should have similar columns for tracking progress, but adjusted for user interaction and workflow instead of agents.
+- [x] D137 User to-do items should be consolidated on their own board (as well as showing in the phase they were created in). Should show at the far left before phases. Should have similar columns for tracking progress, but adjusted for user interaction and workflow instead of agents.
 - [x] D138 After board card creation, a double click should open Description & Agent window instead of rename. Rename still available in right click menu. Add editable title field at top of Description and Agent menu in order to make it renamable there too.
+- [x] D139 When deploying, add color highlight with breathe animation to Deploy/Deploying button
   Ollama already runs without Codex (built-in loop is the default). SubQ now can too: `hotswap agent --provider subq`, Settings › Agents › SubQ › Runs with. Untested against the live API.
   "Needs you" list at the top of the console (app/src/needs.js): blocked sessions (permission first), unanswered asks, and the open project's cards in review; click goes to the pane, answer box or review. Mobile badge counts it.
 
@@ -184,12 +185,15 @@ Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
 - Releases are manual (auto-update off by choice): publish, then Settings › About › Server › Install.
 
-## Mobile UI
+## UI
 
 Done when:
 
 - [x] F1 comprehensive, ground – up mobile UI rebuild. Emphasis on managing tasks and monitoring + responding to agents
 - [x] F2 allow adding new cards and editing existing ones on mobile view
+- [x] F3 Auto switch to mobile view when browser/desktop/PWA window too small
+- [x] F4 Commit/Deploy/Add All to Queue buttons overlap Console right bar when window narrow
+- [ ] (doing) F5 Update mobile UI to support recent new features and changes
 
 ## git/admin
 
@@ -252,9 +256,11 @@ Done when:
 - [x] J4 Ollama provider on Qwen4 sometimes gets stuck in a loop. Improve prompt and settings to reduce the likelihood of doing this
 - [x] J5 Running column should only show cards from currently visible phase - Global running cards should be over in the console view.
 - [x] J6 Ollama permissions
+- [x] J7 SubQ errors when running via Codex
+- [x] J8 Copying text from terminals does not work
 
 ## Mermaid chart/system block diagram tab
 
 Done when:
 
-- [ ] K1 Add Mermaid chart/system block diagram tab
+- [ ] (doing) K1 Add Mermaid chart/system block diagram tab

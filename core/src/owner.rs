@@ -4,19 +4,72 @@ use crate::{chat, records::Records};
 use serde::{Deserialize, Serialize};
 use std::{fs, io, path::Path};
 
+/// A user to-do's place on the For you board. `done` is kept as well, for older
+/// Hot Swap builds and the phone's simple checklist.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    #[default]
+    Todo,
+    Doing,
+    Waiting,
+    Done,
+}
+
+impl Status {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "todo" | "to-do" | "to do" | "ready" => Some(Self::Todo),
+            "doing" | "in progress" | "in-progress" => Some(Self::Doing),
+            "waiting" | "blocked" | "waiting on" => Some(Self::Waiting),
+            "done" | "complete" | "completed" => Some(Self::Done),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Todo {
     pub id: String,
     pub title: String,
     pub phase: Option<String>,
     pub item: Option<String>,
+    #[serde(default)]
     pub done: bool,
+    #[serde(default)]
+    pub status: Status,
+}
+
+impl Todo {
+    pub fn state(&self) -> Status {
+        if self.done { Status::Done } else { self.status }
+    }
+
+    fn set_state(&mut self, status: Status) {
+        self.status = status;
+        self.done = status == Status::Done;
+    }
+
+    /// Old files only have `done`; keep both fields in step when reading one.
+    fn normalise(&mut self) {
+        if self.done {
+            self.status = Status::Done;
+        } else if self.status == Status::Done {
+            self.done = true;
+        }
+    }
 }
 
 pub fn read(data: &Path, project: &str) -> io::Result<Vec<Todo>> {
     let path = chat::path(data, project)?.with_extension("owner.json");
     match fs::read(path) {
-        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Ok(bytes) => {
+            let mut todos: Vec<Todo> = serde_json::from_slice(&bytes)?;
+            for todo in &mut todos {
+                todo.normalise();
+            }
+            Ok(todos)
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(vec![]),
         Err(e) => Err(e),
     }
@@ -115,12 +168,16 @@ pub fn rename_phase(data: &Path, project: &str, old: &str, new: &str) -> io::Res
 }
 
 pub fn set_done(data: &Path, project: &str, id: &str, done: bool) -> io::Result<()> {
+    set_status(data, project, id, if done { Status::Done } else { Status::Todo })
+}
+
+pub fn set_status(data: &Path, project: &str, id: &str, status: Status) -> io::Result<()> {
     update(data, project, |todos| {
         let todo = todos
             .iter_mut()
             .find(|t| t.id == id)
             .ok_or_else(|| io::Error::other("unknown owner task"))?;
-        todo.done = done;
+        todo.set_state(status);
         Ok(())
     })
 }
@@ -217,6 +274,7 @@ pub fn command(
             phase,
             item,
             done: false,
+            status: Status::Todo,
         });
         Ok(format!("Added for owner: {title}"))
     })
@@ -307,5 +365,36 @@ mod tests {
         remove(&data, "one", &id).unwrap();
         assert!(read(&data, "one").unwrap().is_empty());
         assert!(remove(&data, "one", &id).is_err());
+    }
+
+    #[test]
+    fn owner_todos_track_user_workflow_and_read_old_done_only_files() {
+        let data = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(data.join("plan")).unwrap();
+        let records = crate::records::read(&data);
+        command(&data, "one", &records, &["add".into(), "Check label".into()], None, None, None).unwrap();
+        let id = read(&data, "one").unwrap()[0].id.clone();
+        assert_eq!(read(&data, "one").unwrap()[0].state(), Status::Todo);
+
+        for status in [Status::Doing, Status::Waiting, Status::Done, Status::Todo] {
+            set_status(&data, "one", &id, status).unwrap();
+            let todo = read(&data, "one").unwrap().remove(0);
+            assert_eq!(todo.state(), status);
+            assert_eq!(todo.done, status == Status::Done);
+        }
+        set_done(&data, "one", &id, true).unwrap();
+        assert_eq!(read(&data, "one").unwrap()[0].status, Status::Done);
+        assert!(set_status(&data, "one", "nope", Status::Doing).is_err());
+        assert_eq!(Status::parse("in progress"), Some(Status::Doing));
+        assert_eq!(Status::parse("blocked"), Some(Status::Waiting));
+        assert_eq!(Status::parse("later"), None);
+
+        // A file written by an older build has only `done`.
+        let path = chat::path(&data, "one").unwrap().with_extension("owner.json");
+        fs::write(&path, r#"[{"id":"old","title":"Old task","phase":null,"item":null,"done":true}]"#).unwrap();
+        let old = read(&data, "one").unwrap();
+        assert_eq!(old[0].state(), Status::Done);
+        assert_eq!(old[0].status, Status::Done);
+        fs::remove_dir_all(data).unwrap();
     }
 }
