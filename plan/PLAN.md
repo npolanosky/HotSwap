@@ -242,7 +242,7 @@ Done when:
 
 - [x] J1 Deleting the last LLM to-do card in the To-Do column clears user to-dos.
 - [x] J2 Token usage seems quite high in general
-- [ ] (review) J3 Only a single agent seems to be running at a time unless user manually creates new agent from queue item
+- [x] J3 Only a single agent seems to be running at a time unless user manually creates new agent from queue item
 - [ ] (review) J4 Ollama provider on Qwen4 sometimes gets stuck in a loop. Improve prompt and settings to reduce the likelihood of doing this
 - [ ] (review) J5 Running column should only show cards from currently visible phase - Global running cards should be over in the console view.
 - [ ] (review) J6 Ollama permissions
