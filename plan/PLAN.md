@@ -204,7 +204,7 @@ Done when:
 - [x] G15 allow deleting phases - optionally (with confirmation) delete to-do cards inside. If not deleted then cards just go to another phase
 - [x] G16 allow setting an active phase even if it has no cards in todo
 - [x] G17 cards are slow to respond to status updates; the review task will show in the console far sooner than it ends up in the review column.
-- [ ] (doing) G18 Commit changes and push to github main.
+- [x] G18 Commit changes and push to github main.
 
 ## scheduler
 
