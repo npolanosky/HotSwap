@@ -143,6 +143,7 @@ pub fn sessions(data: &Path, root: &Path, feed_lines: usize) -> Vec<Session> {
         let project = crate::sessions::project_of(root, &st.cwd);
         out.push(Session {
             agent: "ollama",
+            codex_standalone: false,
             ollama: true,
             model_provider: (st.provider.as_deref() == Some("subq")).then_some("subq"),
             id: st.id.chars().take(8).collect(),
@@ -315,6 +316,8 @@ fn normal(p: &Path) -> PathBuf {
 
 /// Commands that only look: Default mode runs them without asking.
 pub fn read_only(cmd: &str) -> bool {
+    // Silencing a stream or merging stderr into stdout writes no file; `2>&1` is in most checks.
+    let cmd = ["&>/dev/null", "2>/dev/null", ">/dev/null", "2>&1", "1>&2"].iter().fold(cmd.to_string(), |c, r| c.replace(r, " "));
     if cmd.contains('>') || cmd.contains('`') || cmd.contains("$(") {
         return false;
     }
@@ -323,7 +326,10 @@ pub fn read_only(cmd: &str) -> bool {
         let Some(first) = w.first() else { return true };
         let prog = first.rsplit('/').next().unwrap_or(first);
         match prog {
-            "ls" | "cat" | "head" | "tail" | "wc" | "grep" | "rg" | "pwd" | "echo" | "tree" | "file" | "stat" | "which" | "diff" | "sort" | "uniq" | "cut" | "true" => true,
+            "ls" | "cat" | "head" | "tail" | "wc" | "grep" | "rg" | "pwd" | "echo" | "tree" | "file" | "stat" | "which" | "diff" | "sort" | "uniq" | "cut" | "true"
+            | "readlink" | "realpath" | "basename" | "dirname" | "date" | "df" | "du" | "ps" | "whoami" | "uname" => true,
+            // Only the subcommands that look (`systemctl --user is-active x`, not `restart`).
+            "systemctl" => w.iter().skip(1).find(|a| !a.starts_with('-')).is_some_and(|s| ["is-active", "is-enabled", "is-failed", "status", "show", "cat", "list-units", "list-unit-files"].contains(s)),
             "find" => !w.iter().any(|a| ["-delete", "-exec", "-execdir", "-ok"].contains(a)),
             "sed" => !w.iter().any(|a| a.starts_with("-i")),
             "git" => w.get(1).is_some_and(|s| ["status", "diff", "log", "show", "branch", "rev-parse", "ls-files", "blame", "grep"].contains(s)),
@@ -541,7 +547,10 @@ pub fn request_body(model: &str, messages: &[Value], ctx: u64) -> Value {
 pub struct Watchdog {
     replies: Vec<String>,
     calls: Vec<String>,
+    /// Calls since the last change that repeated an earlier one. A new read or check is progress:
+    /// a deploy or a debugging pass reads many files and runs many checks without editing.
     quiet: usize,
+    seen: std::collections::HashSet<String>,
     strikes: usize,
 }
 
@@ -561,10 +570,15 @@ impl Watchdog {
     pub fn call(&mut self, key: String, changed_file: bool) {
         if changed_file {
             self.calls.clear();
+            self.seen.clear();
             self.quiet = 0;
         } else {
+            if self.seen.insert(key.clone()) {
+                self.quiet = 0;
+            } else {
+                self.quiet += 1;
+            }
             self.calls.push(key);
-            self.quiet += 1;
         }
     }
     fn looping(&self) -> Option<&'static str> {
@@ -1170,8 +1184,12 @@ mod tests {
 
     #[test]
     fn classifies_commands() {
-        for c in ["ls -la", "git status && git diff", "grep -rn foo src | head", "cat a.txt", "/home/u/bin/hotswap chat read", "find . -name '*.rs'"] {
+        for c in ["ls -la", "git status && git diff", "grep -rn foo src | head", "cat a.txt", "/home/u/bin/hotswap chat read", "find . -name '*.rs'",
+                  "ls -l /x/current 2>&1 | head -3; readlink -f /x/current 2>/dev/null; systemctl --user is-active hotswap-web 2>&1", "cat a 2>/dev/null", "systemctl --user status x"] {
             assert!(read_only(c), "{c}");
+        }
+        for c in ["systemctl --user restart hotswap-web", "cat a 2>b.txt", "ls &> out.txt"] {
+            assert!(!read_only(c), "{c}");
         }
         for c in ["cargo test", "echo x > f", "rm a", "find . -delete", "sed -i s/a/b/ f", "git commit -m x", "ls $(rm x)"] {
             assert!(!read_only(c), "{c}");
@@ -1228,6 +1246,22 @@ mod tests {
             d.call("run test".into(), false);
         }
         assert!(matches!(d.check(), Verdict::Fine), "identical calls are the SAME_CALL guard's job");
+    }
+
+    #[test]
+    fn watchdog_lets_a_deploy_check_many_new_things() {
+        // A deploy reads and checks a dozen new things before its one edit: that is not a stall.
+        let mut d = Watchdog::default();
+        for i in 0..40 {
+            d.call(format!("run_command check {i}"), false);
+        }
+        assert!(matches!(d.check(), Verdict::Fine));
+        // Repeating the same check many times with nothing new is still a stall.
+        let mut d = Watchdog::default();
+        for _ in 0..=STALL_TURNS {
+            d.call("run_command a".into(), false);
+        }
+        assert!(matches!(d.check(), Verdict::Nudge(_)));
     }
 
     #[test]
