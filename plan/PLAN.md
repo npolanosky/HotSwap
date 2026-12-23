@@ -176,7 +176,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D135 Add SubQ usage indicator and status in top bar button
 - [x] D136 Artifact viewer & markdown viewer -support for rich markdown and any artifacts or equivalent which are created when agents output needs to be more than simple text.
 - [ ] D137 User to-do items should be consolidated on their own board (as well as showing in the phase they were created in). Should show at the far left before phases. Should have similar columns for tracking progress, but adjusted for user interaction and workflow instead of agents.
-- [ ] D138 After board card creation, a double click should open Description & Agent window instead of rename. Rename still available in right click menu. Add editable title field at top of Description and Agent menu in order to make it renamable there too.
+- [x] D138 After board card creation, a double click should open Description & Agent window instead of rename. Rename still available in right click menu. Add editable title field at top of Description and Agent menu in order to make it renamable there too.
   Ollama already runs without Codex (built-in loop is the default). SubQ now can too: `hotswap agent --provider subq`, Settings › Agents › SubQ › Runs with. Untested against the live API.
   "Needs you" list at the top of the console (app/src/needs.js): blocked sessions (permission first), unanswered asks, and the open project's cards in review; click goes to the pane, answer box or review. Mobile badge counts it.
 
