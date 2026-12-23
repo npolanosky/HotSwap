@@ -218,3 +218,8 @@ body.pterm #phone .plive { padding-bottom: calc(var(--mtb, 120px) + var(--kb, 0p
 #phone .pfiles small { flex: none; color: var(--dim); }
 #phone .pdiff { width: 100%; margin: 4px 0 8px; }
 #phone .item .concerntag { align-self: flex-start; margin-bottom: 2px; }
+/* Diagram-generated owner to-dos keep their description, tags and colour on the phone too. */
+#phone .ptodos li[style] { border-left: 3px solid var(--todo-color); }
+#phone .ptodos .ptodo-desc { display: block; color: var(--ink); opacity: .8; }
+#phone .ptodos .ptodo-tags { display: flex; gap: 4px; flex-wrap: wrap; margin-top: 4px; }
+#phone .ptodos .ptodo-tags > span { font-size: 10px; padding: 1px 6px; border: 1px solid var(--line); border-radius: 999px; color: var(--dim); }

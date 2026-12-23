@@ -14,9 +14,9 @@ const USAGE: &str = "hotswap: post back to Hot Swap (the user's project board)
   hotswap diagram list | show ID | remove ID
   hotswap diagram add TITLE [--kind mermaid|block] [--source FILE]
   hotswap diagram set ID [--title TITLE] [--source FILE] [--kind mermaid|block]
-      [--description TEXT] [--tags a,b] [--color #rrggbb] [--auto-todo on|off]
+      [--description TEXT|none] [--tags a,b|none] [--color #rrggbb|none] [--auto-todo on|off]
       Read or update a project diagram. Mermaid source is authoritative; saving an edit
-      automatically creates or refreshes a to-do for each added or changed node.
+      automatically creates or refreshes to-dos for added or changed nodes and links.
   hotswap supervisor --help                         project tasks and Scheduler queue
   hotswap chat [read|watch|info]
       Current project claims and recent messages, live updates or local IRC connection details.
@@ -88,7 +88,7 @@ fn main() {
             Some(k) if ["here", "wait", "remove"].contains(&k) => {
                 flags.insert(k.to_string(), String::from("1"));
             }
-            Some(k) if ["tried", "outcome", "next", "danger", "conflict", "recommend", "item", "link", "project", "actor", "worker", "model", "file", "base", "job", "kind", "note", "lines", "phase", "detail", "source", "title", "tags", "color", "auto-todo"].contains(&k) => {
+            Some(k) if ["tried", "outcome", "next", "danger", "conflict", "recommend", "item", "link", "project", "actor", "worker", "model", "file", "base", "job", "kind", "note", "lines", "phase", "detail", "source", "title", "description", "tags", "color", "auto-todo"].contains(&k) => {
                 let v = args.next().unwrap_or_else(|| die(&format!("--{k} needs a value")));
                 flags.insert(k.to_string(), v);
             }
@@ -110,7 +110,7 @@ fn main() {
             Err(e) => die(&e),
         };
     }
-    let worker = if cmd == "chat" || cmd == "todo" {
+    let worker = if ["chat", "todo", "diagram"].contains(&cmd.as_str()) {
         std::env::current_dir().ok().and_then(|cwd| crate::chat::worker(store.dir(), &cwd))
     } else { None };
     let name = get("project")
@@ -239,7 +239,8 @@ fn diagram(
     let source = || -> std::io::Result<Option<String>> {
         get("source").map(|p| diagrams::read_source_file(&p)).transpose()
     };
-    let tags = || get("tags").map(|t| t.split(',').map(String::from).collect::<Vec<_>>());
+    let description = || get("description").map(|v| if v.eq_ignore_ascii_case("none") { String::new() } else { v });
+    let tags = || get("tags").map(|t| if t.eq_ignore_ascii_case("none") { Vec::new() } else { t.split(',').map(String::from).collect::<Vec<_>>() });
     match sub {
         "list" => {
             let diagrams = diagrams::list(data, project_id)?;
@@ -263,7 +264,7 @@ fn diagram(
             let records = crate::records::read(project_dir);
             let saved = diagrams::save(data, project_id, &records, DiagramEdit {
                 title: Some(title), kind: Some(kind), source: Some(src),
-                description: get("description"), tags: tags(), color: get("color"),
+                description: description(), tags: tags(), color: get("color"),
                 auto_todo: get("auto-todo").map(|v| !matches!(v.to_ascii_lowercase().as_str(), "off" | "false" | "no" | "0")),
                 ..Default::default()
             })?;
@@ -275,7 +276,8 @@ fn diagram(
             let records = crate::records::read(project_dir);
             let saved = diagrams::save(data, project_id, &records, DiagramEdit {
                 id: Some(id), title: get("title"), kind: get("kind"), source: source()?,
-                description: get("description"), tags: tags(), color: get("color"), auto_todo,
+                description: description(), tags: tags(), color: get("color"), auto_todo,
+                expected_revision: None, expected_updated_at: None,
             })?;
             Ok(format!(
                 "Saved diagram {}: {} ({} to-do{} created, {} updated)",

@@ -1359,9 +1359,12 @@ function ownerTask(t, { board = false } = {}) {
     : (board ? '<span class="dim">Project</span>' : '');
   const item = t.item ? `<small class="dim">${esc(t.item)}</small>` : '';
   const meta = phase || tag || item ? `<small class="owner-meta">${phase}${tag}${item}</small>` : '';
-  return `<li class="owner-task${board ? ' owner-board-task' : ''}" data-owner-row="${esc(t.id)}" data-owner-status="${esc(status)}"${board ? ' data-owner-drag="1"' : ''}><div>
+  const color = /^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i.test(t.color ?? '') ? t.color : null;
+  const description = t.description ? `<div class="owner-desc">${esc(t.description)}</div>` : '';
+  const tags = (t.tags ?? []).length ? `<div class="owner-tags">${t.tags.map((x) => `<span>#${esc(x)}</span>`).join('')}</div>` : '';
+  return `<li class="owner-task${board ? ' owner-board-task' : ''}${color ? ' owner-colored' : ''}"${color ? ` style="--owner-color:${color}"` : ''} data-owner-row="${esc(t.id)}" data-owner-status="${esc(status)}"${board ? ' data-owner-drag="1"' : ''}><div>
       <input type="checkbox" data-owner="${esc(t.id)}" ${done ? 'checked' : ''} title="${done ? 'Untick to move it back to To do' : 'Tick when done: it moves to Done'}" aria-label="Done">
-      ${state.ownerEditing === t.id ? `<textarea class="cardedit" data-owner-edit rows="1">${esc(state.ownerDraft ?? t.title)}</textarea>` : ''}<span${state.ownerEditing === t.id ? ' hidden' : ''}>${esc(t.title)}${meta}</span>
+      <div class="owner-task-copy">${state.ownerEditing === t.id ? `<textarea class="cardedit" data-owner-edit rows="1">${esc(state.ownerDraft ?? t.title)}</textarea>` : ''}<span${state.ownerEditing === t.id ? ' hidden' : ''}>${esc(t.title)}${meta}</span>${description}${tags}</div>
     </div></li>`;
 }
 

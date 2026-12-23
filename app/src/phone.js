@@ -330,7 +330,10 @@ function agentRow(a) {
 function todoRow(card, t, where = '') {
   const st = ownerStatus(t);
   const sub = [where, t.item ?? t.phase, st === 'doing' || st === 'waiting' ? OWNER_STATUS_LABELS[st] : ''].filter(Boolean).join(' · ');
-  return `<li><label><input type="checkbox" data-act="todo" ${attr({ p: card.id, t: t.id })}${st === 'done' ? ' checked' : ''}${card.external ? ' disabled' : ''}><span>${esc(t.title)}${sub ? `<small>${esc(sub)}</small>` : ''}</span></label>
+  const color = /^#[0-9a-f]{3}(?:[0-9a-f]{3})?$/i.test(t.color ?? '') ? t.color : null;
+  const tags = (t.tags ?? []).length ? `<span class="ptodo-tags">${t.tags.map((x) => `<span>#${esc(x)}</span>`).join('')}</span>` : '';
+  const description = t.description ? `<small class="ptodo-desc">${esc(t.description)}</small>` : '';
+  return `<li${color ? ` style="--todo-color:${color}"` : ''}><label><input type="checkbox" data-act="todo" ${attr({ p: card.id, t: t.id })}${st === 'done' ? ' checked' : ''}${card.external ? ' disabled' : ''}><span>${esc(t.title)}${sub ? `<small>${esc(sub)}</small>` : ''}${description}${tags}</span></label>
     ${card.external ? '' : btn('todomenu', '⋯', { p: card.id, t: t.id }, 'ptiny')}</li>`;
 }
 

@@ -31,7 +31,7 @@ export function ownerColumns(todos, query = '') {
   const q = String(query ?? '').trim().toLowerCase();
   const groups = Object.fromEntries(OWNER_COLUMNS.map(([key]) => [key, []]));
   for (const todo of todos ?? []) {
-    const text = [todo?.title, todo?.phase, todo?.item].filter(Boolean).join(' ').toLowerCase();
+    const text = [todo?.title, todo?.description, todo?.phase, todo?.item, ...(todo?.tags ?? [])].filter(Boolean).join(' ').toLowerCase();
     if (q && !text.includes(q)) continue;
     groups[ownerStatus(todo)].push(todo);
   }

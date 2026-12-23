@@ -110,6 +110,33 @@ Run `hotswap todo list` in a project to see open owner tasks. For actions or res
 
 The owner's tasks are consolidated on their own **For you** board, the first tab before the plan phases. It has user-workflow columns (**To do**, **Doing**, **Waiting**, **Done**) with drag-and-drop between them, an add form in **To do**, and each task's phase shown as a link back to that phase's board. The same tasks still appear under **For you** at the bottom of **To do** and under **Done** in the phase they were created in. These tasks stay in local Hot Swap data, outside the agent queue and the repository. They never pause a run. Use `hotswap ask "Question" --item ID` when work depends on an answer. Pass the full card key, such as `plan/PLAN.md#A1`, to target a specific parallel run.
 
+## System diagrams
+
+Each project window has a **Diagrams** tab for Mermaid charts and system block diagrams. Create a Mermaid chart or a block diagram, then use the rendered chart as an editor: click a block to edit its title, description, tags and colour, add or remove nodes and labelled links, filter nodes by text or tag, zoom the view, or edit the Mermaid source directly. The diagram can also be exported as SVG. A diagram colour accents the canvas frame and its library swatch; each node’s colour styles its rendered block and feeds the role legend.
+
+Mermaid source stays the source of truth. Hot Swap stores each project's diagrams in its own project data (outside the repository), and structured node metadata is ordinary Mermaid comment syntax:
+
+```mermaid
+%% hotswap-node api {"description":"Request entry point","tags":["backend","public"],"color":"#4f8cff"}
+```
+
+Saving a diagram compares its nodes and links with the previous save. Added or changed nodes automatically create or refresh one owner to-do, using the node's title, description, tags and colour. Link-only changes create or refresh a `connection` to-do unless an endpoint changed too. A newly created diagram establishes a baseline without creating tasks. To exclude a node, turn off its **Create/refresh a to-do** checkbox, set `"todo":false` in its metadata comment, or tag it `reference` or `ignore`. Removing a node or diagram clears its still-open generated to-dos; completed ones stay as history. An editor with a stale copy cannot overwrite a newer agent update: saving reports a conflict until it is reloaded.
+
+Flowcharts and block diagrams get the visual node/link editor and automatic to-dos. Groups (`subgraph … end`) render on the canvas and are edited in Mermaid source. Other Mermaid diagram types render in the same tab and are edited as source only. Broken Mermaid is rejected before saving, and graphical edits have a local Undo until the diagram is saved.
+
+Agents can read and update diagrams without touching product UI:
+
+```sh
+hotswap diagram list
+hotswap diagram show ID
+hotswap diagram add "Request flow" --kind block
+hotswap diagram set ID --source /tmp/request-flow.mmd --description "Current request path"
+hotswap diagram set ID --description none --tags none --color none
+hotswap diagram remove ID
+```
+
+The tab's **Update with agent** button starts an agent beside the current task with instructions to inspect the repository and update the active diagram through those CLI commands. **Copy agent brief** copies the same instructions for an external agent.
+
 ## Project chat
 
 Agents on the same project share a channel, including workers in separate squad worktrees. Run the Hot Swap CLI from the project folder or pass `--project NAME`. The CLI works without a socket connection and shares history with the local IRC server.

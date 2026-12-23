@@ -1003,7 +1003,7 @@ dialog.paneView .term { min-height: 0; margin: 0; }
 .owner-task > div { display: flex; gap: 6px; align-items: flex-start; width: 100%; font-size: 13px; overflow-wrap: anywhere; }
 .owner-task input { flex: none; cursor: pointer; accent-color: var(--accent); }
 .owner-task small { display: block; margin-top: 3px; }
-.owner-task input:checked + span { text-decoration: line-through; }
+.owner-task input:checked + .owner-task-copy > span { text-decoration: line-through; }
 /* D137: the For you board, a project-wide set of columns for what only the owner can do. */
 .kanban.ownerboard { grid-template-columns: repeat(4, minmax(190px, 1fr)); }
 .ptab.owner-tab { border-left: 3px solid color-mix(in srgb, var(--accent) 65%, transparent); }
@@ -1414,8 +1414,9 @@ body:not(.mobile) .ltabs.mtabs { flex-wrap: wrap-reverse; row-gap: 6px; }
 button.wide { width: 100%; }
 button.danger:hover:not(:disabled) { border-color: var(--bad); color: var(--bad); }
 .diag-work { min-width: 0; min-height: 0; overflow: auto; padding: 12px 14px 20px; display: flex; flex-direction: column; gap: 10px; }
+.diag-work > * { flex: 0 0 auto; }
 .diag-toolbar { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
-.diag-toolbar .diag-title { flex: 1 1 240px; font-size: 16px; font-weight: 700; min-width: 160px; padding: 7px 9px; }
+.diag-toolbar .diag-title { flex: 1 1 240px; font-size: 16px; font-weight: 700; min-width: 140px; padding: 7px 9px; }
 .diag-save { font-size: 12px; color: var(--dim); white-space: nowrap; }
 .diag-save.ok { color: var(--ok); }
 .diag-save.dirty { color: var(--warn); }
@@ -1429,6 +1430,8 @@ button.danger:hover:not(:disabled) { border-color: var(--bad); color: var(--bad)
 .diag-canvas .diag-svg-node { cursor: pointer; }
 .diag-canvas .diag-svg-node:hover rect, .diag-canvas .diag-svg-node:hover polygon, .diag-canvas .diag-svg-node:hover path { filter: brightness(1.2); }
 .diag-canvas .diag-selected rect, .diag-canvas .diag-selected polygon, .diag-canvas .diag-selected path { stroke: var(--accent) !important; stroke-width: 3px !important; }
+.diag-canvas .diag-svg-node:focus { outline: none; }
+.diag-canvas .diag-svg-node:focus-visible rect, .diag-canvas .diag-svg-node:focus-visible polygon, .diag-canvas .diag-svg-node:focus-visible path { stroke: var(--accent) !important; stroke-width: 3px !important; }
 .diag-rendering, .diag-render-failed { min-height: 246px; display: grid; place-items: center; color: var(--dim); }
 .diag-render-failed { color: var(--warn); }
 .diag-error { padding: 7px 10px; border-top: 1px solid color-mix(in srgb, var(--bad) 50%, var(--line)); background: color-mix(in srgb, var(--bad) 12%, var(--bg)); color: var(--bad); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1445,7 +1448,8 @@ button.danger:hover:not(:disabled) { border-color: var(--bad); color: var(--bad)
 .diag-card label { display: grid; gap: 4px; margin: 0 0 7px; color: var(--dim); font-size: 12px; }
 .diag-card label input[type=text], .diag-card label textarea { width: 100%; color: var(--ink); font-size: 13px; }
 .diag-card label.diag-check, .diag-check { display: flex; align-items: center; gap: 6px; color: var(--ink); }
-.diag-field-row { display: flex; align-items: flex-end; gap: 6px; }
+.diag-field-row { display: flex; align-items: flex-end; gap: 6px; flex-wrap: wrap; }
+.diag-card :is(input:not([type=checkbox]):not([type=color]), textarea, select), .diag-toolbar :is(input, select) { min-width: 0; max-width: 100%; }
 .diag-field-row label { flex: 1; min-width: 0; }
 .diag-field-row input[type=color] { width: 38px; height: 32px; padding: 2px; flex: none; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; }
 .diag-filter { width: 100%; margin-bottom: 7px; }
@@ -1471,10 +1475,10 @@ button.danger:hover:not(:disabled) { border-color: var(--bad); color: var(--bad)
 .diag-empty h3 { margin: 0; color: var(--ink); font-size: 18px; letter-spacing: 0; text-transform: none; }
 .diag-empty p { margin: 0; max-width: 680px; }
 .diag-empty .row { margin-top: 4px; }
-@media (max-width: 1150px) {
+@media (max-width: 1200px) {
   .diag-lower { grid-template-columns: 1fr; }
-  .diag-add-node { grid-template-columns: 1fr 1fr; }
-  .diag-add-node > button { grid-column: 1 / -1; }
+  .diag-add-node { grid-template-columns: 1fr; }
+  .diag-add-node .diag-check, .diag-add-node > button { grid-column: auto; }
 }
 @media (max-width: 900px) {
   .diag-shell { grid-template-columns: 1fr; }
@@ -1492,3 +1496,18 @@ body.mobile .diag-lower { grid-template-columns: 1fr; }
 body.mobile .diag-work { padding: 8px 10px calc(12px + var(--sab)); }
 body.mobile .diag-add-node { grid-template-columns: 1fr; }
 body.mobile .diag-add-node .diag-check, body.mobile .diag-add-node > button { grid-column: auto; }
+/* Diagram-generated owner to-dos keep their title, description, role tags and colour visible. */
+.owner-task-copy { flex: 1; min-width: 0; }
+.owner-task-copy > span { display: block; }
+ul.items li.owner-task.owner-colored { border-left: 3px solid var(--owner-color); }
+.owner-desc { margin-top: 3px; color: color-mix(in srgb, var(--ink) 78%, var(--bg)); font-size: 12px; overflow-wrap: anywhere; }
+.owner-tags { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+.owner-tags span { padding: 0 5px; border: 1px solid var(--line); border-radius: 999px; color: var(--dim); font-size: 10px; }
+.diag-list button b { display: flex; align-items: center; gap: 5px; }
+.diag-canvas-wrap.has-color { border-top: 3px solid var(--diagram-color); }
+.diag-source-only p { margin: 0; line-height: 1.55; }
+#diagAddNodeHost:empty { display: none; }
+.diag-change-preview { margin-left: 8px; color: var(--warn); }
+.diag-change-preview.on { padding-left: 8px; border-left: 1px solid var(--line); }
+
+.diag-group-note { margin: 7px 0 0; line-height: 1.45; }

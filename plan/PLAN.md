@@ -260,9 +260,10 @@ Done when:
 - [x] J8 Copying text from terminals does not work
 - [x] J9 Additional Ollama Permissions issue
 - [x] J10 Issue not resolved
+- [ ] J11 Auto-tidy when changing timeframes on project view.
 
 ## Mermaid chart/system block diagram tab
 
 Done when:
 
-- [ ] (doing) K1 Add Mermaid chart/system block diagram tab
+- [x] K1 Add Mermaid chart/system block diagram tab

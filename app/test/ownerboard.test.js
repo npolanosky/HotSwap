@@ -37,3 +37,13 @@ test('phase views keep todos from phases without open cards and the owner board 
   assert.deepEqual(ownerInPhase(todos, 'Later', 'Now', phases).map((t) => t.id), ['later']);
   assert.deepEqual(ownerInPhase(todos, 'all', 'Now', phases).map((t) => t.id), ['now', 'later', 'loose']);
 });
+
+test('For you search matches descriptions and role tags', () => {
+  const todos = [
+    { id: 'a', title: 'API', description: 'Validates incoming requests', tags: ['edge', 'backend'], status: 'todo' },
+    { id: 'b', title: 'Worker', description: 'Runs jobs', tags: ['async'], status: 'doing' },
+  ];
+  assert.deepEqual(ownerColumns(todos, 'validates')[0].items.map((t) => t.id), ['a']);
+  assert.deepEqual(ownerColumns(todos, 'edge')[0].items.map((t) => t.id), ['a']);
+  assert.deepEqual(ownerColumns(todos, 'async')[1].items.map((t) => t.id), ['b']);
+});
