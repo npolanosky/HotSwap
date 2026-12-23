@@ -168,7 +168,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D128 Add support for SubQ as another LLM provider
 - [x] D129 Introduce supervisor agents
 - [x] D130 Defaults
-- [ ] (review) D131 Improve review workflow
+- [x] D131 Improve review workflow
   Review/decision items open in a centred dialog (main.js `reviewDialog`, `openQuestionDialog`): handoff, optional diff (`review_diff`), preset notes/answers, direct message to the running agent. The active run's own console REVIEW block is not moved yet.
 - [x] D132 Improve visibility of items in console which are blocking further/simultaneous progress and need user decisions or review
 - [ ] D133 Investigate why Codex has to run Ollama and SubQ sessions - Is it possible to run that without Codex (or at least with another provider if codex unavailable)? Explain for user and if possible build additional paths.
