@@ -169,7 +169,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D129 Introduce supervisor agents
 - [x] D130 Defaults
 - [ ] D131 Improve review workflow
-- [ ] D132 Improve visibility of items in console which are blocking further/simultaneous progress and need user decisions or review
+- [x] D132 Improve visibility of items in console which are blocking further/simultaneous progress and need user decisions or review
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
