@@ -193,7 +193,7 @@ Done when:
 - [x] F2 allow adding new cards and editing existing ones on mobile view
 - [x] F3 Auto switch to mobile view when browser/desktop/PWA window too small
 - [x] F4 Commit/Deploy/Add All to Queue buttons overlap Console right bar when window narrow
-- [ ] (doing) F5 Update mobile UI to support recent new features and changes
+- [x] F5 Update mobile UI to support recent new features and changes
 
 ## git/admin
 
