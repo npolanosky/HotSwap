@@ -126,6 +126,7 @@ pub fn sessions(data: &Path, root: &Path, feed_lines: usize) -> Vec<Session> {
         out.push(Session {
             agent: "ollama",
             ollama: true,
+            model_provider: None,
             id: st.id.chars().take(8).collect(),
             session_id: st.id.clone(),
             kind: "interactive".into(),

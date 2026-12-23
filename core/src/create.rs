@@ -195,7 +195,7 @@ fn relocate(store: &mut Store, root: &Path, from_key: &str, to_key: &str, keep_p
     Ok(to_key.to_string())
 }
 
-fn starter_plan(name: &str, first: Option<&str>) -> String {
+pub(crate) fn starter_plan(name: &str, first: Option<&str>) -> String {
     let first = first.map(str::trim).filter(|s| !s.is_empty());
     let objective = first.unwrap_or("");
     let item = first.map(|f| format!("- [ ] A1 {f}\n")).unwrap_or_default();

@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 /// Checklist files, best first. Every one that exists is read.
-const TASK_FILES: &[&str] = &[
+pub(crate) const TASK_FILES: &[&str] = &[
     "plan/PLAN.md", "PLAN.md", "TASKS.md", "TODO.md", "ROADMAP.md", "STATUS.md",
     "docs/status.md", "docs/PLAN.md", "docs/TASKS.md",
 ];

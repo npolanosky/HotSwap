@@ -5,6 +5,7 @@
 // hands over its state and actions through `initPhone(bridge)`; what is shown is worked out in
 // phonemodel.js. Each tab keeps a stack of screens; Back (mobile.js) closes the top one.
 import { api } from './api.js';
+import { openSupervisor } from './supervisor.js';
 import { renderMarkdown, inline as inlineMd } from './markdown.js';
 import { confirmPaneClose } from './pane.js';
 import { mountTerms, sweepTerms } from './term.js';
@@ -128,7 +129,7 @@ function signature() {
   return JSON.stringify([
     s.console, top().kind === 'tasks' && s.console.queue.map(B.queuePick),
     s.questions.map((q) => q.id), s.review?.handoffs?.length, s.hookInstalled,
-    s.sessions.map((x) => [x.session_id, x.agent, x.ollama, x.status, x.updated, x.feed.length, x.needs, x.subagents, x.pane?.id, x.messages?.length]),
+    s.sessions.map((x) => [x.session_id, x.agent, x.model_provider, x.ollama, x.status, x.updated, x.feed.length, x.needs, x.subagents, x.pane?.id, x.messages?.length]),
     [...s.cards.values()].map((c) => [c.id, c.name, c.case, c.group, c.hidden, c.last_active, c.open_items, c.next_step, c.active_phase]),
     [...ui.detailAt.values()], s.usage, s.ollamaConnection, s.limits?.guard, s.limits?.paused?.length, s.settings?.max_active, s.scheduler,
   ]);
@@ -270,7 +271,7 @@ function agentRow(a) {
   const said = lastSaid(s);
   return `<button type="button" class="prow-item agent" data-act="agent" data-sid="${esc(s.session_id)}">
     ${dot(need)}<span class="pmain"><b>${esc(short(agentTitle(a), 80))}</b>
-      <small>${esc(card ? base(card.name) : (M.workingIn(s) ?? 'no project'))} · ${esc(s.ollama ? 'ollama' : s.agent)}${run?.run?.model ? ` / ${esc(run.run.model)}` : ''} · ${esc(need === 'blocked' && s.status !== 'blocked' ? 'asked you' : M.statusWord(s))}</small>
+      <small>${esc(card ? base(card.name) : (M.workingIn(s) ?? 'no project'))} · ${esc(s.model_provider ?? (s.ollama ? 'ollama' : s.agent))}${run?.run?.model ? ` / ${esc(run.run.model)}` : ''} · ${esc(need === 'blocked' && s.status !== 'blocked' ? 'asked you' : M.statusWord(s))}</small>
       ${said ? `<span class="psaid">${esc(short(said.replace(/\s+/g, ' '), 140))}</span>` : ''}</span>
     <span class="pwhen">${M.since(s.updated)}</span></button>`;
 }
@@ -368,7 +369,7 @@ function agentScreen(sc, fresh) {
   const subs = s.subagents && (s.subagents.running || s.subagents.idle) ? ` · ${s.subagents.running ?? 0} subagent${s.subagents.running === 1 ? '' : 's'} running${s.subagents.idle ? `, ${s.subagents.idle} quiet` : ''}` : '';
   const out = {
     title: esc(short(agentTitle(a), 60)),
-    sub: dot(a.need) + esc([a.card ? base(a.card.name) : M.workingIn(s), s.ollama ? 'ollama' : s.agent, M.statusWord(s)].filter(Boolean).join(' · ') + subs),
+    sub: dot(a.need) + esc([a.card ? base(a.card.name) : M.workingIn(s), s.model_provider ?? (s.ollama ? 'ollama' : s.agent), M.statusWord(s)].filter(Boolean).join(' · ') + subs),
     tools: btn('agentmenu', '⋯', { sid: s.session_id }, 'ptool'),
     seg: segs.length > 1 ? `<div class="psegs" role="tablist">${segs.map(([k, l]) => `<button type="button" role="tab" data-act="seg" data-seg="${k}" aria-selected="${k === seg}" class="${k === seg ? 'on' : ''}">${l}</button>`).join('')}</div>` : '',
     body: seg === 'chat' ? `${q.map(questionCard).join('')}<ol class="pthread">${thread(s)}</ol>${pending.length ? `<div class="dim small ppending">${pending.length} message${pending.length === 1 ? '' : 's'} waiting to be delivered</div>` : ''}` : '',
@@ -470,7 +471,7 @@ function tasksScreen() {
     title: 'Tasks',
     sub: `${runs.length} running · ${con.queue.length} queued · up to ${cap} at once`,
     tools: btn('newproject', '＋', {}, 'ptool'),
-    body: `<div class="plist">${btn('scheduler', `<span class="pmain"><b>Scheduler</b><small>${esc(S().scheduler.label)}</small></span>`, {}, 'prow-item')}</div>
+    body: `<div class="plist">${btn('supervisor', '<span class="pmain"><b>Supervisor</b></span>', {}, 'prow-item')}${btn('scheduler', `<span class="pmain"><b>Scheduler</b><small>${esc(S().scheduler.label)}</small></span>`, {}, 'prow-item')}</div>
       ${runs.length ? `<h3>Running <b>${runs.length}</b></h3><div class="plist">${running}</div>` : ''}
       <h3>Up next <b>${con.queue.length}</b></h3>${queue ? `<div class="plist">${queue}</div>` : '<div class="dim small pnote">Queue a card from a project and it starts when there’s room.</div>'}
       <h3>Projects</h3><input type="search" class="psearch" data-k="search:projects" placeholder="Search projects" aria-label="Search projects" autocomplete="off">
@@ -534,7 +535,7 @@ function projectScreen(sc) {
   return {
     title: esc(base(card.name)),
     sub: esc(active ? short(active, 60) : card.active_phase ?? ''),
-    tools: btn('projmenu', '⋯', { p: card.id }, 'ptool'),
+    tools: btn('architect', 'Architect', { p: card.id }, 'ptool') + btn('projmenu', '⋯', { p: card.id }, 'ptool'),
     body: `${r.objective || card.next_step ? `<div class="pobj">${r.objective ? `<div>${inlineMd(short(r.objective, 300))}</div>` : ''}${card.next_step && card.next_step !== r.objective ? `<div class="dim small">Next: ${esc(short(card.next_step, 200))}</div>` : ''}</div>` : ''}
       ${addCardForm(card, r, active)}
       ${active && (r.phases?.length ?? 0) > 1 ? `<div class="pchips">${btn('phases', 'Active phase', { all: '' }, ui.allPhases ? '' : 'on')}${btn('phases', 'All phases', { all: '1' }, ui.allPhases ? 'on' : '')}</div>` : ''}
@@ -708,6 +709,18 @@ function dequeue(ref) {
 async function act(a, o, b) {
   const con = S().console;
   switch (a) {
+    case 'supervisor':
+      openSupervisor({ openProject: async (id) => {
+        await B.loadBoard();
+        push({ kind: 'project', id });
+        loadDetail(id, true).then(() => redraw());
+      } });
+      return;
+    case 'architect': {
+      const project = S().cards.get(o.p);
+      if (project) openSupervisor({ project });
+      return;
+    }
     case 'scheduler': B.openScheduler(); return;
     case 'back': back(); return;
     case 'tab': goTab(o.tab); return;

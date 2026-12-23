@@ -1,5 +1,40 @@
 # Progress
 
+## 2026-12-23 Deploy of D128–D130/J1/J2 (side task)
+
+- Committed the uncommitted D128 (SubQ provider), D129 (Supervisor/Architect), D130 (defaults), J1 (owner to-dos after card deletion) and J2 (token/chat protocol) work as one commit after checks passed: 156 Rust tests, 95 JS tests, Vite build.
+- Publishing via tools/web/publish.sh per CLAUDE.md (owner asked through the Deploy button); auto-update is off, so the owner installs from Settings › About › Server.
+
+## 2026-12-23 J1 Owner to-dos after deleting cards
+
+- Deleting the last open plan card could advance the Active phase and hide the previous phase’s saved owner to-dos. The Active phase view now includes owner to-dos from phases with no open plan cards and shows each under its phase label. Selecting a specific phase still shows that phase’s tasks.
+- Chromium reproduced the hidden row before the fix. The first browser attempt timed out on the linked to-do’s text selector. With the selector corrected, the fixture verified phase changes, reload, completing the owner to-do and deleting all open plan cards. All 95 JavaScript tests and the Vite build passed. Handoff for Review.
+
+## 2026-12-23 D129 Supervisor and Architect
+
+- Added Supervisor on the desktop home board and mobile Tasks root, and Architect on each project board. Both open a compact chat with a model picker and a terminal for permissions or detailed work. Supervisor can open its own regular Workspace project with a plan. New sessions default to Savant when configured, then Opus, the current Codex model catalog, or available Ollama models. Worker routing and project limits count the worker panes separately from supervisor conversations.
+- Reused the existing card, board to-do, session messaging, and Scheduler flows. The CLI can list project tasks, create cards with briefs, and add, prioritize, or remove waiting queue entries. External project requests create board to-dos while existing external cards remain dispatchable. The board applies requests against its current state and publishes receipts.
+- The role prompts define scope, keep the owner-facing conversation with the supervisor, give workers bounded briefs and acceptance checks, and require observed tool results before reporting dispatch or completion. This follows the manager and orchestrator-workers guidance from [OpenAI](https://developers.openai.com/api/docs/guides/agents/orchestration) and [Anthropic](https://www.anthropic.com/research/building-effective-agents). The UI agent reviewed desktop and phone placement, transcript reuse, and Scheduler isolation.
+- 163 Rust tests and all 18 JavaScript test files passed. The web and Vite builds passed. In Chromium, isolated Claude and tmux fixtures verified desktop and phone placement, draft and session continuity, project scope, task creation, and dispatch to a separate worker while the Architect chat was open with the project worker cap set to one. The sandbox denied the loopback bind, so the isolated fixture ran with approved escalation. An initial dispatch test used stale project settings in its browser. The rerun loaded those settings before opening the board and confirmed dispatch.
+- The native desktop check could not run with the missing GTK and related system libraries. Live model verification is in the owner's to-dos. Handoff for Review.
+
+## 2026-12-23 D130 Defaults
+
+- On app startup, tidy the visible cartridges with the saved grouping and timeframe filters. Group-by and timeframe selections already persist in local storage, so the tidy pass uses the last settings.
+- Projects now remember their last console tab and board phase independently. Reopening a project restores Board, History, Assets or Terminal and the selected phase instead of resetting to Board and the active phase.
+- Verified with the Vite production build and all 18 app JavaScript tests. The build completed with the existing large-chunk warning. Not verified in a live browser or desktop build. Handoff for Review.
+
+## 2026-12-23 D128 SubQ provider
+
+- Added SubQ Savant through the Codex Responses harness. SubQ has its own launch, assignment, reassignment and routing options. Add a key under **Settings → Agents → SubQ**. Test checks the model API. Hot Swap stores the key on the host and passes it to the Codex process. The routing hierarchy can opt in to SubQ, and live sessions use their provider for display and scheduling. [SubQ’s Codex guide](https://docs.subq.ai/cookbook/coding-agents/codex/).
+- 162 Rust tests and 95 JS tests passed, along with the web and Vite builds. Chromium and isolated tmux verified key save, catalog test, removal, queued dispatch and handoff to a mock Codex process with the documented provider settings. The default sandbox blocked the fixture’s loopback bind. The isolated rerun passed.
+- The desktop check requires JavaScriptCoreGTK 4.1, which is absent here. Live inference needs a SubQ account key. Added an owner to-do to verify it. Handoff for Review.
+
+## 2026-12-20 Deploy of c1264cd (side task)
+
+- Committed the uncommitted D124 (settings overhaul), D125 (cartridge logos), D126 (random card colours) and D127 (date-grouped shelves) work plus plan notes as c1264cd after 154 core + web Rust tests, 94 JS tests and the Vite build passed.
+- Published via tools/web/publish.sh as release 0.7.5+20261220021822.c1264cd; auto-update switched the server's `current` symlink to it (verified). Rollback: previous release 0.7.5+20261220005912.e73da99 in Settings › About › Server. This log entry is uncommitted.
+
 ## 2026-12-20 D125 Logos on cartridges
 
 - Project settings › Logo (top of the dialog; saved as you pick): current logo + Remove. Pick from "Pictures & uploads" (the project's image attachments, newest first; Upload… / From host PC… add one on the `logo` pseudo-card and use it) or "Project folder" (images found in the repo, likely names first, build output and hidden folders skipped).

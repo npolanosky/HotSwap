@@ -45,6 +45,11 @@ impl Reassign {
                     .ok_or("Requested Ollama model unavailable")?
                     .id,
             )
+        } else if agent == Agent::Subq {
+            let data = crate::store::default_data_dir();
+            let id = crate::subq::model(&data, model.as_deref()).map_err(|e| e.to_string())?;
+            crate::subq::launch_args(&data, &root.join(project), &id).map_err(|e| e.to_string())?;
+            Some(id)
         } else {
             model
         };
@@ -56,7 +61,7 @@ impl Reassign {
                         .is_some_and(|p| Some(&p.id) == old.pane.as_ref())
                     && (s.project.as_deref() == Some(project)
                         || s.working_in.as_deref() == Some(project))
-                    && (old.agent == Agent::Ollama || s.agent == old.agent.key())
+                    && (old.agent == Agent::Ollama || s.provider() == old.agent.key())
             });
             if !valid {
                 return Err("Agent changed. Refresh before reassigning".into());

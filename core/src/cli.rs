@@ -11,6 +11,7 @@ const USAGE: &str = "hotswap: post back to Hot Swap (the user's project board)
 
   hotswap todo add TEXT [--item ID | --phase NAME]    nonblocking task for the owner
   hotswap todo list
+  hotswap supervisor --help                         project tasks and Scheduler queue
   hotswap chat [read|watch|info]
       Current project claims and recent messages, live updates or local IRC connection details.
   hotswap chat say TEXT
@@ -49,11 +50,20 @@ fn die(msg: &str) -> ! {
 /// If the process was started with a CLI command, run it and exit. Otherwise return.
 pub fn run_if_command() {
     let cmd = std::env::args().nth(1).unwrap_or_default();
+    if cmd == "run-subq" {
+        let mut args = std::env::args_os().skip(2);
+        let data = args.next().unwrap_or_else(|| die("Missing Hot Swap data directory"));
+        let codex = args.next().unwrap_or_else(|| die("Missing Codex executable"));
+        if let Err(e) = crate::subq::exec(std::path::Path::new(&data), std::path::Path::new(&codex), args) {
+            die(&e.to_string());
+        }
+        exit(0);
+    }
     // G7: Hot Swap's own agent loop for Ollama runs (its own options, so not through main()).
     if cmd == "agent" {
         exit(crate::local_agent::main(&std::env::args().skip(2).collect::<Vec<_>>()));
     }
-    if ["log", "ask", "questions", "todo", "chat", "squad", "link", "links", "--help", "help"].contains(&cmd.as_str()) {
+    if ["log", "ask", "questions", "todo", "chat", "squad", "link", "links", "supervisor", "--help", "help"].contains(&cmd.as_str()) {
         main();
         exit(0);
     }
@@ -65,11 +75,11 @@ fn main() {
     let (mut flags, mut words) = (HashMap::new(), Vec::new());
     while let Some(a) = args.next() {
         match a.strip_prefix("--") {
-            Some("help") => return println!("{USAGE}"),
+            Some("help") => return println!("{}", if cmd == "supervisor" { crate::supervisor::HELP } else { USAGE }),
             Some(k) if ["here", "wait", "remove"].contains(&k) => {
                 flags.insert(k.to_string(), String::from("1"));
             }
-            Some(k) if ["tried", "outcome", "next", "item", "link", "project", "actor", "worker", "model", "file", "base", "job", "kind", "note", "lines", "phase"].contains(&k) => {
+            Some(k) if ["tried", "outcome", "next", "item", "link", "project", "actor", "worker", "model", "file", "base", "job", "kind", "note", "lines", "phase", "detail"].contains(&k) => {
                 let v = args.next().unwrap_or_else(|| die(&format!("--{k} needs a value")));
                 flags.insert(k.to_string(), v);
             }
@@ -77,13 +87,20 @@ fn main() {
             None => words.push(a),
         }
     }
-    if !["log", "ask", "questions", "todo", "chat", "squad", "link", "links"].contains(&cmd.as_str()) {
+    if !["log", "ask", "questions", "todo", "chat", "squad", "link", "links", "supervisor"].contains(&cmd.as_str()) {
         return println!("{USAGE}");
     }
     let get = |k: &str| flags.get(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
 
     let store = Store::open(&default_data_dir()).unwrap_or_else(|e| die(&format!("can't open Hot Swap's data: {e}")));
     let root = crate::resolve_root(store.state.settings.projects_root.as_deref());
+    if cmd == "supervisor" {
+        let name = get("project").or_else(|| std::env::current_dir().ok().and_then(|dir| project_of(&root, &dir)));
+        return match crate::supervisor::command(&store, &root, name.as_deref(), &words, get("phase"), get("detail")) {
+            Ok(msg) => println!("{msg}"),
+            Err(e) => die(&e),
+        };
+    }
     let worker = if cmd == "chat" || cmd == "todo" {
         std::env::current_dir().ok().and_then(|cwd| crate::chat::worker(store.dir(), &cwd))
     } else { None };
@@ -96,11 +113,11 @@ fn main() {
     // Who's asking: Claude Code and Codex both put their session id in the environment.
     let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let (claude, codex, local) = (env("CLAUDE_CODE_SESSION_ID"), env("CODEX_THREAD_ID"), env("HOTSWAP_LOCAL_SESSION"));
-    let actor = get("actor").unwrap_or_else(|| if local.is_some() { "ollama" } else if codex.is_some() { "codex" } else if claude.is_some() { "claude" } else { "me" }.into());
+    let actor = get("actor").unwrap_or_else(|| if local.is_some() { "ollama" } else if codex.is_some() { if env("HOTSWAP_PROVIDER").as_deref() == Some("subq") { "subq" } else { "codex" } } else if claude.is_some() { "claude" } else { "me" }.into());
     // An --actor name (a squad worker, say) still answers to the session it runs in.
     let session = match actor.as_str() {
         "claude" => claude,
-        "codex" => codex,
+        "codex" | "subq" => codex,
         "ollama" => local,
         _ => local.or(codex).or(claude),
     };

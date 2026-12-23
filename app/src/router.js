@@ -1,4 +1,4 @@
-import { levels, rank, AGENTS } from './hierarchy.js';
+import { levels, rank, AGENTS, SUBQ_MODEL } from './hierarchy.js';
 
 // D62, D108. Local classification keeps the queue private and works without a spare provider.
 // Scores signals instead of taking the first keyword hit: what kind of work (words), how wide
@@ -18,8 +18,9 @@ export function classify(ref, pref) {
   const wide = count(text, /\b(all|every|each|across|throughout|everywhere|end[- ]to[- ]end|full)\b/gi);
 
   let tier;
-  if (expert || n > 3000 || heavy >= 3) tier = 4;
-  else if (heavy || n > 800) tier = 3;
+  // J2: long briefs are usually detailed, not hard, so length alone moves work up only past 1500 / 5000.
+  if (expert || n > 5000 || heavy >= 3) tier = 4;
+  else if (heavy || n > 1500) tier = 3;
   else if (work || n > 220) tier = 2;
   else tier = light ? 1 : 2;
   // Breadth moves work up one tier; a light job that touches many files isn't light.
@@ -27,8 +28,9 @@ export function classify(ref, pref) {
   // Typo-class jobs drop to tiny; "just/small/minor" talks a tier down.
   if (tier <= 1 && light && !work && n < 120 && /\b(typos?|spelling|punctuation|whitespace|capitalize)\b/i.test(text)) tier = 0;
   else if (tier >= 2 && tier < 4 && n < 200 && /\b(simple|small|quick|minor|trivial|tiny)\b/i.test(text) && !heavy) tier--;
-  // A run that came back for changes was harder than it looked.
-  if (ref.feedback && tier < 4) tier++;
+  // A run that came back because it failed was harder than it looked; a wording or polish
+  // note (J2) doesn't need a pricier model.
+  if (ref.feedback && tier < 4 && /\b(fail\w*|broke\w*|miss\w*|wrong|incorrect|still|regress\w*|errors?|bugs?|crash\w*|not work\w*|doesn't|didn't|isn't)\b/i.test(ref.feedback)) tier++;
   return tier;
 }
 
@@ -105,6 +107,7 @@ function equivalents(agent, models, tier) {
     return chat.filter(id => /^(qwen|llama|gemma|phi|deepseek|mistral)/i.test(id) && size(id) <= 14)
       .sort((a, b) => size(b) - size(a));
   }
+  if (agent === 'subq') return ids;
   if (agent === 'claude') {
     return [['haiku'], ['haiku'], ['sonnet', 'haiku'], ['opus'], ['claude-fable-5-2', 'opus']][tier].filter(id => ids.includes(id));
   }
@@ -120,7 +123,7 @@ function equivalents(agent, models, tier) {
 export function selection(pref, project, settings, fallback) {
   const agent = pref?.agent || project?.agent || fallback;
   const projectModel = !project?.agent || project.agent === agent ? project?.model : null;
-  const model = pref?.model || projectModel || settings.agent_models?.[agent] || '';
+  const model = pref?.model || projectModel || settings.agent_models?.[agent] || (agent === 'subq' ? SUBQ_MODEL : '');
   return { agent, model, mode: settings.agent_modes?.[agent] || 'default',
     pinned: !!(pref?.agent || pref?.model || project?.agent || projectModel) };
 }
@@ -169,7 +172,9 @@ export function route(ref, pref, project, ctx) {
     const level = pin?.agent ? 0 : rank(row, agent);
     if (level < 0) continue;
     if (!ctx.available.has(agent)) continue;
-    const ids = modelChoices(agent, ctx.models[agent] ?? [], tier, pin, pref?.model, ctx.excludedAutoModels)
+    const configuredSubq = agent === 'subq' && !pin?.model && ctx.agentModels?.subq;
+    const modelPin = configuredSubq ? { agent, model: configuredSubq } : pin;
+    const ids = modelChoices(agent, ctx.models[agent] ?? [], tier, modelPin, pref?.model, ctx.excludedAutoModels)
       .filter(id => !ctx.failed.has(agent + '/' + id));
     // H10: a finished session of this project launched with one of these models can take the
     // task warm (it knows the project already). It competes beside the tier's first choice, so a
@@ -179,7 +184,7 @@ export function route(ref, pref, project, ctx) {
     for (const model of models) {
       const warm = warmIds.has(model);
       // A warm hand-over is checked like a pinned model: it adds no session, only its own work.
-      if (occupiedModel(ctx, agent, pin?.model ?? (warm ? model : undefined))) continue;
+      if (occupiedModel(ctx, agent, modelPin?.model ?? (warm ? model : undefined))) continue;
       const blocked = providerHold(agent, ctx);
       if (blocked) {
         if (!hold || blocked.until < hold.until) hold = blocked;
@@ -239,7 +244,7 @@ export function capacity(snapshot, sessions, limits, now, skip = null) {
     if (!paused && !['busy', 'blocked'].includes(s.status)) continue;
     if (skip && (s.project === skip.name || s.working_in === skip.name)) continue;
     const owner = runs.find(a => a?.run?.pane && a.run.pane === s.pane?.id);
-    reserve(owner?.run.agent ?? (s.ollama ? 'ollama' : s.agent), owner?.run.model, s.pane?.id ?? s.session_id, paused);
+    reserve(owner?.run.agent ?? (s.model_provider ?? (s.ollama ? 'ollama' : s.agent)), owner?.run.model, s.pane?.id ?? s.session_id, paused);
     if (paused) continue;
     names.add(s.project);
     names.add(s.working_in);

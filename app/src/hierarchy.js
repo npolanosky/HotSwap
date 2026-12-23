@@ -2,8 +2,9 @@
 // levels of agents, best first. The router balances agents within a level by quota and pace;
 // it moves to a later level only when nothing on an earlier one can start. Local Ollama
 // comes first for light work so it keeps running when the cloud windows are spent.
-export const AGENTS = ['ollama', 'claude', 'codex'];
-export const AGENT_LABELS = { ollama: 'Ollama', claude: 'Claude', codex: 'Codex' };
+export const AGENTS = ['ollama', 'claude', 'codex', 'subq'];
+export const AGENT_LABELS = { ollama: 'Ollama', claude: 'Claude', codex: 'Codex', subq: 'SubQ' };
+export const SUBQ_MODEL = 'subq-savant-latest';
 export const ROWS = [
   ['tiny', 'Tiny tasks'], ['simple', 'Simple tasks'], ['medium', 'Medium tasks'],
   ['high', 'High tasks'], ['expert', 'Expert tasks'], ['admin', 'Commit all / Deploy'],

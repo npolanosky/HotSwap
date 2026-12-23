@@ -339,3 +339,26 @@ test('H18: only an eligible provider can explain a wait, until its last reset', 
     c.busy.clear();
   }
 });
+
+test('SubQ routing is opt-in, has its own model, and waits if unavailable', () => {
+  const c = context();
+  const model = 'subq-savant-latest';
+  const ref = { label: 'implement search' };
+  c.available.add('subq');
+  c.models.subq = list(model);
+  assert.equal(route(ref, {}, {}, c).agent, 'claude');
+
+  c.limits.holds.push({ agent: 'codex', until: 2000 });
+  assert.equal(route(ref, { agent: 'subq' }, {}, c).model, model);
+  assert.equal(assigned({ agent: 'subq' }, {}, {}, 'claude', c).model, model);
+
+  c.hierarchy = { medium: [['subq'], ['claude']] };
+  assert.equal(route(ref, {}, {}, c).agent, 'subq');
+  c.excludedAutoModels = { subq: [model] };
+  assert.equal(route(ref, {}, {}, c).agent, 'claude');
+  assert.equal(route(ref, { agent: 'subq', model }, {}, c).agent, 'subq');
+
+  c.available.delete('subq');
+  assert.equal(route(ref, { agent: 'subq' }, {}, c).agent, undefined);
+  assert.deepEqual(assigned({ agent: 'subq' }, {}, {}, 'claude', c), {});
+});

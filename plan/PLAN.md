@@ -165,6 +165,11 @@ Done when: the open items below are done or consciously dropped.
   Project settings › Logo: pick a repo image or an upload, or generate with Codex (gpt-image) / Claude (SVG) and revise with feedback. decisions/0006.
 - [x] D126 in appearance settings, add option to randomize project cards' color when they have not had a color assigned by the user
 - [x] D127 add option to group by last active date, and put on shelves accordingly (so instead of by category folder, it is by date group). Maybe have the date ranges we have now in the filter system, and also a created-on filter with a few options so cards can end up grouped chronologically
+- [x] D128 Add support for SubQ as another LLM provider
+- [x] D129 Introduce supervisor agents
+- [x] D130 Defaults
+- [ ] D131 Improve review workflow
+- [ ] D132 Improve visibility of items in console which are blocking further/simultaneous progress and need user decisions or review
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
@@ -219,10 +224,20 @@ Done when:
 - [x] H16 investigate why sessions keep getting stuck and have "no plan card" marked on them
 - [x] H17 Don't clean/unstick agents who are paused waiting for a limit reset, but don't count them towards the agent limit if another LLM source has usage available; let work progress even if some agents are working on large tasks where I'd rather wait than move them to another agent provider
 - [x] H18 Limit guard holding agents after limits have been reset? Check if this is happening and why.
+- [ ] H19 Scheduler should batch up related items and utilize the Squad workflow when appropriate for better overall efficiency.
 
 ## Backlog
 
 Done when:
 
 - [x] I1 confirm standalone mac/linux build still work
-- [ ] I2 set up github CI or look into compiling locally if that is allowed
+
+## Bugs
+
+Done when:
+
+- [x] J1 Deleting the last LLM to-do card in the To-Do column clears user to-dos.
+- [x] J2 Token usage seems quite high in general
+- [ ] J3 Only a single agent seems to be running at a time unless user manually creates new agent from queue item
+- [ ] J4 Ollama provider on Qwen4 sometimes gets stuck in a loop. Improve prompt and settings to reduce the likelihood of doing this
+- [ ] J5 Running column should only show cards from currently visible phase - Global running cards should be over in the console view.

@@ -25,6 +25,8 @@ pub struct ProjectMeta {
     /// One-line next step set in Hot Swap (wins over anything read from the repo).
     pub next_step: Option<String>,
     pub hidden: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub supervisor_workspace: bool,
     pub external: bool,
     /// Shell colour set in Hot Swap (`red`, `blue`, …); wins over the folder's `.directory`.
     pub color: Option<String>,

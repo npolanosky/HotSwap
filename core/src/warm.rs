@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub struct Launch {
     pub pane: String,
     pub project_id: String,
-    /// `claude`, `codex` or `ollama` (the agent key, not the harness).
+    /// `claude`, `codex`, `ollama` or `subq` (the agent key, not the harness).
     pub agent: String,
     pub mode: String,
     /// None = the agent's own default.
@@ -22,8 +22,9 @@ pub struct Launch {
 }
 
 /// Tokens of context past which a fresh session is the better deal: every turn of a reused
-/// session re-reads its whole context, and long contexts do worse work.
-pub const BUDGET: u64 = 100_000;
+/// session re-reads its whole context, and long contexts do worse work. J2: 100k made every
+/// later turn re-read a whole earlier task, so past ~30k a cold start is the cheaper one.
+pub const BUDGET: u64 = 30_000;
 /// ...and never more than this share of a window the log reports (Codex).
 const WINDOW_SHARE: f64 = 0.4;
 /// A session idle for less than this may be between the handoff and its last words.
@@ -54,10 +55,11 @@ pub fn ready(s: &Session) -> bool {
         && !s.subagents.is_running() && s.subagents.idle == 0
 }
 
-/// Its context leaves room for another task. Unknown (no usage logged yet) counts as small.
+/// Its context leaves room for another task. Unknown (no usage logged) doesn't fit: J2, an
+/// unmeasured session can't be shown to be cheaper to carry than a fresh one.
 pub fn fits(s: &Session) -> bool {
     let cap = s.context_window.map_or(BUDGET, |w| BUDGET.min((w as f64 * WINDOW_SHARE) as u64));
-    s.context.is_none_or(|c| c < cap)
+    s.context.is_some_and(|c| c < cap)
 }
 
 /// What the routed task wants.
@@ -94,6 +96,7 @@ pub fn eligible(s: &Session, open: &[String], paused: &[String], now: i64) -> bo
 pub fn pick<'a>(sessions: &'a [Session], launches: &[Launch], want: &Want, open: &[String], held: &[String], paused: &[String], now: i64) -> Option<&'a Session> {
     sessions.iter().filter(|s| {
         eligible(s, open, paused, now) && s.agent == want.harness
+            && (!matches!(want.agent, "subq" | "codex") || s.provider() == want.agent)
             && s.project.as_deref() == Some(want.project) && s.working_in.as_deref().is_none_or(|n| n == want.project)
             && launch_of(s, launches).is_some_and(|l| l.project_id == want.project_id && l.agent == want.agent
                 && l.mode == want.mode && l.model.as_deref() == want.model)
@@ -112,7 +115,7 @@ mod tests {
 
     fn session(pane: &str, started: i64, context: Option<u64>) -> Session {
         Session {
-            agent: "claude", ollama: false, id: pane.into(), session_id: format!("sid{pane}"), kind: "interactive".into(),
+            agent: "claude", ollama: false, model_provider: None, id: pane.into(), session_id: format!("sid{pane}"), kind: "interactive".into(),
             name: Some("Hot Swap: p".into()), status: "idle".into(), cwd: "/x".into(), project: Some("p".into()), working_in: None,
             touched: vec![], started_at: Some(started * 1000), pid: None,
             pane: Some(Pane { id: pane.into(), target: "h:1.1".into(), label: "1.1".into() }),
@@ -133,7 +136,7 @@ mod tests {
         let launches = [launch("%1", t, Some("sonnet")), launch("%2", t, Some("opus")), launch("%3", t, Some("sonnet")), launch("%4", t, Some("sonnet"))];
         let mut busy = session("%4", t, Some(10));
         busy.status = "busy".into();
-        let sessions = [session("%1", t, Some(60_000)), session("%2", t, Some(1)), session("%3", t, Some(20_000)), busy];
+        let sessions = [session("%1", t, Some(25_000)), session("%2", t, Some(1)), session("%3", t, Some(20_000)), busy];
         // %2 runs another model, %4 is working: %3 has the smaller context.
         assert_eq!(pick(&sessions, &launches, &want, &[], &[], &[], now).unwrap().pane.as_ref().unwrap().id, "%3");
         // An open card on %3, or %3 paused by the limit guard, leaves %1.
@@ -164,10 +167,11 @@ mod tests {
 
     #[test]
     fn window_share_and_records() {
-        let mut s = session("%1", 0, Some(90_000));
+        let mut s = session("%1", 0, Some(25_000));
         assert!(fits(&s));
-        s.context_window = Some(200_000);
+        s.context_window = Some(50_000);
         assert!(!fits(&s));
+        assert!(!fits(&session("%1", 0, None)));
         let mut list = vec![launch("%1", 0, None)];
         record(&mut list, launch("%1", 50, Some("x")));
         assert_eq!(list, [launch("%1", 50, Some("x"))]);

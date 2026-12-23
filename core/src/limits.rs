@@ -151,7 +151,7 @@ pub fn can_start(g: &Guard, usage: &AllUsage, agent: &str, at: i64) -> bool {
     let u = match agent {
         "claude" => &usage.claude,
         "codex" => &usage.codex,
-        "ollama" => return true,
+        "ollama" | "subq" => return true,
         _ => return false,
     };
     let cap = if g.enabled && g.resume_until <= at { g.threshold } else { 100.0 };

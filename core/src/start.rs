@@ -18,6 +18,8 @@ pub const TMUX_SESSION: &str = "hotswap";
 pub enum Agent {
     Claude,
     Codex,
+    /// SubQ Savant served by SubQ, with Codex as the harness.
+    Subq,
     /// A local model served by Ollama. Driven by Hot Swap's own agent loop (`hotswap agent`,
     /// G7), so it needs no cloud agent and keeps working when they're rate limited; Settings can
     /// hand it to Codex (`codex --oss`) or Claude Code instead. Own default model and permissions.
@@ -30,6 +32,7 @@ impl Agent {
         match self {
             Agent::Claude => "claude",
             Agent::Codex => "codex",
+            Agent::Subq => "subq",
             Agent::Ollama => "ollama",
         }
     }
@@ -44,7 +47,7 @@ impl Agent {
     pub fn harness_with(self, choice: Option<&str>, installed: impl Fn(&str) -> bool) -> &'static str {
         match (self, choice) {
             (Agent::Claude, _) => "claude",
-            (Agent::Codex, _) => "codex",
+            (Agent::Codex | Agent::Subq, _) => "codex",
             (Agent::Ollama, Some("codex")) if installed("codex") => "codex",
             (Agent::Ollama, Some("claude")) if installed("claude") => "claude",
             (Agent::Ollama, _) => "ollama",
@@ -143,7 +146,7 @@ pub fn prompt(project: &str, objective: &str, item: Option<&str>, external: bool
     p.push_str(if external {
         "This project isn't the user's own. Follow this repo's own conventions (AGENTS.md / CLAUDE.md / README / TASKS.md). Add no plan/ files, and don't commit or push unless the user asks."
     } else {
-        "Work from plan/ (PLAN.md for the item, decisions/ for context) and log the session in plan/PROGRESS.md as the format in its header says, failed attempts included, ending with a handoff. Don't commit or push unless the user asks."
+        "Work from plan/ (PLAN.md for the item, decisions/ for context) and log the session in plan/PROGRESS.md (newest first; read only its first ~40 lines and add your entry at the top, never the whole file) as the format in its header says, failed attempts included, ending with a handoff. Don't commit or push unless the user asks."
     });
     p.push_str(&format!(" When you finish or get stuck, post back with `{cli} log --tried … --outcome … --next …`; put every question for the user (blocking ones, and any \"should I…?\" you'd end a reply with) through `{cli} ask \"…\"`, since they may be reading Hot Swap rather than this terminal, and wait for the answer, which arrives as a [Hot Swap] message."));
     p.push_str(&owner);
@@ -512,14 +515,27 @@ pub fn side_key() -> String {
 }
 
 pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: Agent, mode: Mode, prompt: &str, model: Option<&str>, ollama_host: Option<&str>) -> io::Result<Run> {
+    start_inner(dir, project, item, label, agent, mode, prompt, model, ollama_host, None)
+}
+
+pub fn start_supervisor(dir: &Path, project: &str, agent: Agent, prompt: &str, model: Option<&str>, ollama_host: Option<&str>, key: &str, scope: &str) -> io::Result<Run> {
+    start_inner(dir, project, None, "", agent, Mode::Default, prompt, model, ollama_host, Some((key, scope)))
+}
+
+fn start_inner(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: Agent, mode: Mode, prompt: &str, model: Option<&str>, ollama_host: Option<&str>, supervisor: Option<(&str, &str)>) -> io::Result<Run> {
     let harness = agent.harness();
     if harness != "ollama" && !has_program(harness) {
         return Err(io::Error::other(format!("{harness} isn't installed")));
     }
     // Neither harness has a default that a given server is likely to have (Codex asks for
     // gpt-oss:20b), so give it the first model Ollama lists.
+    let data = crate::store::default_data_dir();
     let first;
     let model = match (agent, model.filter(|m| !m.is_empty())) {
+        (Agent::Subq, requested) => {
+            first = Some(crate::subq::model(&data, requested)?);
+            first.as_deref()
+        }
         (Agent::Ollama, None) => {
             let home = std::env::var_os("HOME").map(std::path::PathBuf::from).unwrap_or_default();
             first = crate::models::ollama(&home, ollama_host).into_iter().next().map(|m| m.id);
@@ -530,10 +546,13 @@ pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: 
         }
         (_, m) => m,
     };
-    let window = window_name(project, item, label);
+    let window = if let Some((key, _)) = supervisor {
+        let role = if key.starts_with("workspace:") { "Supervisor" } else { "Architect" };
+        format!("{role} · {project}")
+    } else { window_name(project, item, label) };
     let name = match item_name(item, label) {
         Some(n) => format!("Hot Swap: {n}"),
-        None => format!("Hot Swap: {project}"),
+        None => format!("Hot Swap: {window}"),
     };
     let mut cmd = command_with(agent, harness, mode, &name, prompt, model, ollama_host);
     if harness == "codex" {
@@ -542,8 +561,17 @@ pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: 
         let at = cmd.iter().position(|a| a == "codex").map_or(1, |i| i + 1);
         cmd.splice(at..at, off);
     }
+    if agent == Agent::Subq {
+        let (codex, args) = crate::subq::launch_args(&data, dir, model.unwrap())?;
+        let cli = crate::cli::exe_path().ok_or_else(|| io::Error::other("Cannot locate Hot Swap's CLI"))?;
+        let wrapper = [cli, "run-subq".into(), data.to_string_lossy().into_owned(), codex.to_string_lossy().into_owned()];
+        cmd.splice(0..1, wrapper.into_iter().chain(args));
+    }
     if let Some(side) = item.filter(|key| key.starts_with("side-") && !key.contains('#')) {
         cmd.splice(0..0, ["env".into(), format!("HOTSWAP_SIDE_ITEM={side}")]);
+    }
+    if let Some((_, scope)) = supervisor {
+        cmd.splice(0..0, ["env".into(), format!("HOTSWAP_SUPERVISOR_SCOPE={scope}"), format!("HOTSWAP_SIDE_ITEM={}", side_key())]);
     }
     let dir_s = dir.to_string_lossy();
     let started_at = crate::store::now_utc();
@@ -551,8 +579,9 @@ pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: 
     let dirty = crate::check::uncommitted_paths(dir);
     let has_tmux = Command::new("tmux").arg("-V").output().is_ok_and(|o| o.status.success());
     if !has_tmux {
+        if supervisor.is_some() { return Err(io::Error::other("Supervisor sessions need tmux")); }
         if harness != "claude" || agent == Agent::Ollama {
-            return Err(io::Error::other("Codex and Ollama runs need tmux (they have no background mode)"));
+            return Err(io::Error::other("Codex, Ollama and SubQ runs need tmux"));
         }
         let mut bg = cmd.clone();
         let claude = bg.iter().position(|arg| arg == "claude").unwrap_or(0);
@@ -566,7 +595,7 @@ pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: 
     let fail = |out: std::process::Output| io::Error::other(format!("tmux: {}", String::from_utf8_lossy(&out.stderr).trim()));
     let printed = "#{session_name}:#{window_index} #{pane_id}";
     let panes = tmux_panes();
-    let out = match place_in(&panes, project) {
+    let out = match if supervisor.is_some() { Place::Own } else { place_in(&panes, project) } {
         Place::Free { pane, target } => {
             // Replace the idle shell with the agent; the shell comes back when it exits. `set -m`
             // gives the agent its own foreground group, so tmux shows it as busy, not as the shell
@@ -607,7 +636,14 @@ pub fn start(dir: &Path, project: &str, item: Option<&str>, label: &str, agent: 
     let pane = it.next().map(str::to_string);
     // A new window took the name; a split keeps the window's, so say which item it is on (D82).
     if let Some(p) = pane.as_deref() {
-        name_window(&panes, p, project, item, label);
+        if let Some((key, _)) = supervisor {
+            if let Err(e) = crate::supervisor::mark_pane(p, key) {
+                let _ = tmux(&["kill-pane", "-t", p]);
+                return Err(e);
+            }
+        } else {
+            name_window(&panes, p, project, item, label);
+        }
     }
     Ok(Run { scheduled: false, agent, model: model.map(str::to_owned), mode, target, pane, started_at, base, sent_back_at: None, dirty_at_start: dirty.clone() })
 }
@@ -624,7 +660,7 @@ mod tests {
         let short = prompt("HotSwap", "D1 Start", None, false, "/x/hotswap", None, true);
         assert!(short.starts_with("D1 Start (own project)") && short.contains("chat read"));
         assert!(short.contains("log --tried") && short.contains("ask "));
-        assert!(own.contains("chat claim") && ext.contains("chat read"));
+        assert!(own.contains("claim PATH") && ext.contains("chat read"));
         assert!(prompt("HotSwap", "D17 Edit cards", Some("plan/PLAN.md#D17"), false, "h", Some("too small"), true).starts_with("D17 Edit cards (plan/PLAN.md#D17, own project)\nSent back earlier: too small"));
         assert!(prompt("beta", "x", None, true, "h", None, true).starts_with("x (external project)"));
         assert!(ext.contains("sent back: tests fail") && !own.contains("sent back"));

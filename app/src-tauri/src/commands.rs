@@ -61,13 +61,15 @@ async fn project_detail(app: State<'_, App>, id: String, known_records: Option<S
     let records = records::read(&dir);
     let mut hash = std::collections::hash_map::DefaultHasher::new();
     serde_json::to_vec(&records).map_err(err)?.hash(&mut hash);
+    let owners = hotswap_core::owner::read(store.dir(), &id);
+    let owner_error = owners.as_ref().err().map(err);
+    serde_json::to_vec(&owners.as_ref().ok()).map_err(err)?.hash(&mut hash);
+    owner_error.hash(&mut hash);
     let records_revision = format!("{:016x}", hash.finish());
     // The open kanban checks for plan changes more often than it reloads history and Git blame.
     if known_records.as_deref() == Some(&records_revision) {
         return Ok(None);
     }
-    let owners = hotswap_core::owner::read(store.dir(), &id);
-    let owner_error = owners.as_ref().err().map(err);
     let history = store.history().into_iter().filter(|h| h.project_id == id).collect();
     let attribution = records.items.iter().chain(&records.archived_items).filter_map(|item| {
         let key = format!("{}#{}", item.source, item.id);
@@ -497,7 +499,10 @@ fn console_revision(st: &hotswap_core::store::State) -> Res<String> {
 
 #[tauri::command]
 fn get_console(app: State<'_, App>) -> Res<Console> {
-    let store = app.store.lock().map_err(err)?;
+    let mut store = app.store.lock().map_err(err)?;
+    if !STARTING.load(std::sync::atomic::Ordering::Acquire) {
+        hotswap_core::supervisor::drain(&mut store, &app.root).map_err(err)?;
+    }
     let mut handed_off = Vec::new();
     let st = &store.state;
     if st.active.is_some() || !st.also.is_empty() {
@@ -557,13 +562,21 @@ fn data_dir(app: &State<'_, App>) -> Res<PathBuf> {
     Ok(app.store.lock().map_err(err)?.dir().to_path_buf())
 }
 
+/// Supervisors have their own conversation and never receive worker-card assignments.
+fn worker_sessions(root: &std::path::Path, lines: usize) -> Vec<hotswap_core::sessions::Session> {
+    let supervisors = hotswap_core::supervisor::panes();
+    let mut sessions = hotswap_core::sessions::list(root, lines);
+    sessions.retain(|s| !s.pane.as_ref().is_some_and(|p| supervisors.iter().any(|(pane, _)| &p.id == pane)));
+    sessions
+}
+
 /// Live agent sessions with a short feed each, plus messages sent to them from Hot Swap.
 #[tauri::command]
 async fn get_sessions(app: State<'_, App>) -> Res<Vec<hotswap_core::sessions::Session>> {
     let root = app.root.clone();
     let data = data_dir(&app)?;
     let (mut list, paused) = tauri::async_runtime::spawn_blocking(move || {
-        let mut list = hotswap_core::sessions::list(&root, 12);
+        let mut list = worker_sessions(&root, 12);
         for s in &mut list {
             s.messages = hotswap_core::inbox::status(&data, &s.session_id, 5);
         }
@@ -578,7 +591,8 @@ async fn get_sessions(app: State<'_, App>) -> Res<Vec<hotswap_core::sessions::Se
         s.warm = hotswap_core::warm::launch_of(s, &store.state.launches)
             .filter(|l| hotswap_core::warm::eligible(s, &open, &paused, now)
                 // The same harness start_run will match (Ollama's can change in Settings).
-                && serde_json::from_value::<hotswap_core::start::Agent>(serde_json::json!(l.agent)).is_ok_and(|a| a.harness() == s.agent)
+                && serde_json::from_value::<hotswap_core::start::Agent>(serde_json::json!(l.agent)).is_ok_and(|a| a.harness() == s.agent
+                    && (!matches!(a, hotswap_core::start::Agent::Subq | hotswap_core::start::Agent::Codex) || a.key() == s.provider()))
                 && !s.pane.as_ref().is_some_and(|p| hotswap_core::unstick::pane_watched(&p.id))
                 && store.by_id(&l.project_id).is_some_and(|(n, _)| s.project.as_ref() == Some(n) && s.working_in.as_ref().is_none_or(|w| w == n)))
             .cloned();
@@ -641,7 +655,7 @@ fn deliver_checked(root: &std::path::Path, data: &std::path::Path, session_id: &
     // Codex has a log for it: the Claude inbox would never reach it.
     let is_codex = match &session {
         Some(s) => s.agent == "codex",
-        None => agent == "codex" || codex::has_thread(session_id),
+        None => matches!(agent, "codex" | "subq") || codex::has_thread(session_id),
     };
     if is_codex {
         if session.as_ref().is_some_and(|s| s.kind == "exec") {
@@ -682,6 +696,76 @@ impl Drop for Starting {
     fn drop(&mut self) {
         STARTING.store(false, std::sync::atomic::Ordering::Release);
     }
+}
+
+#[derive(Serialize)]
+struct SupervisorStatus {
+    pane: Option<String>,
+    session: Option<hotswap_core::sessions::Session>,
+}
+
+fn supervisor_key(store: &Store, root: &std::path::Path, project_id: Option<&str>) -> Res<String> {
+    match project_id {
+        None => Ok(hotswap_core::supervisor::workspace_key(root, store.dir())),
+        Some(id) => {
+            let (name, meta) = store.by_id(id).ok_or("Unknown project")?;
+            if meta.group || hotswap_core::scan::is_sandbox(name) || !root.join(name).is_dir() {
+                return Err("Choose a project folder".into());
+            }
+            Ok(format!("architect:{id}"))
+        }
+    }
+}
+
+#[tauri::command]
+fn supervisor_workspace(app: State<'_, App>) -> Res<String> {
+    let mut store = app.store.lock().map_err(err)?;
+    hotswap_core::supervisor::workspace(&mut store, &app.root)
+}
+
+#[tauri::command]
+async fn supervisor_status(app: State<'_, App>, project_id: Option<String>) -> Res<SupervisorStatus> {
+    let key = {
+        let store = app.store.lock().map_err(err)?;
+        supervisor_key(&store, &app.root, project_id.as_deref())?
+    };
+    let root = app.root.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let pane = hotswap_core::supervisor::panes().into_iter().find(|(_, k)| *k == key).map(|(pane, _)| pane);
+        let session = pane.as_ref().and_then(|pane| hotswap_core::sessions::list(&root, 60).into_iter()
+            .find(|s| s.pane.as_ref().is_some_and(|p| &p.id == pane)));
+        SupervisorStatus { pane, session }
+    }).await.map_err(err)
+}
+
+#[tauri::command]
+async fn start_supervisor(app: State<'_, App>, project_id: Option<String>, agent: hotswap_core::start::Agent, model: Option<String>) -> Res<()> {
+    use hotswap_core::{start, supervisor};
+    if STARTING.swap(true, std::sync::atomic::Ordering::AcqRel) { return Err("Start in progress. Try again shortly.".into()); }
+    let _starting = Starting;
+    let (key, id, name, host, instructions, data) = {
+        let mut store = app.store.lock().map_err(err)?;
+        let key = supervisor_key(&store, &app.root, project_id.as_deref())?;
+        let id = match &project_id {
+            Some(id) => id.clone(),
+            None => supervisor::workspace(&mut store, &app.root)?,
+        };
+        let (name, meta) = store.by_id(&id).ok_or("Unknown project")?;
+        (key, id, name.clone(), store.state.settings.ollama_host.clone(), meta.settings.instructions.clone(), store.dir().to_path_buf())
+    };
+    let dir = app.root.join(&name);
+    let scope = if project_id.is_none() { "workspace".to_string() } else { id.clone() };
+    let prompt = supervisor::prompt(&name, project_id.is_none(), &cli_path(), instructions.as_deref());
+    tauri::async_runtime::spawn_blocking(move || -> Res<()> {
+        if supervisor::panes().iter().any(|(_, k)| *k == key) { return Ok(()); }
+        let limits = hotswap_core::limits::load(&data);
+        let usage = hotswap_core::usage::read_all(&data);
+        if !hotswap_core::limits::can_start(&limits, &usage, agent.key(), hotswap_core::store::parse_utc(&now_utc()).unwrap_or_default()) {
+            return Err("Provider usage limit reached. Choose another model or wait for reset.".into());
+        }
+        start::start_supervisor(&dir, &name, agent, &prompt, model.as_deref(), host.as_deref(), &key, &scope).map_err(err)?;
+        Ok(())
+    }).await.map_err(err)?
 }
 
 #[derive(Deserialize)]
@@ -764,7 +848,9 @@ impl StartReq {
             if !r.auto_route && model.is_none() {
                 let default = project.model.as_ref().filter(|_| project.agent.as_deref().is_none_or(|a| a == self.agent.key()))
                     .or_else(|| st.settings.agent_models.get(self.agent.key()));
-                if self.model.as_deref().unwrap_or_default() != default.map(String::as_str).unwrap_or_default() {
+                let default = default.map(String::as_str).filter(|m| !m.is_empty())
+                    .or_else(|| (self.agent == hotswap_core::start::Agent::Subq).then_some(hotswap_core::subq::MODEL));
+                if self.model.as_deref().unwrap_or_default() != default.unwrap_or_default() {
                     return Err("Default model changed".into());
                 }
             }
@@ -852,7 +938,8 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     };
     // The project's own model applies when it names this agent (or no agent at all).
     let default_model = if project.agent.as_deref().is_none_or(|a| a == req.agent.key()) { project.model.clone().or(default_model) } else { default_model };
-    let model = req.model.clone().or(default_model).and_then(|m| (!m.trim().is_empty()).then(|| m.trim().to_string()));
+    let model = req.model.clone().or(default_model).and_then(|m| (!m.trim().is_empty()).then(|| m.trim().to_string()))
+        .or_else(|| (req.agent == start::Agent::Subq).then(|| hotswap_core::subq::MODEL.to_owned()));
     let dir = app.root.join(&name);
     let cli = cli_path();
     let skill = {
@@ -913,7 +1000,7 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         if wanted.as_deref() == Some("new") {
             return Ok::<_, String>(None);
         }
-        hotswap_core::sessions::list(&root, 0)
+        worker_sessions(&root, 0)
             .into_iter()
             .filter(idle_for_card)
             .filter(|s| !hotswap_core::limits::is_paused(&session_data, &s.session_id))
@@ -932,7 +1019,7 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     if req.route.is_some() {
         let (root, d) = (app.root.clone(), data.clone());
         let (sessions, paused) = tauri::async_runtime::spawn_blocking(move || {
-            (hotswap_core::sessions::list(&root, 0), hotswap_core::limits::list_paused(&d).into_iter().map(|p| p.session_id).collect::<Vec<_>>())
+            (worker_sessions(&root, 0), hotswap_core::limits::list_paused(&d).into_iter().map(|p| p.session_id).collect::<Vec<_>>())
         }).await.map_err(err)?;
         let now = hotswap_core::store::parse_utc(&now_utc()).unwrap_or_default();
         let store = app.store.lock().map_err(err)?;
@@ -954,6 +1041,9 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     if req.route.is_some() {
         let data = data.clone();
         let agent = req.agent.key();
+        if req.agent == start::Agent::Subq {
+            hotswap_core::subq::model(&data, model.as_deref()).map_err(err)?;
+        }
         let (path, key) = (dir.clone(), active.item_id.clone());
         tauri::async_runtime::spawn_blocking(move || -> Res<()> {
             if let Some(key) = key {
@@ -974,13 +1064,13 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         let (d, agent, routed) = (data.clone(), req.agent.key(), req.route.is_some());
         let (sessions, counted) = tauri::async_runtime::spawn_blocking(move || {
             use hotswap_core::{limits, usage};
-            let sessions = hotswap_core::sessions::list(&root, 0).into_iter()
+            let sessions = worker_sessions(&root, 0).into_iter()
                 .filter(|s| ["busy", "idle", "blocked"].contains(&s.status.as_str()) &&
                     (s.working_in.as_deref() == Some(&n) || s.project.as_deref() == Some(&n)))
                 .collect::<Vec<_>>();
             let paused = limits::list_paused(&d);
             let exempt = sessions.iter().filter(|s| {
-                let provider = if s.ollama { "ollama" } else { s.agent };
+                let provider = s.provider();
                 provider != agent && paused.iter().any(|p| p.session_id == s.session_id)
             }).count();
             // Routed starts already passed the provider check. Manual starts keep their normal
@@ -1046,7 +1136,14 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
     let (run, how) = match (found, req.existing.as_deref()) {
         (Some(s), action) if action == Some("send") || req.route.is_some() => {
             let pane = s.pane.clone().expect("filtered on pane");
-            let agent = if req.route.is_some() { req.agent } else if s.agent == "codex" { start::Agent::Codex } else { start::Agent::Claude };
+            let agent = if req.route.is_some() { req.agent } else {
+                match s.provider() {
+                    "subq" => start::Agent::Subq,
+                    "codex" => start::Agent::Codex,
+                    "ollama" => start::Agent::Ollama,
+                    _ => start::Agent::Claude,
+                }
+            };
             // H10: a routed task typed into a finished session says the earlier one is closed.
             let text = if req.route.is_some() { format!("{}{prompt}", hotswap_core::warm::PREFACE) } else { prompt.clone() };
             let (sid, ag, root2) = (s.session_id.clone(), s.agent, app.root.clone());
@@ -1061,7 +1158,7 @@ async fn start_run(app: State<'_, App>, req: StartReq) -> Res<Started> {
         }
         (Some(s), _) => {
             let pane = s.pane.clone().expect("filtered on pane");
-            return Ok(Started { run: None, offer: Some(Offer { session_id: s.session_id, agent: s.agent, name: s.name.unwrap_or(s.id), pane: pane.id, target: pane.target }) });
+            return Ok(Started { run: None, offer: Some(Offer { agent: s.provider(), session_id: s.session_id, name: s.name.unwrap_or(s.id), pane: pane.id, target: pane.target }) });
         }
         (None, _) => {
             // A new session's first message gets the prefix the other deliveries add.
@@ -1267,8 +1364,23 @@ async fn check_deps() -> hotswap_core::deps::Deps {
 /// The models each agent can be started with, for the pickers.
 #[tauri::command]
 async fn agent_models(app: State<'_, App>) -> Res<hotswap_core::models::Models> {
-    let host = app.store.lock().map_err(err)?.state.settings.ollama_host.clone();
-    tauri::async_runtime::spawn_blocking(move || hotswap_core::models::list(&home(), host.as_deref())).await.map_err(err)
+    let (host, data) = {
+        let store = app.store.lock().map_err(err)?;
+        (store.state.settings.ollama_host.clone(), store.dir().to_path_buf())
+    };
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::models::list(&home(), host.as_deref(), &data)).await.map_err(err)
+}
+
+#[tauri::command]
+fn set_subq_key(app: State<'_, App>, key: Option<String>) -> Res<()> {
+    let data = data_dir(&app)?;
+    hotswap_core::subq::save_key(&data, key.as_deref()).map_err(err)
+}
+
+#[tauri::command]
+async fn test_subq(app: State<'_, App>) -> Res<()> {
+    let data = data_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::subq::test(&data)).await.map_err(err)?.map_err(err)
 }
 
 /// A catalog can still answer while the inference workers are offline.
@@ -1786,7 +1898,7 @@ fn set_settings(app: State<'_, App>, mut settings: hotswap_core::Settings, routi
 #[tauri::command]
 fn set_model_excluded(app: State<'_, App>, agent: String, model: String, excluded: bool) -> Res<()> {
     let model = model.trim();
-    if !matches!(agent.as_str(), "claude" | "codex" | "ollama") || model.is_empty() || model.chars().any(char::is_control) {
+    if !matches!(agent.as_str(), "claude" | "codex" | "ollama" | "subq") || model.is_empty() || model.chars().any(char::is_control) {
         return Err("Choose a provider and model".into());
     }
     let mut store = app.store.lock().map_err(err)?;

@@ -50,6 +50,9 @@ pub struct Session {
     pub agent: &'static str,
     /// Driven by a local Ollama model (through Claude Code or Codex): `agent` stays the program.
     pub ollama: bool,
+    /// Custom provider when launched through Codex.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_provider: Option<&'static str>,
     /// Short id from `claude agents`.
     pub id: String,
     pub session_id: String,
@@ -91,6 +94,12 @@ pub struct Session {
     /// H10, set by the app: how Hot Swap launched it, while it is free to take a matching task.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub warm: Option<crate::warm::Launch>,
+}
+
+impl Session {
+    pub fn provider(&self) -> &'static str {
+        self.model_provider.unwrap_or(if self.ollama { "ollama" } else { self.agent })
+    }
 }
 
 /// A subagent that wrote nothing for this long isn't running, though it never finished.
@@ -446,6 +455,7 @@ pub fn parse_agents(json: &str, root: &Path) -> Vec<Session> {
             let cwd = PathBuf::from(s("cwd")?);
             Some(Session {
                 agent: "claude",
+                model_provider: None,
                 ollama: s_pid_ollama(v.get("pid").and_then(Value::as_u64)),
                 id: s("id").unwrap_or_default(),
                 session_id: s("sessionId")?,

@@ -11,7 +11,7 @@ export async function reassign(consoleState, session, { modelOptions, modeFor, m
     <h3>Reassign task</h3><strong></strong>
     <p class="small"></p>
     <div class="row">
-      <label>New agent <select name="agent"><option value="claude">Claude</option><option value="codex">Codex</option><option value="ollama">Ollama</option></select></label>
+      <label>New agent <select name="agent"><option value="claude">Claude</option><option value="codex">Codex</option><option value="ollama">Ollama</option><option value="subq">SubQ</option></select></label>
       <label>Permissions <select name="mode"><option value="default">your defaults</option><option value="auto">auto</option><option value="full">full access</option></select></label>
     </div>
     <label>Model <select name="model"></select></label>

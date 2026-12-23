@@ -4,6 +4,7 @@ import '@fontsource/audiowide/latin-400.css'; // the title's face, bundled with 
 import { renderMarkdown, inline as inlineMd } from './markdown.js';
 import { schedulerRuns, schedulerView } from './scheduler.js';
 import { chatView } from './chatview.js';
+import { openSupervisor } from './supervisor.js';
 import { findSimilar } from './similar.js';
 import { chooseNext, ORDERS } from './order.js';
 import { clean as cleanPage, same as samePage, mouseStep } from './nav.js';
@@ -66,7 +67,7 @@ const state = {
   settings: { theme: localStorage.getItem('hotswap.theme') ?? 'hotswap', sound: true },
   paths: { root: '', data_dir: '' },
   deps: null,           // tmux/git/agent check (H1)
-  models: { claude: [], codex: [], ollama: [] }, // what each agent can be started with (Settings and Start pickers)
+  models: { claude: [], codex: [], ollama: [], subq: [] }, // what each agent can be started with (Settings and Start pickers)
   scheduler: { label: 'Checking', tone: 'idle' },
   sessions: [],         // live agent sessions (Claude Code and Codex)
   questions: [],        // unanswered `hotswap ask` questions
@@ -149,7 +150,7 @@ const board = new Board($('#stage'), {
     state.selected = card;
     if (changed) {
       state.detail = null;
-      state.phaseFilter = 'active';
+      restoreProjectView(card);
       state.leftTab = 'agents';
       renderAll();
       loadDetail();
@@ -434,6 +435,26 @@ function activePhase(r) {
   return r?.phases.find((p) => p.active) ?? null;
 }
 
+// A project's console view (tab and board phase) follows that project between openings.
+const projectViews = () => {
+  try { const v = JSON.parse(localStorage.getItem('hotswap.projectViews') ?? '{}'); return v && typeof v === 'object' ? v : {}; }
+  catch { return {}; }
+};
+function restoreProjectView(card) {
+  const saved = card ? projectViews()[card.id] : null;
+  state.modalTab = ['board', 'history', 'assets', 'agents'].includes(saved?.tab) ? saved.tab : 'board';
+  state.phaseFilter = typeof saved?.phase === 'string' ? saved.phase : 'active';
+}
+function saveProjectView() {
+  const id = state.selected?.id;
+  if (!id) return;
+  try {
+    const views = projectViews();
+    views[id] = { tab: state.modalTab, phase: state.phaseFilter };
+    localStorage.setItem('hotswap.projectViews', JSON.stringify(views));
+  } catch { /* storage unavailable */ }
+}
+
 function phaseBlock(r) {
   if (!r) return '<div class="dim">Loading…</div>';
   const p = activePhase(r);
@@ -512,7 +533,7 @@ function editItemPref(item) {
   const pref = prefOf(item) ?? {};
   const dlg = document.createElement('dialog');
   dlg.className = 'prefdlg';
-  const agents = [['', 'default'], ['claude', 'Claude'], ['codex', 'Codex'], ['ollama', 'Ollama']];
+  const agents = [['', 'default'], ...Object.entries(AGENT_NAMES)];
   dlg.innerHTML = `<form method="dialog">
     <h3>${esc(item.id)} · ${esc(short(item.title.startsWith(`${item.id} `) ? item.title.slice(item.id.length).trim() : item.title, 60))}</h3>
     <label class="small">Description (Markdown), sent to the agent with the card
@@ -547,7 +568,7 @@ function editProjectSettings(card) {
   const st = card.settings ?? {};
   const dlg = document.createElement('dialog');
   dlg.className = 'prefdlg';
-  const agents = [['', 'your default'], ['claude', 'Claude'], ['codex', 'Codex'], ['ollama', 'Ollama']];
+  const agents = [['', 'your default'], ...Object.entries(AGENT_NAMES)];
   dlg.innerHTML = `<form method="dialog">
     <h3>${esc(card.name)} · project settings</h3>
     <div class="small">Logo on the cartridge label <span class="dim">(saved as you pick)</span></div>
@@ -827,7 +848,7 @@ function waitsFor(item) {
 }
 
 function waitNotice({ session: s }) {
-  return `<div class="note"><span class="tag warn">${esc(s.agent)} · waiting on you</span>
+  return `<div class="note"><span class="tag warn">${esc(sessionService(s))} · waiting on you</span>
     ${s.pane ? paneButton(s) : `<button class="small" data-wait-session="${esc(s.session_id)}">Open session</button>`}
     ${s.needs ? `<div>${esc(s.needs)}</div>` : ''}</div>`;
 }
@@ -1216,7 +1237,7 @@ function startBox(card, item) {
   return `<form id="leftStart" class="startbox">
     <textarea rows="2" maxlength="4000" placeholder="What should the agent do in ${esc(card.name)}?" aria-label="Task for a new agent">${esc(text)}</textarea>
     <div class="row">
-      <select id="leftAgent" class="small" aria-label="Agent"><option value="claude" ${pick.agent === 'claude' ? 'selected' : ''}>Claude</option><option value="codex" ${pick.agent === 'codex' ? 'selected' : ''}>Codex</option><option value="ollama" ${pick.agent === 'ollama' ? 'selected' : ''}>Ollama</option></select>
+      <select id="leftAgent" class="small" aria-label="Agent">${agentOptions(pick.agent)}</select>
       <select id="leftMode" class="small" aria-label="Permissions"><option value="default" ${pick.mode === 'default' ? 'selected' : ''}>your defaults</option><option value="auto" ${pick.mode === 'auto' ? 'selected' : ''}>auto</option><option value=\"full\" ${pick.mode === 'full' ? 'selected' : ''}>full access</option></select>
       <button type="submit" class="primary" ${busy ? 'disabled' : ''} title="Put this in the active slot and start an agent on it (a run already going stays beside it)">Start ▸</button>
     </div>
@@ -1238,6 +1259,7 @@ function editNext() {
 
 function openModal() {
   if (!state.selected) return;
+  saveProjectView();
   state.modalQuery = '';
   state.modalMore = false;
   state.shellPanes = {}; // ask again: a shell you exited is gone, and its window may have moved
@@ -1252,6 +1274,7 @@ function openModal() {
 }
 
 function closeModal() {
+  saveProjectView();
   state.modal = false;
   state.msel = new Set();
   $('#modal').classList.remove('open');
@@ -1266,6 +1289,8 @@ function closeModal() {
 function renderModal() {
   notePage();
   withKept($('#modal'), renderModalNow);
+  const architect = $('#modal [data-architect]');
+  if (architect) architect.onclick = () => openSupervisor({ project: state.selected });
   if (mobileOn()) decorateKanban($('#modal'));
 }
 
@@ -1314,9 +1339,9 @@ function renderModalNow() {
   const target = addTarget(r, filter, p);
 
   const owners = d?.owner_todos ?? [];
-  // Unassigned or retired phases remain reachable from the default view.
+  // Owner to-dos stay visible when the plan advances past a phase with no open cards.
   const visible = owners.filter(t => filter === 'all' || (filter === 'active'
-    ? t.phase === p.name || !phases.some(x => x.name === t.phase)
+    ? t.phase === p.name || !phases.some(x => x.name === t.phase && x.open > 0)
     : t.phase === filter));
   const unlinked = state.modalWaits.filter(w => !w.key || !shown.some(i =>
     itemKey(i) === w.key && columnOf(i, ticketFor(squad, i)) === 'Decisions'));
@@ -1328,6 +1353,7 @@ function renderModalNow() {
     // Queued is in line order: the active slot first, then the queue.
     if (status === 'Queued') list.sort((a, b) => (consoleSpot(a) ?? 1e9) - (consoleSpot(b) ?? 1e9));
     const mine = visible.filter(t => status === (t.done ? 'Done' : 'Ready'));
+    const groupOwners = filter === 'all' || (filter === 'active' && mine.some(t => t.phase !== p.name));
     const strays = status === 'InProgress' ? strayAgents(squad, deploy) : [];
     const waiting = status === 'Decisions' ? unlinked : [];
     const asks = status === 'Decisions' ? strayQs : [];
@@ -1345,7 +1371,7 @@ function renderModalNow() {
     return `<div class="col drop" data-col="${status}">
       <h3>${label} <span class="n">${total + mine.length}</span>${status === 'Done' && total > 1 ? `<button class="small addcard" id="doneOrder" title="${state.doneAsc ? 'Oldest first: show newest first' : 'Newest first: show oldest first'} (by when each was ticked)">${state.doneAsc ? '↑' : '↓'}</button>` : ''}${canAdd ? `<button class="small addcard" data-add="${status}" title="New card in ${esc(label)}">＋</button>` : ''}</h3>
       ${state.adding === status && canAdd ? `<form class="adder">${cardIdentity() ? `<div class="small dim">Creating as ${esc(creatorLabel(cardIdentity()))}</div>` : ''}${state.addFollows ? `<div class="small follows">↳ follows ${esc(linkLabel(state.addFollows))} <button type="button" class="small" data-unfollow title="Make it a plain card">✕</button></div>` : ''}<input type="text" placeholder="Title. Then details, a sentence each…" title="New card in ${esc(short(target.phase ?? target.source, 40))}: the first sentence is its title, each further sentence a bullet" maxlength="300" autocomplete="off" aria-label="New card title"></form>` : ''}
-      <ul class="items">${list.map((i) => itemCard(i, { ticket: ticketFor(squad, i), kanban: true, fresh: isFresh(i) })).join('')}${waiting.map(waitCard).join('')}${asks.map((q) => `<li class="card"><div class="ch"><span class="hd">${esc(q.actor)} asks</span></div>${questionForm(q, true)}</li>`).join('')}${strays.map(s => strayCard(s, s === deployAgent)).join('')}${(squad?.tickets ?? []).filter((tk) => !tk.item_id && (SQUAD_COLUMN[tk.stage] ?? (tk.worktree ? 'Done' : null)) === status).map(ticketCard).join('')}${ownerRows(mine, filter === 'all' || mine.some(t => !phases.some(x => x.name === t.phase)))}</ul>
+      <ul class="items">${list.map((i) => itemCard(i, { ticket: ticketFor(squad, i), kanban: true, fresh: isFresh(i) })).join('')}${waiting.map(waitCard).join('')}${asks.map((q) => `<li class="card"><div class="ch"><span class="hd">${esc(q.actor)} asks</span></div>${questionForm(q, true)}</li>`).join('')}${strays.map(s => strayCard(s, s === deployAgent)).join('')}${(squad?.tickets ?? []).filter((tk) => !tk.item_id && (SQUAD_COLUMN[tk.stage] ?? (tk.worktree ? 'Done' : null)) === status).map(ticketCard).join('')}${ownerRows(mine, groupOwners)}</ul>
       ${status === 'Done' && total > list.length ? `<div class="dim small">latest ${list.length} shown</div>` : ''}
     </div>`;
   };
@@ -1360,6 +1386,7 @@ function renderModalNow() {
         <button data-mtab="assets" class="${state.modalTab === 'assets' ? 'on' : ''}" title="Files and images attached to cards, for reference">Assets</button>
         <button data-mtab="agents" id="modalAgentsTab" class="${state.modalTab === 'agents' ? 'on' : ''}">Terminal</button>
         ${state.modalTab === 'board' || state.modalTab === 'history' ? `<input type="search" id="mSearch" class="msearch" placeholder="Search cards and history" value="${esc(mq)}" autocomplete="off" aria-label="Search cards and history">${mq && live.broad ? `<span class="msearchnote small dim" title="Nothing or little matched every word, so cards with any of them are shown, best first">${live.hits.length ? 'any word' : 'no matches'}</span>` : ''}${mq && live.canMore ? '<button type="button" class="small" id="mMore" title="Also show cards that match only some of the words">More results</button>' : ''}` : ''}
+        ${!card.case && !card.is_group && !card.id.startsWith('tour:') ? '<button type="button" data-architect>Architect</button>' : ''}
         ${card.settings?.commit_button ? '<button class="act" data-act="commit" title="An agent commits all the uncommitted work, following the hotswap-commit-all skill (never pushes)">Commit all</button>' : ''}${card.settings?.deploy_button ? deployBtn(deploy.run) : ''}${locked ? '' : '<button class="act" data-qall title="Queue every To do item, then a lightweight agent orders them so tasks do not step on each other: what must run in sequence and what can run in parallel">Add all to queue</button>'}
       </nav>
       <button class="icon" id="mClose" title="Close (Esc)">✕</button>
@@ -1372,7 +1399,7 @@ function renderModalNow() {
         : filter === 'archived' ? archivedView(r, locked)
         : all.length ? ''
         : `<div class="notice">No checklist found in this project.
-            ${locked ? '' : `<div class="row"><select id="setupAgent" class="small" aria-label="Agent"><option value="claude" ${startPick().agent === 'claude' ? 'selected' : ''}>Claude</option><option value="codex" ${startPick().agent === 'codex' ? 'selected' : ''}>Codex</option><option value="ollama" ${startPick().agent === 'ollama' ? 'selected' : ''}>Ollama</option></select>
+            ${locked ? '' : `<div class="row"><select id="setupAgent" class="small" aria-label="Agent">${agentOptions(startPick().agent)}</select>
               <button class="primary" id="setupPlan" title="Start an agent that looks at what's in the project and writes plan/PLAN.md in Hot Swap's format. It runs alongside the active item, without a Review.">Set up a plan ▸</button></div>`}
             <div class="dim small">Or write <code>plan/PLAN.md</code> yourself: phases as <code>##</code> headings, items as <code>- [ ]</code> lines (HotSwap/docs/plan-template.md).</div></div>`}
       ${r && filter !== 'archived' && (all.length || owners.length || unlinked.length) ? `<div class="kanban">${COLUMNS.map(col).join('')}</div>` : ''}
@@ -1575,8 +1602,8 @@ function renderModalNow() {
     if (n) { n.focus(); n.setSelectionRange(n.value.length, n.value.length); }
   };
   $('#mMore')?.addEventListener('click', () => { state.modalMore = true; renderModal(); });
-  m.querySelectorAll('[data-mtab]').forEach((b) => { b.onclick = () => { state.modalTab = b.dataset.mtab; renderModal(); }; });
-  m.querySelectorAll('[data-pf]').forEach((b) => { b.onclick = () => { state.phaseFilter = b.dataset.pf; renderModal(); }; });
+  m.querySelectorAll('[data-mtab]').forEach((b) => { b.onclick = () => { state.modalTab = b.dataset.mtab; saveProjectView(); renderModal(); }; });
+  m.querySelectorAll('[data-pf]').forEach((b) => { b.onclick = () => { state.phaseFilter = b.dataset.pf; saveProjectView(); renderModal(); }; });
   // Right-click a phase tab to set it active, edit it, archive it or delete it.
   if (!locked) m.querySelectorAll('.ptab[data-phase]').forEach((b) => {
     const x = phases.find((ph) => ph.name === b.dataset.phase && ph.source === b.dataset.source);
@@ -2604,11 +2631,11 @@ function drawConsole() {
         : `${active.feedback ? `<div class="small sentback">Sent back: ${esc(active.feedback)}</div>` : ''}
         ${here ? `<div class="run st-${esc(here.status)}"><i class="dot"></i>
             ${esc(here.agent)} · ${esc(statusWord(here))} · ${esc(here.name ?? here.pane.label)} ${paneButton(here)}</div>
-          ${idles.length > 1 ? `<div class="row"><select id="hereAgent" class="small" aria-label="Send to which agent">${idles.map((s) => `<option value="${esc(s.pane.id)}" ${s === here ? 'selected' : ''}>${esc(s.agent)} · ${esc(s.name ?? s.pane.label)}</option>`).join('')}</select>
+          ${idles.length > 1 ? `<div class="row"><select id="hereAgent" class="small" aria-label="Send to which agent">${idles.map((s) => `<option value="${esc(s.pane.id)}" ${s === here ? 'selected' : ''}>${esc(sessionService(s))} · ${esc(s.name ?? s.pane.label)}</option>`).join('')}</select>
             <label class="small" title="After sending, close the other idle agents' panes so the project stays within its agent limit"><input type="checkbox" id="closeOthers"> close the other idle</label></div>` : ''}
           <div class="row"><button id="sendHere" class="primary" title="Give this card to the ${esc(here.agent)} already running in ${esc(here.pane.label)}">Send to ${esc(here.agent)} ▸</button></div>` : ''}
         <div class="row startrow">
-          <select id="startAgent" class="small" aria-label="Agent"><option value="claude" ${pick.agent === 'claude' ? 'selected' : ''}>Claude</option><option value="codex" ${pick.agent === 'codex' ? 'selected' : ''}>Codex</option><option value="ollama" ${pick.agent === 'ollama' ? 'selected' : ''}>Ollama</option></select>
+          <select id="startAgent" class="small" aria-label="Agent">${agentOptions(pick.agent)}</select>
           <select id="startMode" class="small" aria-label="Permissions" title="Your defaults: the agent asks as it normally would. Auto: routine steps go ahead without asking. Full access: no permission prompts, and Codex runs without its sandbox."><option value="default" ${pick.mode === 'default' ? 'selected' : ''}>your defaults</option><option value="auto" ${pick.mode === 'auto' ? 'selected' : ''}>auto</option><option value=\"full\" ${pick.mode === 'full' ? 'selected' : ''}>full access</option></select>
           <select id="startModel" class="small" aria-label="Model" title="Model for this run; default uses the agent's own">${modelOptions(pick.agent, pickModel)}</select>
           <button id="startRun" class="${here ? 'small' : 'primary'}" title="Start a new agent on this card in the project's tmux window (a free pane, or a new split), else in the hotswap session">${here ? 'New agent' : 'Start ▸'}</button>
@@ -3131,7 +3158,7 @@ const since = (iso) => {
 const workingIn = (s) => s.working_in ?? s.project;
 const lastSaid = (s) => (s.needs ? { who: s.agent, text: s.agent === 'codex' ? `waiting ${s.needs}` : `asked you: ${s.needs}` } : null)
   ?? [...s.feed].reverse().find((f) => f.who === s.agent) ?? s.feed[s.feed.length - 1];
-const agentTag = (s) => (s.agent === 'codex' ? '<span class="tag">codex</span>' : '');
+const agentTag = (s) => (s.agent === 'codex' ? `<span class="tag">${esc(sessionService(s))}</span>` : '');
 
 // ---------- plan usage meters ----------
 
@@ -3279,7 +3306,9 @@ async function pollOllama() {
 // The server pauses agents near the plan's usage limit (a Claude Code hook) and types a resume
 // prompt into each once the limit resets. Here: the queue waits meanwhile, and the state shows.
 
-const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', ollama: 'Ollama' };
+const AGENT_NAMES = { claude: 'Claude', codex: 'Codex', ollama: 'Ollama', subq: 'SubQ' };
+const agentOptions = selected => Object.entries(AGENT_NAMES)
+  .map(([id, label]) => `<option value="${id}" ${id === selected ? 'selected' : ''}>${label}</option>`).join('');
 const clock = (sec) => new Date(sec * 1000).toLocaleString([], { weekday: sec - Date.now() / 1000 > 86400 ? 'short' : undefined, hour: 'numeric', minute: '2-digit' });
 
 function limitSummary(agent) {
@@ -3349,6 +3378,7 @@ async function loadInventory(settings, fresh = false) {
     const available = new Set(deps.deps.filter(d => d.path).map(d => d.id));
     available.delete('ollama');
     if (!available.has('tmux')) available.delete('codex');
+    if (available.has('codex') && models.subq_configured) available.add('subq');
     // G7: Hot Swap's own loop drives Ollama, so it needs only tmux (and a model, checked by the router).
     if (available.has('tmux')) available.add('ollama');
     inventory = { models, available, host: settings.ollama_host };
@@ -3410,7 +3440,7 @@ async function dispatchQueue() {
     if (!queuedProjects.has(id)) projectLimitDeferrals.delete(id);
   }
   const paused = () => settings.auto_route !== state.settings.auto_route || state.touring || state.advancing || state.savingConsole ||
-    state.reviewNote || state.reviewItem || queueSel().length > 0 || state.editing || drag || document.querySelector('dialog[open]:not(.paneView, .schedulerView)');
+    state.reviewNote || state.reviewItem || queueSel().length > 0 || state.editing || drag || document.querySelector('dialog[open]:not(.paneView, .schedulerView, .supervisorView)');
   if (!queue.length) return schedulerStatus('Idle', 'idle', 'Queue is empty');
   if (paused()) return schedulerStatus('Paused', 'wait', 'Waiting for the board to settle');
   const docked = active && (!active.run || active.squad) &&
@@ -3433,7 +3463,7 @@ async function dispatchQueue() {
   const isWarm = (ref, p) => !!p.warm || (!settings.auto_route && !!p.agent &&
     (warm.get(ref.project_id) ?? []).some((w) => w.agent === p.agent && w.model === (p.model || '')));
   const ctx = { ...inventory, busy, runningModels, running, pausedRuns, affinity, warm, hierarchy: settings.hierarchy,
-    excludedAutoModels: settings.excluded_auto_models, maxActive: settings.max_active, usage, limits, failed: retryAfter, now: Date.now() / 1000 };
+    agentModels: settings.agent_models, excludedAutoModels: settings.excluded_auto_models, maxActive: settings.max_active, usage, limits, failed: retryAfter, now: Date.now() / 1000 };
   const cands = [];
   const holds = new Set();
   const hints = new Map();
@@ -3525,7 +3555,7 @@ async function dispatchQueue() {
   }
 }
 
-const sessionService = (s) => s.ollama ? 'ollama' : s.agent;
+const sessionService = (s) => s.model_provider ?? (s.ollama ? 'ollama' : s.agent);
 
 function serviceStatuses() {
   return Object.entries(AGENT_NAMES).map(([key, label]) => {
@@ -3548,6 +3578,9 @@ function serviceStatuses() {
       url: r?.url,
       detail: r?.ok ? `${r.models} model${r.models === 1 ? '' : 's'}` : r?.error,
       fleet: r?.herd_fleet,
+    } : key === 'subq' ? {
+      tone: state.models.subq_configured ? 'ok' : 'dim',
+      label: state.models.subq_configured ? 'Key saved' : 'Set up in Settings',
     } : null;
     return { key, name: probe?.herd ? 'Ollama Herd' : label, activity, connection, usage: state.usage?.[key] };
   });
@@ -3807,7 +3840,7 @@ function thread(s) {
     if (f.tools) return `<li class="tools" title="${esc(f.tools.join('\n'))}">⋯ ${f.tools.length} tool call${f.tools.length > 1 ? 's' : ''}</li>`;
     const key = `${s.session_id}|${f.at}|${f.text.length}`;
     const full = state.unfolded.has(key) !== (f === newest);
-    return `<li class="w-${f.who}"><span class="who">${f.who === 'you' ? 'you' : esc(s.agent)}</span><div class="tx md ${full ? 'full' : ''}" data-fold="${esc(key)}" title="Click to ${full ? 'fold' : 'unfold'}">${renderMarkdown(f.text)}</div></li>`;
+    return `<li class="w-${f.who}"><span class="who">${f.who === 'you' ? 'you' : esc(sessionService(s))}</span><div class="tx md ${full ? 'full' : ''}" data-fold="${esc(key)}" title="Click to ${full ? 'fold' : 'unfold'}">${renderMarkdown(f.text)}</div></li>`;
   }).join('')
     || '<li class="dim">Nothing said yet.</li>';
 }
@@ -4711,6 +4744,8 @@ async function saveSettings() {
 
 let settingsTab = 'general';
 let ollamaTest = null;
+let subqBusy = false;
+let subqResult = '';
 
 function paintOllamaTest() {
   const out = $('#ollamaResult'), btn = $('#ollamaTest');
@@ -4827,7 +4862,7 @@ function renderSettings() {
         ${row('Scheduler picks', `<select id="queueOrder" class="small">${ORDERS.map(([k, n, t]) => `<option value="${k}" title="${esc(t)}" ${sel((state.settings.queue_order ?? 'manual') === k)}>${esc(n)}</option>`).join('')}</select>`, '', 'queueOrder')}`,
         { lead: `Queued tasks start when a slot opens.${more('moreQueue', 'Cards on different models can run at the same time. Each agent starts with the permissions set below.')}` })}
       ${sec('sec-start', 'Starting an agent', `${wide(`<table class="set-table agentmodes-t"><thead><tr><th>Agent</th><th>Permissions</th><th>Model</th></tr></thead><tbody>
-        ${[['claude', 'Claude'], ['codex', 'Codex'], ['ollama', 'Ollama']].map(([a, label]) => `<tr><th scope="row">${label}</th>
+        ${Object.entries(AGENT_NAMES).map(([a, label]) => `<tr><th scope="row">${label}</th>
           <td><select data-agentmode="${a}" class="small" aria-label="${label} permissions">${[['default', 'your defaults'], ['auto', 'auto'], ['full', 'full access']].map(([v, l]) => `<option value="${v}" ${sel(modeFor(a) === v)}>${l}</option>`).join('')}</select></td>
           <td><select data-agentmodel="${a}" class="small" aria-label="${label} model">${modelOptions(a, modelFor(a))}</select></td></tr>`).join('')}
         </tbody></table>`)}
@@ -4845,6 +4880,11 @@ function renderSettings() {
           `<div id="ollamaResult" aria-live="polite"></div>Leave empty for this machine, or enter an address (<span class="mono">192.168.1.5</span>, <span class="mono">gpu-box:11434</span>) or a URL.${more('moreOllamaHost', 'A bare address uses port 11434; a URL keeps its own (<span class="mono">https://…</span> is 443). The model list and Ollama runs use it. Test checks the model list and generates a short reply with the runner and model set here.')}`, 'ollamaHost')}
         ${row('Runs with', `<select id="ollamaHarness" class="small">${[['', 'Hot Swap (built in)'], ['codex', 'Codex'], ['claude', 'Claude Code']].map(([v, l]) => `<option value="${v}" ${sel((state.settings.ollama_harness ?? '') === v)}>${l}</option>`).join('')}</select>`,
           `Hot Swap’s built-in agent needs nothing else installed.${more('moreOllamaHarness', 'It talks to Ollama directly, so local runs keep working when Codex or Claude is missing, signed out or rate limited. Codex and Claude Code are stronger agents but need to be installed (a missing one falls back to Hot Swap’s).')}`, 'ollamaHarness')}`)}
+      ${sec('sec-subq', 'SubQ', row('API key', `<input id="subqKey" type="password" autocomplete="new-password" size="30" maxlength="4096" placeholder="${state.models.subq_configured ? 'Key saved' : 'Enter API key'}" ${subqBusy ? 'disabled' : ''}>
+          <button type="button" class="small" id="subqSave" ${subqBusy ? 'disabled' : ''}>Save</button>
+          <button type="button" class="small" id="subqTest" ${subqBusy || !state.models.subq_configured ? 'disabled' : ''}>Test</button>
+          <button type="button" class="small" id="subqRemove" ${subqBusy || !state.models.subq_configured ? 'disabled' : ''}>Remove</button>`,
+          `<div aria-live="polite">${esc(subqResult)}</div>Savant runs through Codex using your SubQ account. Get a key from the <a href="https://console.subq.ai/" target="_blank" rel="noopener noreferrer">SubQ console</a>.`, 'subqKey'))}
       ${(() => {
         const L = state.limits?.guard;
         return sec('sec-limit', 'Usage limit', !L ? '<div class="dim small">Checking…</div>' : check(
@@ -4991,6 +5031,36 @@ function renderSettings() {
     catch (err) { test.error = String(err); }
     finally { test.pending = false; if (ollamaTest === test) paintOllamaTest(); }
   });
+  const subqAction = async (action) => {
+    if (subqBusy) return;
+    const field = $('#subqKey');
+    const key = action === 'save' ? field.value.trim() : null;
+    if (action === 'save' && !key) { field.focus(); return; }
+    subqBusy = true;
+    subqResult = action === 'test' ? 'Checking the SubQ API…' : '';
+    renderSettings();
+    try {
+      if (action === 'test') {
+        await api.testSubq();
+        subqResult = 'SubQ accepted the key.';
+      } else {
+        await api.setSubqKey(key);
+        state.models = { ...state.models, subq_configured: action === 'save' };
+        inventory = null;
+        subqResult = action === 'save' ? 'Key saved.' : 'Key removed.';
+        renderServiceBars();
+      }
+    } catch (e) {
+      subqResult = String(e);
+    } finally {
+      subqBusy = false;
+      if (settingsOpen()) renderSettings();
+    }
+  };
+  $('#subqSave')?.addEventListener('click', () => subqAction('save'));
+  $('#subqKey')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') subqAction('save'); });
+  $('#subqTest')?.addEventListener('click', () => subqAction('test'));
+  $('#subqRemove')?.addEventListener('click', () => subqAction('remove'));
   $('#autoRoute')?.addEventListener('change', async (e) => {
     const box = e.target;
     box.disabled = true;
@@ -5344,6 +5414,13 @@ chatView({
   project: () => (state.selected ? { id: state.selected.id, name: state.selected.name } : null),
 });
 
+$('#supervisorBtn').onclick = () => openSupervisor({ openProject: async (id) => {
+  await loadBoard();
+  phonePick(id);
+  state.modalTab = 'board';
+  openModal();
+} });
+
 // The phone app (F1, phone.js) reads this state and acts through these, so the queue runner,
 // polls and review rules stay here.
 initPhone({
@@ -5380,6 +5457,7 @@ const pageNow = () => cleanPage({
   settings: settingsOpen(), stab: settingsTab,
 });
 function notePage() {
+  $('#supervisorBtn').hidden = !!(state.sandbox || state.modal || settingsOpen());
   if (restoring) return;
   const p = pageNow();
   if (pageShown && samePage(p, pageShown)) return;
@@ -5433,9 +5511,11 @@ window.addEventListener('mouseup', (e) => {
   applyDefaultView();
   board.setView(state.settings.camera ? { az: state.settings.camera[0], el: state.settings.camera[1] } : defaultView(), false);
   state.console = await guard(api.getConsole());
-  api.agentModels().then((m) => { state.models = m; }).catch(() => {});
+  api.agentModels().then((m) => { state.models = m; renderServiceBars(); }).catch(() => {});
   await loadItemPrefs();
   await loadBoard();
+  // Start with the visible cartridges packed using the remembered grouping and timeframe.
+  board.tidy({ animate: false });
   board.fit(false);
   $('#stage').focus();
   try { showPage(JSON.parse(localStorage.getItem('hotswap.page') || 'null')); } catch { restoring = false; }

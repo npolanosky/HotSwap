@@ -72,7 +72,7 @@ pub struct Finding {
     /// The model the session runs (H7), for the report.
     #[serde(default)]
     pub model: Option<String>,
-    /// `claude`, `codex` or `ollama`.
+    /// `claude`, `codex`, `ollama` or `subq`.
     #[serde(default)]
     pub agent: Option<String>,
 }
@@ -343,7 +343,7 @@ mod tests {
 
     fn session(id: &str, status: &str, pane: Option<&str>, updated: &str) -> Session {
         Session {
-            agent: "claude", ollama: false, id: id.into(), session_id: format!("sid-{id}"), kind: "interactive".into(), name: None,
+            agent: "claude", ollama: false, model_provider: None, id: id.into(), session_id: format!("sid-{id}"), kind: "interactive".into(), name: None,
             status: status.into(), cwd: "/x".into(), project: Some("p".into()), working_in: None, touched: vec![],
             started_at: Some(1_000_000), pid: None,
             pane: pane.map(|i| Pane { id: i.into(), target: "h:1.1".into(), label: "1.1".into() }),
@@ -479,6 +479,7 @@ mod tests {
         let now = crate::store::parse_utc("2026-01-01T12:00:00Z").unwrap();
         let mut s = session("w", "idle", Some("%40"), "2026-01-01T11:40:00Z");
         s.name = Some("Hot Swap: p".into());
+        s.context = Some(10_000);
         let f = &assess(&[s.clone()], &[], &[], now)[0];
         let l = [crate::warm::Launch { pane: "%40".into(), project_id: "id-p".into(), agent: "claude".into(), mode: "auto".into(), model: None, started: 1000 }];
         assert!(f.auto && kept_warm(f, &[s.clone()], &l, &["id-p"], now));

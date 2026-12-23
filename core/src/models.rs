@@ -19,6 +19,8 @@ pub struct Models {
     pub codex: Vec<Model>,
     /// What the local Ollama server has pulled (`ollama list`); empty if it isn't installed or running.
     pub ollama: Vec<Model>,
+    pub subq: Vec<Model>,
+    pub subq_configured: bool,
 }
 
 fn m(id: &str, label: &str) -> Model {
@@ -363,8 +365,12 @@ fn inference_reply(v: &serde_json::Value, harness: &str) -> bool {
     }
 }
 
-pub fn list(home: &Path, ollama_host: Option<&str>) -> Models {
-    Models { claude: claude(), codex: codex(home), ollama: ollama(home, ollama_host) }
+pub fn list(home: &Path, ollama_host: Option<&str>, data: &Path) -> Models {
+    Models {
+        claude: claude(), codex: codex(home), ollama: ollama(home, ollama_host),
+        subq: vec![m(crate::subq::MODEL, "Savant (latest)")],
+        subq_configured: crate::subq::configured(data),
+    }
 }
 
 #[cfg(test)]

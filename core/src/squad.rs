@@ -402,7 +402,7 @@ impl Squad {
         let td = self.ticket_dir(job);
         let cli = crate::cli::exe_path().unwrap_or_else(|| "hotswap".into());
         let prompt = format!("{}{RULES}\n{} Run chat commands from this worktree. Only the lead logs the board handoff.",
-            fs::read_to_string(td.join("ticket.md")).unwrap_or_else(|_| t.title.clone()), crate::chat::instructions(&cli));
+            fs::read_to_string(td.join("ticket.md")).unwrap_or_else(|_| t.title.clone()), crate::chat::worker_instructions(&cli));
         let agent = format!("{}:{job}", if t.worker == Worker::Codex { "codex" } else { "claude" });
         self.update(job, |t| t.pid = Some(std::process::id()))?;
         self.set_stage(job, "running", "", "squad")?;

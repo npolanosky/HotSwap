@@ -85,6 +85,7 @@ fn matches_card(s: &Session, a: &QueueRef, project: &str) -> bool {
     if s.project.as_deref() != Some(project)
         || s.kind != "interactive"
         || s.agent != run.agent.harness()
+        || (matches!(run.agent, crate::start::Agent::Subq | crate::start::Agent::Codex) && s.provider() != run.agent.key())
         || s.pane.is_none()
         || s.pane.as_ref().map(|p| &p.id) != run.pane.as_ref()
     {
@@ -198,7 +199,7 @@ pub fn check(
                 // An agent may renew a lease independently of the transcript.
                 // Never override it. On expiry the chat transaction drops only
                 // expired claims while holding its cross-process lock.
-                let nick = chat::nick(s.agent, Some(&s.session_id));
+                let nick = chat::nick(if s.provider() == "subq" { "subq" } else { s.agent }, Some(&s.session_id));
                 if e.count >= 2 && chat::read(data, &a.project_id)?.holds(&nick) {
                     e.stalled = false;
                     continue;

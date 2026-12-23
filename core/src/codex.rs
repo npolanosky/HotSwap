@@ -276,6 +276,7 @@ fn session(root: &Path, id: &str, cwd: PathBuf, kind: &str, status: &str) -> Ses
     Session {
         agent: "codex",
         ollama: false,
+        model_provider: None,
         id: id.chars().skip(id.len().saturating_sub(8)).collect(),
         session_id: id.to_string(),
         kind: kind.into(),
@@ -315,12 +316,16 @@ fn add_log(s: &mut Session, log: &Path, keep: usize, root: &Path) -> bool {
     t.busy
 }
 
+fn subq_client(args: &[String]) -> bool {
+    args.iter().any(|arg| arg == "model_provider=\"subq\"")
+}
+
 /// Which process has each thread open: by id, then launch prompt, else by folder (newest
-/// thread first). Returns one entry per thread, in the order given.
-fn assign(threads: &[(String, PathBuf)], previews: &[&str], clients: &[(u32, Vec<String>, PathBuf)]) -> Vec<Option<u32>> {
+/// thread first). Prefer a known provider match before the general folder fallback.
+fn assign(threads: &[(String, PathBuf)], previews: &[&str], subq: &[bool], clients: &[(u32, Vec<String>, PathBuf)]) -> Vec<Option<u32>> {
     let mut out = vec![None; threads.len()];
     let mut used = vec![false; clients.len()];
-    for pass in 0..3 {
+    for pass in 0..4 {
         for (i, (id, cwd)) in threads.iter().enumerate() {
             if out[i].is_some() {
                 continue;
@@ -332,6 +337,7 @@ fn assign(threads: &[(String, PathBuf)], previews: &[&str], clients: &[(u32, Vec
                         let first = p.lines().next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
                         first.starts_with("[Hot Swap] ") && first.len() > 16 && args.join(" ").contains(&first)
                     }),
+                    2 => dir == cwd && subq_client(args) == subq.get(i).copied().unwrap_or(false),
                     _ => dir == cwd,
                 }
             });
@@ -358,7 +364,8 @@ pub fn list(root: &Path, feed_lines: usize) -> Vec<Session> {
     let open: Vec<_> = procs.iter().filter(|c| c.logs.is_empty()).map(|c| (c.pid, c.args.clone(), c.cwd.clone())).collect();
     let mut out = Vec::new();
     let previews: Vec<_> = threads.iter().map(|t| t["preview"].as_str().unwrap_or("")).collect();
-    for ((t, (id, cwd)), pid) in threads.iter().zip(&keys).zip(assign(&keys, &previews, &open)) {
+    let subq: Vec<_> = threads.iter().map(|t| t["modelProvider"] == "subq").collect();
+    for (((t, (id, cwd)), subq), pid) in threads.iter().zip(&keys).zip(&subq).zip(assign(&keys, &previews, &subq, &open)) {
         let flags = t["status"]["activeFlags"].as_array().cloned().unwrap_or_default();
         let status = match t["status"]["type"].as_str() {
             Some("active") if !flags.is_empty() => "blocked",
@@ -372,6 +379,7 @@ pub fn list(root: &Path, feed_lines: usize) -> Vec<Session> {
         let mut s = session(root, id, cwd.clone(), "interactive", status);
         s.pid = pid;
         s.ollama = t["modelProvider"].as_str() == Some("ollama");
+        s.model_provider = subq.then_some("subq");
         s.name = t["name"].as_str().or_else(|| t["preview"].as_str()).map(one_line).filter(|n| !n.is_empty());
         s.opening = t["preview"].as_str().map(|p| p.chars().take(40).collect());
         if status == "blocked" {
@@ -394,6 +402,7 @@ pub fn list(root: &Path, feed_lines: usize) -> Vec<Session> {
             }
             let mut s = session(root, id, c.cwd.clone(), "exec", "idle");
             s.pid = Some(c.pid);
+            s.model_provider = subq_client(&c.args).then_some("subq");
             if add_log(&mut s, log, feed_lines, root) {
                 s.status = "busy".into();
             }
@@ -465,9 +474,11 @@ mod tests {
         let c = |pid: u32, arg: &str, dir: &str| (pid, vec![arg.to_string()], PathBuf::from(dir));
         let threads = [t("new", "/p/a"), t("old", "/p/a"), t("closed", "/p/b")];
         let card = "[Hot Swap] D90 separate sessions";
-        assert_eq!(assign(&threads, &["", card], &[c(1, card, "/p/a")]), vec![None, Some(1), None]);
-        assert_eq!(assign(&threads, &[], &[c(1, "x", "/p/a")]), vec![Some(1), None, None]);
-        assert_eq!(assign(&threads, &[], &[c(1, "old", "/elsewhere"), c(2, "x", "/p/a")]), vec![Some(2), Some(1), None]);
+        assert_eq!(assign(&threads, &["", card], &[], &[c(1, card, "/p/a")]), vec![None, Some(1), None]);
+        assert_eq!(assign(&threads, &[], &[], &[c(1, "x", "/p/a")]), vec![Some(1), None, None]);
+        assert_eq!(assign(&threads, &[], &[], &[c(1, "old", "/elsewhere"), c(2, "x", "/p/a")]), vec![Some(2), Some(1), None]);
+        let clients = [c(1, "plain Codex", "/p/a"), c(2, "model_provider=\"subq\"", "/p/a")];
+        assert_eq!(assign(&threads, &[], &[true, false, false], &clients), vec![Some(2), Some(1), None]);
     }
 
     #[test]
