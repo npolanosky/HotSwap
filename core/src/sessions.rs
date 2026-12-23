@@ -461,7 +461,11 @@ pub fn parse_agents(json: &str, root: &Path) -> Vec<Session> {
                 session_id: s("sessionId")?,
                 kind: s("kind").unwrap_or_else(|| "interactive".into()),
                 name: s("name"),
-                status: s("status").or_else(|| s("state")).unwrap_or_else(|| "unknown".into()),
+                // A permission or input prompt is `waiting` here; the board's word is `blocked`.
+                status: match s("status").or_else(|| s("state")).as_deref() {
+                    Some("waiting") => "blocked".into(),
+                    other => other.unwrap_or("unknown").into(),
+                },
                 project: project_of(root, &cwd),
                 working_in: project_of(root, &cwd),
                 touched: Vec::new(),
@@ -477,7 +481,7 @@ pub fn parse_agents(json: &str, root: &Path) -> Vec<Session> {
                 context: None,
                 context_window: None,
                 warm: None,
-                needs: None,
+                needs: s("waitingFor"),
                 suggested_reply: None,
                 feed: Vec::new(),
             })
@@ -602,7 +606,7 @@ fn claude_list(root: &Path, feed_lines: usize) -> Vec<Session> {
         if s.kind == "background" && !s.id.is_empty() {
             let job = job_state(&s.id);
             let field = |k: &str| job.as_ref().and_then(|j| j.get(k)).and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
-            s.needs = field("needs");
+            s.needs = field("needs").or(s.needs.take());
             s.suggested_reply = field("suggestedReply");
             if s.updated.is_none() {
                 s.updated = field("updatedAt");
@@ -713,6 +717,13 @@ pub fn focus_pane(pane_id: &str) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_waiting_claude_session_is_blocked_on_its_prompt() {
+        let json = r#"[{"sessionId":"s1","cwd":"/p/A","status":"waiting","waitingFor":"permission prompt"}]"#;
+        let s = super::parse_agents(json, std::path::Path::new("/p"));
+        assert_eq!((s[0].status.as_str(), s[0].needs.as_deref()), ("blocked", Some("permission prompt")));
+    }
+
     #[test]
     fn permission_prompts_are_found_on_screen() {
         assert!(super::permission_prompt("Bash command\n  rm -rf x\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n Esc to cancel"));

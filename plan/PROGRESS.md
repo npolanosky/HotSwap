@@ -1,5 +1,13 @@
 # Progress
 
+## 2026-12-23 J6 Permission requests in Decisions (send-back)
+
+- Asked: permission requests from any provider show in the Decisions column.
+- Cause: Claude Code (2.1.357) reports a prompt as `status: "waiting"`, `waitingFor: "permission prompt"`; only `blocked` was recognised, and the on-screen check (D73) skipped `waiting`. Now read as `blocked`, with `waitingFor` as the text. This covers Claude, and Ollama run through Claude Code.
+- Ollama's built-in loop (also SubQ on it) was already `blocked`, but its text ("Allow run: …") did not say "permission", so it was listed as plain Blocked with no highlight. It now starts "Permission to …".
+- Codex: unchanged (app-server approval flag, else the on-screen check); not re-tested live.
+- Core 166, web 6 and 109 front-end tests pass. Seen on a fixture server with a real Claude session stuck on a prompt: Decisions 1 and "Permission" under Needs you. Ollama and Codex prompts not tried live. Not committed or released.
+
 ## 2026-12-23 Deploy 0.7.5+20261223215452.3e2a4f3
 
 - Committed the uncommitted D134 (concern flags) and D136 (viewer) work as `3e2a4f3` after 109 JS tests and core+web Rust tests passed, then ran `tools/web/publish.sh --note "D134 concern flags, D136 viewer"`. Release `0.7.5+20261223215452.3e2a4f3` is in latest.json and the releases folder; auto-update is on so the server installs it within ~10 s. The `/api/_server` endpoints need a sign-in, so the running server's installed version was not read back; check Settings › About › Server. Nothing pushed.

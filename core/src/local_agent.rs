@@ -368,6 +368,11 @@ fn approval(ctx: &Ctx, name: &str, args: &Value) -> Option<String> {
     }
 }
 
+/// The board's text for a waiting approval. It says "permission" so the front end files it as one.
+fn needs_permission(what: &str) -> String {
+    format!("Permission to {what}? Answer yes, always or no (or say what to do instead).")
+}
+
 /// Keep the start and the end of long output; the end usually holds the error.
 pub fn clip(s: &str, max: usize) -> String {
     if s.len() <= max {
@@ -955,7 +960,7 @@ impl Run<'_> {
     }
 
     fn ask(&mut self, what: &str) -> Result<(), String> {
-        self.board.status("blocked", Some(format!("Allow {what}? Answer yes, always or no (or say what to do instead).")));
+        self.board.status("blocked", Some(needs_permission(what)));
         print!("{BOLD}Allow {what}?{OFF} [y]es / [a]lways / no, or type what to do instead: ");
         let _ = io::stdout().flush();
         let answer = loop {
@@ -1232,6 +1237,11 @@ mod tests {
         assert!(wrote_command("/x/y/hotswap-web log --tried a"));
         assert!(!wrote_command("Done: the parser now handles tabs. Tests pass."));
         assert!(!wrote_command("```rust\nfn main() {}\n```"));
+    }
+
+    #[test]
+    fn a_waiting_approval_reads_as_a_permission_request() {
+        assert!(needs_permission("run: git push").starts_with("Permission to run: git push?"));
     }
 
     #[test]
