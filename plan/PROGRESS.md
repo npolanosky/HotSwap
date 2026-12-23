@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-12-23 Deploy 0.7.5+20261223221023.a8df0d4
+
+- Committed the J6 send-back work (Claude `waiting` → blocked with `waitingFor`, built-in loop approval text "Permission to …", plan D137/D138) as `a8df0d4` after core 166 + web 5/1 and 109 front-end tests passed, then ran `tools/web/publish.sh --note "J6 permission prompts in Decisions"`. Release `0.7.5+20261223221023.a8df0d4` is named in latest.json; auto-update is on so the server installs it within ~10 s. The running server's installed version was not read back (`/api/_server` needs a sign-in) — check Settings › About › Server. Nothing pushed.
+- Note: plan/PLAN.md gained a D139 line from another agent after the commit; left uncommitted and untouched. Rollback: previous release `0.7.5+20261223215452.3e2a4f3` via Settings › About › Server.
+
 ## 2026-12-23 J6 Permission requests in Decisions (send-back)
 
 - Asked: permission requests from any provider show in the Decisions column.
