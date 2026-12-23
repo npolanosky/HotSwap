@@ -1,5 +1,12 @@
 # Hot Swap
 
+AI Disclosure: This project was built almost entirely with LLMs, and is in fact made specifically to manage LLMs, so obviously there's AI in use here. 
+YMMV Disclaimer: This was made/adapted for my very specific setup and will likely not work for yours without adaptation. At this time it is being actively worked on and as such has not and will not in the near future be prepared for use by the general public on broader system and workflow configurations. You're welcome to do so yourself, I just won't be spending time doing that or writing decent documentation myself for a while yet. I'll update this blurb if/when that changes. 
+
+
+End human verbiage, auto generated readme below. 
+---------------------------------------------------------------------------------------------------------------------------------------
+
 A local project board for your projects folder. Every folder is a cartridge on a 3D table; click one to see where you left off, drag work onto a console queue, start Claude Code, Codex, Ollama or SubQ on it, and review what comes back before anything is accepted.
 
 Hot Swap stores its data on the machine running the desktop app or web server. Your projects stay plain folders and Git repositories. Selected agents receive the tasks you send them.
