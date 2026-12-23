@@ -1444,6 +1444,14 @@ fn item_review(app: State<'_, App>, project_id: String, item: String) -> Res<Opt
     Ok(hotswap_core::review::latest(&snaps, &project_id, &item).cloned())
 }
 
+/// The code delta of a review (the checkout against the run's starting commit), read-only.
+#[tauri::command]
+async fn review_diff(app: State<'_, App>, project_id: String, base: Option<String>) -> Res<String> {
+    let name = app.store.lock().map_err(err)?.by_id(&project_id).ok_or("unknown project")?.0.clone();
+    let dir = app.root.join(name);
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::review::diff(&dir, base.as_deref())).await.map_err(err)?
+}
+
 #[derive(Serialize)]
 struct SquadView {
     tickets: Vec<hotswap_core::squad::Ticket>,

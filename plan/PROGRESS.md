@@ -1,5 +1,45 @@
 # Progress
 
+## 2026-12-23 H19 Scheduler starts related items as a Squad
+
+- The queue orderer already groups items that can run side by side (`par`). The scheduler now, when such a group of 2+ is first in its project's queue, the project's "Max agents at once" is above 1, nothing of the project is running and the active slot is empty, starts the group as one Squad (`squadBatch` in router.js, hook in `dispatchQueue`): lead = the console's start agent, worker per item = its assigned Codex/Claude, else Codex, worktrees from the current HEAD. If the project is not a git checkout with a commit, or the start fails, it falls back to one-by-one for 10 minutes.
+- 99 JS tests (1 new) and the Vite build pass. Not run against a live board or a real squad; uncommitted changes are not in worktrees (same as the manual Squad start), so a dirty checkout gets a squad from HEAD only.
+
+## 2026-12-23 D131 Review and decisions in a centred dialog
+
+- Opening a card in Review (double-click, or its "Needs you" row) and a question ("Needs you" row, or the new ⤢ button on a question) now opens a dialog in the middle of the screen instead of taking the console's active slot, so the queue and console stay visible. The review dialog shows the handoff, an on-demand colour code diff (new `review_diff` command, read-only `git diff` against the run's start commit, or HEAD; capped at 200 kB), one-click preset notes (tests, run the build, smaller change, explain, docs), the note box and the same Accept / Send back / Back to To do. Questions get preset answers.
+- When an agent is working in that project there is also "Message <agent> now": it goes straight to its session through `send_message`, not the queue. It is a separate path from Send back, so the queue is untouched.
+- 98 JS tests, 161 core tests (one new for the diff), Vite build pass. Checked in headless Chromium on a fixture: question dialog from the Needs list, review dialog with diff and presets, Send back closes it. The live-message box is not exercised (the fixture has no running agent). The active run's own REVIEW block in the console slot (an agent just handed off) is unchanged and still in the console.
+
+## 2026-12-23 D132 Console "Needs you" list
+
+- New `needs.js` and a yellow "Needs you" block above the active slot: blocked agent sessions (permission prompts first), unanswered `hotswap ask` questions, then the open project's cards waiting for review. Each row names the project and opens its pane, answer box or review. The mobile console badge now counts all of them, not only questions.
+- 98 JS tests (2 new) and the Vite build pass. Checked in headless Chromium on a fixture with a faked question: block shows and the layout holds. Blocked-session and review rows are unit-tested only; reviews for projects other than the open one are not listed (the board has no cross-project review data yet).
+
+## 2026-12-23 J6 Ollama permissions
+
+- Cause: Hot Swap's own Ollama loop, started with "your defaults", asked before every command that is not read-only (`git commit`, `publish.sh`, `cargo`, `npm`), so deploy runs parked on a question nobody saw. The model could also ask for permission in prose and end its turn.
+- Fix: that loop now starts in auto mode when set to "your defaults" (`command_with` in start.rs); auto still asks for push, `rm -rf`, `sudo`, `systemctl`, `kill`, writes outside the project. The Ollama prompt tells the model never to ask permission in its reply. Full access is unchanged. Ollama through Codex or Claude Code keeps their own permission settings.
+- 160 core tests pass (assertion added). Not run against a live Qwen deploy. A deploy that needs `git push` or `systemctl` will still ask, by design.
+
+## 2026-12-23 J5 Running column follows the visible phase
+
+- Cause: cards were already filtered by phase, but agents no card stands for (side tasks, extra agents, the deploy agent) and squad tickets with no item showed in Running under every phase. They now show only under All phases; the console panel and Terminal tab still list every live session.
+- 96 JS tests and the Vite build pass. Not checked in a live browser; I did not add a new console section for global runs, so they sit in the existing console/Terminal lists.
+
+## 2026-12-23 J4 Ollama loop resistance
+
+- Requests from the local agent now send Qwen's agentic sampling (temperature 0.6, top-p 0.95, top-k 20, repeat penalty 1.05, presence penalty 0.4), cap each reply at 8192 tokens so runaway generation is cut off, and set `keep_alive` to 30 minutes so the model unloads after 30 idle minutes instead of Ollama's 5 (the readiness probe uses it too).
+- New loop watchdog (`Watchdog` in `local_agent.rs`): detects an identical repeated reply, tool calls cycling through 2-3 commands, or 12 tool calls in a row with no file change. First sign: a firm "you are looping, change approach or report the blocker" message; second: the turn stops with a note to reassign to another model or a cloud provider. The existing identical-call guard stays.
+- System and task prompts now say: one small step at a time, never repeat a call or reply, switch approach after two failures, report blockers through `hotswap log`/`ask`.
+- 160 core tests pass (3 new). Not run against a live Qwen model, so the sampling values and the 12-turn threshold are untested in practice. Only the Hot Swap loop gets these settings: Ollama models run through Codex or Claude Code use their own settings, and the server-wide idle unload there needs `OLLAMA_KEEP_ALIVE=30m` on the Ollama host. Automatic hand-off to a cloud provider on watchdog stop is not built (it stops and tells the owner).
+
+## 2026-12-23 J3 Parallel agents
+
+- Cause: the scheduler (`dispatchQueue` in main.js) treated any project with a running agent as busy, so unassigned queue items waited unless they were pinned or in a parallel group, whatever the project's "Max agents at once". Different projects already ran side by side up to the global cap (default 4). Fix: new `projectHasRoom` (router.js) lets a project whose max is above 1 start more tasks until its runs plus unowned working sessions reach that max. `start_run` still enforces the cap and tidies finished sessions to make room. Projects with no max or 1 stay serial.
+- Audit: unstick closes only Hot Swap's own idle sessions with no open run (10 min after handoff, 1 h if awaiting review) and never nudges or closes a pane with an open run; orphans (no process, lost pane) become owner to-dos, not kills. Both prompt variants (skill and plain, so Ollama/SubQ too) tell the agent to run `log`/`ask`/`todo add` and stop only after that. No change needed.
+- 96 JS tests (one new) and Vite build pass. Core tests: 156 pass, `logo::codex_falls_back_to_its_image_folder` failed in the full run but passes alone and on a stash of my changes, so it looks flaky (shared environment). Not run against a live board or several real agents.
+
 ## 2026-12-23 Deploy of D128–D130/J1/J2 (side task)
 
 - Committed the uncommitted D128 (SubQ provider), D129 (Supervisor/Architect), D130 (defaults), J1 (owner to-dos after card deletion) and J2 (token/chat protocol) work as one commit after checks passed: 156 Rust tests, 95 JS tests, Vite build.

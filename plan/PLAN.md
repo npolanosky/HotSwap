@@ -168,8 +168,11 @@ Done when: the open items below are done or consciously dropped.
 - [x] D128 Add support for SubQ as another LLM provider
 - [x] D129 Introduce supervisor agents
 - [x] D130 Defaults
-- [ ] D131 Improve review workflow
+- [ ] (review) D131 Improve review workflow
+  Review/decision items open in a centred dialog (main.js `reviewDialog`, `openQuestionDialog`): handoff, optional diff (`review_diff`), preset notes/answers, direct message to the running agent. The active run's own console REVIEW block is not moved yet.
 - [x] D132 Improve visibility of items in console which are blocking further/simultaneous progress and need user decisions or review
+- [ ] D133 Investigate why Codex has to run Ollama and SubQ sessions - Is it possible to run that without Codex (or at least with another provider if codex unavailable)? Explain for user and if possible build additional paths.
+  "Needs you" list at the top of the console (app/src/needs.js): blocked sessions (permission first), unanswered asks, and the open project's cards in review; click goes to the pane, answer box or review. Mobile badge counts it.
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).
@@ -201,6 +204,7 @@ Done when:
 - [x] G15 allow deleting phases - optionally (with confirmation) delete to-do cards inside. If not deleted then cards just go to another phase
 - [x] G16 allow setting an active phase even if it has no cards in todo
 - [x] G17 cards are slow to respond to status updates; the review task will show in the console far sooner than it ends up in the review column.
+- [ ] (doing) G18 Commit changes and push to github main.
 
 ## scheduler
 
@@ -224,7 +228,7 @@ Done when:
 - [x] H16 investigate why sessions keep getting stuck and have "no plan card" marked on them
 - [x] H17 Don't clean/unstick agents who are paused waiting for a limit reset, but don't count them towards the agent limit if another LLM source has usage available; let work progress even if some agents are working on large tasks where I'd rather wait than move them to another agent provider
 - [x] H18 Limit guard holding agents after limits have been reset? Check if this is happening and why.
-- [ ] H19 Scheduler should batch up related items and utilize the Squad workflow when appropriate for better overall efficiency.
+- [ ] (review) H19 Scheduler should batch up related items and utilize the Squad workflow when appropriate for better overall efficiency.
 
 ## Backlog
 
@@ -238,6 +242,7 @@ Done when:
 
 - [x] J1 Deleting the last LLM to-do card in the To-Do column clears user to-dos.
 - [x] J2 Token usage seems quite high in general
-- [ ] J3 Only a single agent seems to be running at a time unless user manually creates new agent from queue item
-- [ ] J4 Ollama provider on Qwen4 sometimes gets stuck in a loop. Improve prompt and settings to reduce the likelihood of doing this
-- [ ] J5 Running column should only show cards from currently visible phase - Global running cards should be over in the console view.
+- [ ] (review) J3 Only a single agent seems to be running at a time unless user manually creates new agent from queue item
+- [ ] (review) J4 Ollama provider on Qwen4 sometimes gets stuck in a loop. Improve prompt and settings to reduce the likelihood of doing this
+- [ ] (review) J5 Running column should only show cards from currently visible phase - Global running cards should be over in the console view.
+- [ ] (review) J6 Ollama permissions

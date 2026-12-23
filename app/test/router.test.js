@@ -362,3 +362,29 @@ test('SubQ routing is opt-in, has its own model, and waits if unavailable', () =
   assert.equal(route(ref, { agent: 'subq' }, {}, c).agent, undefined);
   assert.deepEqual(assigned({ agent: 'subq' }, {}, {}, 'claude', c), {});
 });
+
+test('J3: project max_agents above one lets unassigned tasks overlap until the cap', async () => {
+  const { projectHasRoom } = await import('../src/router.js');
+  const run = (pane) => ({ project_id: 'p', run: { pane, agent: 'claude' } });
+  const card = (max) => ({ id: 'p', name: 'P', settings: { max_agents: max } });
+  const snap = (n) => ({ active: n ? run('%1') : null, also: n > 1 ? [run('%2')] : [], handed_off: [] });
+  assert.equal(projectHasRoom(snap(1), [], card(null)), false);
+  assert.equal(projectHasRoom(snap(1), [], card(1)), false);
+  assert.equal(projectHasRoom(snap(1), [], card(2)), true);
+  assert.equal(projectHasRoom(snap(2), [], card(2)), false);
+  const loose = [{ status: 'busy', project: 'P', pane: { id: '%9' } }];
+  assert.equal(projectHasRoom(snap(1), loose, card(2)), false);
+  const mine = [{ status: 'busy', project: 'P', pane: { id: '%1' } }];
+  assert.equal(projectHasRoom(snap(1), mine, card(2)), true);
+});
+
+test('squadBatch: a parallel group of two or more in an idle multi-agent project', async () => {
+  const { squadBatch } = await import('../src/router.js');
+  const card = { id: 'p', settings: { max_agents: 3 } };
+  const q = [{ project_id: 'p', item_id: 'A1', par: 'x.0' }, { project_id: 'p', item_id: 'A2', par: 'x.0' }, { project_id: 'p', item_id: 'A3' }];
+  assert.deepEqual(squadBatch(q, card).map(r => r.item_id), ['A1', 'A2']);
+  assert.equal(squadBatch(q, card, { busy: true }), null);
+  assert.equal(squadBatch(q, { ...card, settings: { max_agents: 1 } }), null);
+  assert.equal(squadBatch([q[2], q[0], q[1]], card), null); // an ungrouped item is ahead
+  assert.equal(squadBatch([q[0], q[2]], card), null);       // a group of one
+});

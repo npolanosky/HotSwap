@@ -49,6 +49,26 @@ pub fn latest<'a>(snaps: &'a [Snapshot], project_id: &str, item: &str) -> Option
     snaps.iter().rev().find(|s| s.project_id == project_id && (s.item == item || s.item.rsplit('#').next() == Some(id)))
 }
 
+const MAX_DIFF: usize = 200_000;
+
+/// The code delta a reviewer may want to read: `git diff` of the checkout against `base` (a
+/// run's starting commit; HEAD when unknown), cut at 200 kB. Read-only; a `base` that isn't a
+/// plain revision is refused so it can't act as an option.
+pub fn diff(dir: &Path, base: Option<&str>) -> Result<String, String> {
+    let base = base.filter(|b| !b.is_empty()).unwrap_or("HEAD");
+    if base.starts_with('-') || !base.chars().all(|c| c.is_ascii_alphanumeric() || "/._~^@-".contains(c)) {
+        return Err("not a revision".into());
+    }
+    let mut out = git(dir, &["diff", "--no-color", base, "--"]).ok_or("not a git checkout, or an unknown revision")?;
+    if out.len() > MAX_DIFF {
+        let mut n = MAX_DIFF;
+        while !out.is_char_boundary(n) { n -= 1; }
+        out.truncate(n);
+        out.push_str("\n… diff cut here (too long to show)");
+    }
+    Ok(out)
+}
+
 /// Entries an agent (not the user) logged on this project at or after `since`.
 /// Timestamps are all `YYYY-MM-DDTHH:MM:SSZ`, so they compare as strings.
 pub fn handoffs(history: &[HistoryEntry], project_id: &str, since: &str) -> Vec<HistoryEntry> {
@@ -87,6 +107,23 @@ mod tests {
     use crate::start::{Agent, Mode};
     use std::fs;
     use std::process::Command;
+
+    #[test]
+    fn diff_refuses_options_and_reads_changes() {
+        let d = std::env::temp_dir().join(format!("hs-diff-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        let g = |a: &[&str]| { Command::new("git").arg("-C").arg(&d).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(a).output().unwrap(); };
+        g(&["init", "-q"]);
+        fs::write(d.join("a"), "one\n").unwrap();
+        g(&["add", "-A"]);
+        g(&["commit", "-qm", "x"]);
+        fs::write(d.join("a"), "one\ntwo\n").unwrap();
+        assert!(diff(&d, None).unwrap().contains("+two"));
+        assert!(diff(&d, Some("--output=/tmp/x")).is_err());
+        assert!(diff(&d, Some("nope-rev")).is_err());
+        let _ = fs::remove_dir_all(&d);
+    }
 
     fn entry(at: &str, actor: &str, project: &str) -> HistoryEntry {
         HistoryEntry { at: at.into(), actor: actor.into(), project_id: project.into(), item_id: None, tried: "t".into(), outcome: String::new(), next: String::new(), link: None }

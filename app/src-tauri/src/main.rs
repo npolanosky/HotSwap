@@ -103,6 +103,7 @@ fn main() {
             move_project,
             shell_pane,
             item_review,
+            review_diff,
             adopt_pane,
             create_project,
             ensure_sandbox,

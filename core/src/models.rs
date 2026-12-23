@@ -322,7 +322,7 @@ fn check_inference(url: &str, model: &str, harness: &str) -> OllamaInference {
     let (endpoint, payload) = match harness {
         "codex" => ("/v1/responses", serde_json::json!({"model":model,"input":"Reply OK","max_output_tokens":16,"stream":false})),
         "claude" => ("/v1/messages", serde_json::json!({"model":model,"messages":messages,"max_tokens":16,"stream":false})),
-        _ => ("/api/chat", serde_json::json!({"model":model,"messages":messages,"options":{"num_predict":16},"stream":false})),
+        _ => ("/api/chat", serde_json::json!({"model":model,"messages":messages,"options":{"num_predict":16},"keep_alive":"30m","stream":false})),
     };
     let mut result = OllamaInference { model: model.into(), endpoint, error: None };
     if model.trim().is_empty() || model.len() > 512 {

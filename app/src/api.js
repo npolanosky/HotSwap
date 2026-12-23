@@ -166,6 +166,7 @@ export const api = {
   review: () => invoke('get_review'),
   /** A Review card's run as it was at its handoff (F7), or null. */
   itemReview: (projectId, item) => invoke('item_review', { projectId, item }),
+  reviewDiff: (projectId, base = null) => invoke('review_diff', { projectId, base }),
   base: (id) => invoke('get_base', { id }),
   squad: (id) => invoke('get_squad', { id }),
   squadSay: (id, text, sessionId = null) => invoke('squad_say', { id, text, sessionId }),

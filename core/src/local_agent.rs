@@ -24,6 +24,14 @@ const MAX_STEPS: usize = 150;
 const SAME_CALL: usize = 3;
 const MAX_OUTPUT: usize = 16 * 1024;
 const DEFAULT_CTX: u64 = 32768;
+/// Ollama unloads a model after 5 minutes by default; a run pauses for the owner far longer than
+/// that, and a weight reload is slow. 30 minutes idle keeps one warm without holding the GPU all day.
+pub const KEEP_ALIVE: &str = "30m";
+/// Cap on one reply, so a model stuck repeating itself (or thinking in circles) is cut off
+/// instead of filling the context.
+const MAX_REPLY_TOKENS: u64 = 8192;
+/// Tool-call turns in a row that change nothing before the watchdog steps in.
+const STALL_TURNS: usize = 12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -501,6 +509,83 @@ fn run_command(ctx: &Ctx, cmd: &str, timeout: u64) -> io::Result<String> {
 
 // ---- talking to Ollama ---------------------------------------------------------------------
 
+/// The `/api/chat` request. Sampling follows Qwen's published settings for agentic use (moderate
+/// temperature, top-k 20, a presence penalty): greedy or hot decoding is what makes small models loop.
+pub fn request_body(model: &str, messages: &[Value], ctx: u64) -> Value {
+    json!({
+        "model": model, "messages": messages, "tools": tools(), "stream": true, "keep_alive": KEEP_ALIVE,
+        "options": { "num_ctx": ctx, "num_predict": MAX_REPLY_TOKENS, "temperature": 0.6, "top_p": 0.95, "top_k": 20, "repeat_penalty": 1.05, "presence_penalty": 0.4 }
+    })
+}
+
+/// Spots a run going nowhere: the same reply again, calls that alternate between a few options,
+/// or a long run of turns that never change a file. First it nudges; on the second sign it stops
+/// so the owner (or the scheduler) can retry with a different model or a cloud provider.
+#[derive(Default)]
+pub struct Watchdog {
+    replies: Vec<String>,
+    calls: Vec<String>,
+    quiet: usize,
+    strikes: usize,
+}
+
+pub enum Verdict {
+    Fine,
+    Nudge(String),
+    Stop(String),
+}
+
+impl Watchdog {
+    pub fn reply(&mut self, text: &str) {
+        let t = text.trim();
+        if t.len() > 40 {
+            self.replies.push(t.to_string());
+        }
+    }
+    pub fn call(&mut self, key: String, changed_file: bool) {
+        if changed_file {
+            self.calls.clear();
+            self.quiet = 0;
+        } else {
+            self.calls.push(key);
+            self.quiet += 1;
+        }
+    }
+    fn looping(&self) -> Option<&'static str> {
+        let r = &self.replies;
+        if r.len() >= 2 && r[r.len() - 1] == r[r.len() - 2] {
+            return Some("you repeated your last reply word for word");
+        }
+        let c = &self.calls;
+        let n = c.len();
+        // A,B,A,B,A,B or A,B,C,A,B,C: a cycle of up to three calls seen twice over.
+        for k in 2..=3 {
+            if n >= k * 2 + 2 && (n - k * 2 - 2..n - k).all(|i| c[i] == c[i + k]) {
+                let distinct: std::collections::HashSet<_> = c[n - k..].iter().collect();
+                if distinct.len() > 1 {
+                    return Some("your last tool calls are cycling through the same few commands");
+                }
+            }
+        }
+        if self.quiet >= STALL_TURNS {
+            return Some("many tool calls in a row changed no file");
+        }
+        None
+    }
+    pub fn check(&mut self) -> Verdict {
+        let Some(why) = self.looping() else { return Verdict::Fine };
+        self.strikes += 1;
+        self.replies.clear();
+        self.calls.clear();
+        self.quiet = 0;
+        if self.strikes == 1 {
+            Verdict::Nudge(format!("Stop: {why}. You are looping. Do not repeat it. State in one sentence what is blocking you, then take a different approach (a different file, command or fix), or finish with what you know and report the blocker with `hotswap log` or `hotswap ask`."))
+        } else {
+            Verdict::Stop(format!("Stopped by the loop watchdog: {why}, even after a warning. Reassign this card to another model or a cloud provider, or send a message with a new approach."))
+        }
+    }
+}
+
 /// One streamed `/api/chat` request. `show` gets the reply's text as it arrives. Returns the
 /// assistant message (content and tool calls) and the prompt's size in tokens, if reported.
 fn chat(url: &str, body: &Value, show: &mut dyn FnMut(&str)) -> Result<(Value, Option<u64>), String> {
@@ -600,6 +685,9 @@ A command written in your reply does nothing: to run one, call run_command. The 
 plain `hotswap` (use that instead of a long path). Change files with edit_file \
 (small exact replacements) or write_file (new files), then check your work by running the build or tests with run_command. \
 Keep going on your own until the task is done or you are blocked; don't stop to ask whether to continue. \
+Work one small step at a time and look at each result before the next call. Never repeat a call that gave the same result; \
+if two attempts at something fail, try a different approach or report the blocker with `hotswap log` or `hotswap ask`. \
+Don't re-read a file you already have, and keep your replies short. \
 When you're done, reply with a short summary and no tool call: that ends your turn, and the next message (often starting \
 with [Hot Swap]) arrives after it. Messages starting with [Hot Swap] come from the user.",
         cwd.display(),
@@ -754,11 +842,12 @@ impl Run<'_> {
     /// Until the model answers without a tool call (or stops being able to).
     fn turn(&mut self) {
         let (mut steps, mut nudged) = (0, false);
+        let mut dog = Watchdog::default();
         let mut seen: std::collections::HashMap<String, usize> = Default::default();
         loop {
             self.pick_up();
             trim(&mut self.messages, self.o.ctx, self.used);
-            let body = json!({ "model": self.o.model, "messages": self.messages, "tools": tools(), "stream": true, "options": { "num_ctx": self.o.ctx } });
+            let body = request_body(&self.o.model, &self.messages, self.o.ctx);
             let mut started = false;
             let r = chat(&self.url, &body, &mut |t| {
                 if !started && !t.trim().is_empty() {
@@ -783,6 +872,7 @@ impl Run<'_> {
             }
             self.used = used;
             self.board.say("ollama", msg["content"].as_str().unwrap_or(""));
+            dog.reply(msg["content"].as_str().unwrap_or(""));
             let calls = msg.get("tool_calls").and_then(Value::as_array).cloned().unwrap_or_default();
             self.messages.push(msg);
             if calls.is_empty() {
@@ -817,9 +907,23 @@ impl Run<'_> {
                 if ["write_file", "edit_file"].contains(&name.as_str()) && !result.starts_with("Error") {
                     seen.clear();
                 }
+                dog.call(format!("{name} {args}"), ["write_file", "edit_file"].contains(&name.as_str()) && !result.starts_with("Error"));
                 let preview: Vec<&str> = result.lines().take(3).collect();
                 println!("{DIM}  {}{}{OFF}", preview.join("\n  "), if result.lines().count() > 3 { "\n  …" } else { "" });
                 self.messages.push(json!({ "role": "tool", "tool_name": name, "content": result }));
+            }
+            match dog.check() {
+                Verdict::Fine => {}
+                Verdict::Nudge(m) => {
+                    println!("{DIM}(loop watchdog: warning the model){OFF}");
+                    self.board.say("ollama", "Loop watchdog: warned the model to change approach.");
+                    self.messages.push(json!({ "role": "user", "content": m }));
+                }
+                Verdict::Stop(m) => {
+                    println!("{BOLD}{m}{OFF}");
+                    self.board.say("ollama", &m);
+                    return;
+                }
             }
             if steps >= MAX_STEPS {
                 let note = format!("Paused after {steps} tool calls in one turn. Send a message to continue.");
@@ -916,6 +1020,40 @@ mod tests {
             assert!(risky(c), "{c}");
         }
         assert!(!risky("cargo test") && !risky("npm run build"));
+    }
+
+    #[test]
+    fn request_keeps_model_warm_and_samples_conservatively() {
+        let b = request_body("qwen3", &[], 8192);
+        assert_eq!(b["keep_alive"], "30m");
+        assert_eq!(b["options"]["top_k"], 20);
+        assert!(b["options"]["num_predict"].as_u64().unwrap() <= 8192);
+    }
+
+    #[test]
+    fn watchdog_nudges_then_stops_on_cycles_and_repeats() {
+        let mut d = Watchdog::default();
+        for i in 0..6 {
+            d.call(if i % 2 == 0 { "read a".into() } else { "run b".into() }, false);
+        }
+        assert!(matches!(d.check(), Verdict::Nudge(_)));
+        d.reply("I will now try the same thing again, as before, exactly.");
+        d.reply("I will now try the same thing again, as before, exactly.");
+        assert!(matches!(d.check(), Verdict::Stop(_)));
+    }
+
+    #[test]
+    fn watchdog_ignores_progress_and_repeating_one_call() {
+        let mut d = Watchdog::default();
+        for i in 0..30 {
+            d.call(format!("read {}", i % 2), i % 4 == 3);
+        }
+        assert!(matches!(d.check(), Verdict::Fine));
+        let mut d = Watchdog::default();
+        for _ in 0..8 {
+            d.call("run test".into(), false);
+        }
+        assert!(matches!(d.check(), Verdict::Fine), "identical calls are the SAME_CALL guard's job");
     }
 
     #[test]

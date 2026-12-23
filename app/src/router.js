@@ -265,6 +265,31 @@ export function capacity(snapshot, sessions, limits, now, skip = null) {
   return { busy, occupied, names, runningModels, running, pausedRuns };
 }
 
+// J3: a project with "Max agents at once" above one may run unassigned tasks side by side.
+// Counts the project's unfinished runs plus working sessions no run owns; start_run enforces the cap too.
+export function projectHasRoom(snapshot, sessions, card) {
+  const max = card?.settings?.max_agents;
+  if (!(max > 1)) return false;
+  const runs = [snapshot.active, ...snapshot.also].filter((a, i) => a?.run && a.project_id === card.id && !snapshot.handed_off.includes(i));
+  const panes = new Set(runs.map(a => a.run.pane).filter(Boolean));
+  const loose = sessions.filter(s => ['busy', 'blocked'].includes(s.status) && (s.project === card.name || s.working_in === card.name) && !panes.has(s.pane?.id));
+  return runs.length + loose.length < max;
+}
+
+// H19: queued items the orderer put in one parallel group (`par`) can run as a Squad: one lead,
+// a worker and worktree each, merged for review. Only where the project allows several agents
+// at once and nothing of it is running. Returns the group's refs in queue order, or null.
+export function squadBatch(queue, card, { busy = false } = {}) {
+  if (!card || busy || !(card.settings?.max_agents > 1)) return null;
+  const mine = queue.filter(r => r.project_id === card.id && !r.run && !r.squad);
+  const first = mine.find(r => r.par && r.item_id);
+  if (!first) return null;
+  // Anything ahead of the group that is not in it keeps its place: the group waits its turn.
+  if (mine[0].par !== first.par) return null;
+  const group = mine.filter(r => r.par === first.par);
+  return group.length > 1 && group.every(r => r.item_id) ? group : null;
+}
+
 // H1: why a queued task waits, naming what it waits behind. `ahead` = earlier queued tasks of
 // its project; `runs` = the console's runs; `sessions` = working sessions in the project.
 export function waitReason(ref, { card, squad, question, retryMs, runs = [], sessions = [], ahead = [] }) {

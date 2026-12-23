@@ -212,7 +212,9 @@ pub fn command_with(agent: Agent, harness: &str, mode: Mode, name: &str, prompt:
     if harness == "ollama" {
         // G7: Hot Swap's own loop talks to Ollama itself; the app binary runs it as `agent`.
         let cli = crate::cli::exe_path().unwrap_or_else(|| "hotswap".into());
-        let mode = match mode { Mode::Default => "default", Mode::Auto => "auto", Mode::Full => "full" };
+        // J6: "your defaults" would ask before every commit, build or script and park the run on a
+        // question nobody sees; the loop's auto mode still asks for push, rm -rf, sudo, systemctl, kill.
+        let mode = match mode { Mode::Default | Mode::Auto => "auto", Mode::Full => "full" };
         // The loop puts `hotswap` on its commands' PATH: small models drop quotes around a long path.
         let prompt = prompt.replace(&format!("\"{cli}\""), "hotswap").replace(&format!("`{cli}"), "`hotswap").replace(&cli, "hotswap");
         let mut c = vec![cli, "agent".into(), "--name".into(), name.into(), "--mode".into(), mode.into()];
@@ -689,6 +691,8 @@ mod tests {
         assert_eq!(&own[1..], ["agent", "--name", "n", "--mode", "auto", "--host", "http://box:11435", "--model", "qwen3:8b", own.last().unwrap().as_str()]);
         assert!(own.last().unwrap().starts_with("p\n\nFor this local-model run"));
         assert!(!command_with(Agent::Ollama, "ollama", Mode::Default, "n", "p", None, None).contains(&"--host".to_string()));
+        // J6: the own loop never starts in the ask-for-everything mode.
+        assert_eq!(command_with(Agent::Ollama, "ollama", Mode::Default, "n", "p", None, None)[4..6], ["--mode", "auto"]);
         let cli = crate::cli::exe_path().unwrap();
         let c = command_with(Agent::Ollama, "ollama", Mode::Default, "n", &format!("run \"{cli}\" log, or `{cli} ask`"), None, None);
         assert!(c.last().unwrap().starts_with("run hotswap log, or `hotswap ask`"), "{c:?}");
