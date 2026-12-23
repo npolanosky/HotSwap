@@ -249,7 +249,7 @@ Done when:
 - [x] J3 Only a single agent seems to be running at a time unless user manually creates new agent from queue item
 - [x] J4 Ollama provider on Qwen4 sometimes gets stuck in a loop. Improve prompt and settings to reduce the likelihood of doing this
 - [x] J5 Running column should only show cards from currently visible phase - Global running cards should be over in the console view.
-- [ ] (doing) J6 Ollama permissions
+- [x] J6 Ollama permissions
 
 ## Mermaid chart/system block diagram tab
 
