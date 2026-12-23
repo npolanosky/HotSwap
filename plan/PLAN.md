@@ -228,7 +228,7 @@ Done when:
 - [x] H16 investigate why sessions keep getting stuck and have "no plan card" marked on them
 - [x] H17 Don't clean/unstick agents who are paused waiting for a limit reset, but don't count them towards the agent limit if another LLM source has usage available; let work progress even if some agents are working on large tasks where I'd rather wait than move them to another agent provider
 - [x] H18 Limit guard holding agents after limits have been reset? Check if this is happening and why.
-- [ ] (review) H19 Scheduler should batch up related items and utilize the Squad workflow when appropriate for better overall efficiency.
+- [x] H19 Scheduler should batch up related items and utilize the Squad workflow when appropriate for better overall efficiency.
 
 ## Backlog
 
