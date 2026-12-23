@@ -5,7 +5,10 @@
 // hands over its state and actions through `initPhone(bridge)`; what is shown is worked out in
 // phonemodel.js. Each tab keeps a stack of screens; Back (mobile.js) closes the top one.
 import { api } from './api.js';
-import { concernBanner, concernsOf } from './concerns.js';
+import { concernBanner, concernsOf, concernTag } from './concerns.js';
+import { OWNER_COLUMNS, OWNER_STATUS_LABELS, ownerColumns, ownerStatus } from './ownerboard.js';
+import { openViewer } from './viewer.js';
+import { human, lightbox } from './assets.js';
 import { openSupervisor } from './supervisor.js';
 import { renderMarkdown, inline as inlineMd } from './markdown.js';
 import { confirmPaneClose } from './pane.js';
@@ -32,6 +35,8 @@ const ui = {
   detailAt: new Map(), // project id → when it was read (ms)
   detailReads: new Map(),
   cardWrites: new Set(),
+  files: new Map(),    // project id → { at, list, loading }: attachments (D121, D136)
+  showDoneTodos: false,
   snaps: new Map(),    // `${project}|${item}` → a Review item's run at its handoff (F7), null, or 'loading'
   allPhases: false,    // project screen: every phase, not just the active one
   showDone: false,
@@ -58,7 +63,7 @@ export function initPhone(bridge) {
   root.addEventListener('input', (e) => {
     const k = e.target.dataset?.k;
     if (k) ui.drafts[k] = e.target.value;
-    if (k === 'search:projects') redraw();
+    if (k === 'search:projects' || k?.startsWith('find:')) redraw();
   });
   root.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -256,6 +261,48 @@ function reviewDetails(rv, flags = rv?.handoffs?.at(-1)?.concerns) {
     ${n(rv.commits) || n(rv.changes) ? `<details class="small"><summary>Files and commits</summary><ul class="mono">${[...(rv.commits ?? []), ...(rv.changes ?? [])].map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}`;
 }
 
+/** A card's attachments and the results agents attached to it, read in the background. */
+function cardFiles(pid, key) {
+  let f = ui.files.get(pid);
+  if (!f || (!f.loading && Date.now() - f.at > 20_000)) {
+    f = { at: f?.at ?? 0, list: f?.list ?? [], loading: true };
+    ui.files.set(pid, f);
+    api.attachments(pid)
+      .then((list) => ui.files.set(pid, { at: Date.now(), list }), () => ui.files.set(pid, { at: Date.now(), list: f.list }))
+      .finally(() => {
+        redraw();
+        if (sheetEl?.dataset.item?.startsWith(`${pid}|`) && !sheetEl.querySelector('textarea:focus')) itemSheet(...sheetEl.dataset.item.split('|'));
+      });
+  }
+  const xs = f.list.filter((a) => a.item === key);
+  return xs.length ? `<div class="pfiles">${xs.map((a) => btn('file', `<span>${esc(a.name)}</span><small>${human(a.size)}</small>`, { p: pid, id: a.id })).join('')}</div>` : '';
+}
+
+async function openFile(pid, id) {
+  const a = ui.files.get(pid)?.list.find((x) => x.id === id);
+  if (!a) return;
+  const pv = await api.attachmentPreview(id);
+  if (pv.kind === 'image') return lightbox(a, pv);
+  const full = pv.kind === 'text' ? await api.attachmentText(id) : pv;
+  if (full.kind === 'text' || full.kind === 'text_cut') openViewer(a.name, full.data, { cut: full.kind === 'text_cut' });
+  else toast(`${a.name}: no preview for this type`);
+}
+
+/** The code changes behind a review (D131): since the run started, else what's uncommitted. */
+async function openDiff(pid, baseRev) {
+  const diff = await api.reviewDiff(pid, baseRev || null);
+  if (!diff) { toast('No changes'); return; }
+  const dlg = document.createElement('dialog');
+  dlg.className = 'prefdlg reviewView';
+  const cls = (l) => (/^(\+\+\+|---|diff )/.test(l) ? 'dh' : l.startsWith('+') ? 'da' : l.startsWith('-') ? 'dd' : l.startsWith('@@') ? 'dk' : '');
+  dlg.innerHTML = `<form method="dialog"><h3>${baseRev ? 'Changes since the run started' : 'Uncommitted changes'}</h3>
+    <pre class="diff mono">${diff.split('\n').map((l) => `<span class="${cls(l)}">${esc(l)}\n</span>`).join('')}</pre>
+    <div class="row"><button value="ok" class="primary">Close</button></div></form>`;
+  document.body.append(dlg);
+  dlg.onclose = () => dlg.remove();
+  dlg.showModal();
+}
+
 function questionCard(q) {
   const s = q.session_id && sessionBy(q.session_id);
   const k = `q:${q.id}`;
@@ -277,6 +324,61 @@ function agentRow(a) {
     <span class="pwhen">${M.since(s.updated)}</span></button>`;
 }
 
+// ---------- your to-dos (D137, G9) ----------
+
+/** Tick to finish; ⋯ to move it along, reword or delete it. */
+function todoRow(card, t, where = '') {
+  const st = ownerStatus(t);
+  const sub = [where, t.item ?? t.phase, st === 'doing' || st === 'waiting' ? OWNER_STATUS_LABELS[st] : ''].filter(Boolean).join(' · ');
+  return `<li><label><input type="checkbox" data-act="todo" ${attr({ p: card.id, t: t.id })}${st === 'done' ? ' checked' : ''}${card.external ? ' disabled' : ''}><span>${esc(t.title)}${sub ? `<small>${esc(sub)}</small>` : ''}</span></label>
+    ${card.external ? '' : btn('todomenu', '⋯', { p: card.id, t: t.id }, 'ptiny')}</li>`;
+}
+
+function todoSection(card, d, records, active) {
+  const [todo, doing, waiting, done] = ownerColumns(d.owner_todos);
+  const list = (c) => (c.items.length ? `<h4>${c.label} <b>${c.items.length}</b></h4><ul class="ptodos">${c.items.map((t) => todoRow(card, t)).join('')}</ul>` : '');
+  const open = todo.items.length + doing.items.length + waiting.items.length;
+  const k = `todoadd:${card.id}`;
+  const phases = (records.phases ?? []).map((p) => p.name);
+  const add = card.external ? '' : `<form class="ptodoadd">
+    ${phases.length > 1 ? `<select name="phase" aria-label="Phase for the to-do" data-k="${esc(`${k}:phase`)}"><option value="">No phase</option>${phases.map((n) => `<option value="${esc(n)}"${n === active ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select>` : `<input type="hidden" name="phase" value="${esc(phases[0] ?? '')}">`}
+    <div class="padd"><input type="text" data-k="${esc(k)}" placeholder="New to-do for you" aria-label="New to-do for you" enterkeyhint="done" autocomplete="off" required>
+    <button type="submit" data-act="addtodo" ${attr({ p: card.id, for: k })}${ui.cardWrites.has(card.id) ? ' disabled' : ''}>Add</button></div></form>`;
+  return `<h3>Your to-dos <b>${open}</b></h3>${list(doing)}${list(waiting)}${list(todo)}${add}
+    ${done.items.length ? (ui.showDoneTodos ? list(done) : `<button type="button" class="pmore" data-act="showdonetodos">Done to-dos <b>${done.items.length}</b> · show</button>`) : ''}`;
+}
+
+const todoOf = (pid, id) => (ui.details.get(pid)?.owner_todos ?? []).find((t) => t.id === id);
+
+function todoSheet(pid, id, armed = false) {
+  const t = todoOf(pid, id);
+  if (!t) { closeSheet(); return; }
+  const here = ownerStatus(t);
+  openSheet(sheetMenu(esc(t.title), `${esc(nameOf(pid))} · ${esc(OWNER_STATUS_LABELS[here])}`, [
+    ...OWNER_COLUMNS.filter(([k]) => k !== here).map(([k, l]) => ['todostatus', `Move to ${l}`, { p: pid, t: id, st: k }]),
+    ['todoedit', 'Edit text', { p: pid, t: id }],
+    ['tododelete', armed ? 'Tap again to delete' : 'Delete to-do', { p: pid, t: id, ...(armed && { sure: '1' }) }, armed ? 'danger' : ''],
+  ]));
+}
+
+function todoEditSheet(pid, id) {
+  const t = todoOf(pid, id);
+  if (!t) return;
+  const k = `todoedit:${pid}|${id}`;
+  const editor = openSheet(`<div class="psheethead"><b>Edit to-do</b><small>${esc(nameOf(pid))}</small></div>
+    <form class="preply"><textarea rows="3" data-k="${esc(k)}" aria-label="To-do text" required>${esc(t.title)}</textarea>
+      <div class="prow"><button type="submit" class="primary" data-act="todosave" ${attr({ p: pid, t: id, for: k })}>Save</button>${btn('close-sheet', 'Cancel')}</div></form>`);
+  editor.querySelector('textarea').focus();
+}
+
+/** Do a to-do write, then show the plan as it is now. */
+async function writeTodo(pid, button, fn) {
+  if (!S().cards.has(pid) || S().cards.get(pid).external) return;
+  await writeCard(pid, button, async () => {
+    try { await fn(); } finally { await loadDetail(pid, true); }
+  });
+}
+
 // ---------- Inbox ----------
 
 function inboxScreen() {
@@ -294,8 +396,7 @@ function inboxScreen() {
       <div class="ptitle2">${esc(short(r.ref.label, 120))}</div>
       ${lastSaid(r.session) ? `<div class="psaid long">${esc(short(lastSaid(r.session), 300))}</div>` : ''}
       <div class="prow">${btn('agent', 'Open', { sid: r.session.session_id })}${btn('nudge', 'Nudge to log', { sid: r.session.session_id })}</div></article>`).join('')}`);
-  if (box.todos.length) parts.push(`<h3>Your to-dos <b>${box.todos.length}</b></h3><ul class="ptodos">${box.todos.map(({ card, todo }) => `<li><label>
-      <input type="checkbox" data-act="todo" data-p="${esc(card.id)}" data-t="${esc(todo.id)}"><span>${esc(todo.title)}<small>${esc(base(card.name))}${todo.item ? ` · ${esc(todo.item)}` : ''}</small></span></label></li>`).join('')}</ul>`);
+  if (box.todos.length) parts.push(`<h3>Your to-dos <b>${box.todos.length}</b></h3><ul class="ptodos">${box.todos.map(({ card, todo }) => todoRow(card, todo, base(card.name))).join('')}</ul>`);
   const summary = `<div class="phone-services" aria-label="Service status">${B.serviceBarsHtml()}</div>
     ${S().console.queue.length ? `<div class="psum">${S().console.queue.length} queued</div>` : ''}`;
   return {
@@ -307,8 +408,8 @@ function inboxScreen() {
 
 function reviewCard(r) {
   const k = `rv:${r.card?.id}|${r.ref?.item_id ?? M.itemKey(r.item ?? { source: '', id: '' })}`;
-  let details;
-  if (r.kind === 'run') details = reviewDetails(S().review);
+  let details, baseRev = null;
+  if (r.kind === 'run') { details = reviewDetails(S().review); baseRev = S().review?.base; }
   else {
     const key = `${r.card.id}|${M.itemKey(r.item)}`;
     if (!ui.snaps.has(key)) {
@@ -316,6 +417,7 @@ function reviewCard(r) {
       api.itemReview(r.card.id, M.itemKey(r.item)).then((s) => ui.snaps.set(key, s), () => ui.snaps.set(key, null)).finally(() => redraw());
     }
     const snap = ui.snaps.get(key);
+    baseRev = snap?.review?.base;
     const history = ui.details.get(r.card.id)?.history;
     const last = history?.findLast((h) => h.item_id === M.itemKey(r.item) && h.actor !== 'me');
     details = snap === 'loading' ? '<div class="dim small">Loading…</div>' : snap ? `<div class="dim small">At its handoff, ${M.since(snap.at)} ago</div>${reviewDetails(snap.review, [])}` : last ? handoffs([last]) : '<div class="dim small">Nothing logged for this item.</div>';
@@ -328,6 +430,8 @@ function reviewCard(r) {
     <div class="pmeta">${dot('idle')}<b>${esc(r.card ? base(r.card.name) : '')}</b>${r.ref?.run ? ` · ${esc(r.ref.run.agent)}` : ''}${r.session ? '' : r.kind === 'item' ? '' : ' · session ended'}</div>
     <div class="ptitle2">${esc(short(label, 160))}</div>
     ${details}
+    ${r.card ? cardFiles(r.card.id, o.key) : ''}
+    ${r.card?.git && !r.card.external ? btn('diff', 'Code changes', { p: r.card.id, base: baseRev ?? '' }, 'pdiff') : ''}
     <form class="preply"><textarea rows="2" data-k="${esc(k)}" placeholder="Note (needed to send back)" aria-label="Review note"></textarea>
       <div class="prow">${btn('accept', 'Accept', o, 'primary')}${btn('sendback', 'Send back', o)}${!r.card?.external && o.key && !r.ref?.squad ? btn('returnreview', 'Back to To do', o) : ''}${r.session ? btn('agent', 'Agent', { sid: r.session.session_id }) : ''}</div></form>
   </article>`;
@@ -528,6 +632,10 @@ function projectScreen(sc) {
   const r = d.records;
   const active = r.phases?.find((p) => p.active)?.name ?? r.active_phase;
   const cols = M.projectColumns(card, d, ctx());
+  const fk = `find:${card.id}`;
+  const query = (ui.drafts[fk] ?? '').trim();
+  const found = query ? M.findCards(d, query) : null;
+  const colOf = new Map(Object.entries(cols).flatMap(([k, xs]) => xs.map((i) => [i, k])));
   const inPhase = (i) => ui.allPhases || !active || !i.phase || i.phase === active;
   const sections = M.COLUMNS.map(([k, l]) => {
     let xs = cols[k];
@@ -536,7 +644,6 @@ function projectScreen(sc) {
     if (!xs.length) return '';
     return `<h3 class="col-${k}">${l} <b>${xs.length}</b></h3><div class="plist">${xs.map((i) => itemRow(card, i, k, orphan(card, i, k))).join('')}</div>`;
   }).join('');
-  const owners = (d.owner_todos ?? []).filter((t) => !t.done);
   return {
     title: esc(base(card.name)),
     sub: esc(active ? short(active, 60) : card.active_phase ?? ''),
@@ -544,8 +651,10 @@ function projectScreen(sc) {
     body: `${r.objective || card.next_step ? `<div class="pobj">${r.objective ? `<div>${inlineMd(short(r.objective, 300))}</div>` : ''}${card.next_step && card.next_step !== r.objective ? `<div class="dim small">Next: ${esc(short(card.next_step, 200))}</div>` : ''}</div>` : ''}
       ${addCardForm(card, r, active)}
       ${active && (r.phases?.length ?? 0) > 1 ? `<div class="pchips">${btn('phases', 'Active phase', { all: '' }, ui.allPhases ? '' : 'on')}${btn('phases', 'All phases', { all: '1' }, ui.allPhases ? 'on' : '')}</div>` : ''}
-      ${owners.length ? `<h3>Your to-dos <b>${owners.length}</b></h3><ul class="ptodos">${owners.map((t) => `<li><label><input type="checkbox" data-act="todo" data-p="${esc(card.id)}" data-t="${esc(t.id)}"><span>${esc(t.title)}${t.item ? `<small>${esc(t.item)}</small>` : ''}</span></label></li>`).join('')}</ul>` : ''}
-      ${sections || '<div class="pempty dim">No cards in this plan yet.</div>'}`,
+      <input type="search" class="psearch" data-k="${esc(fk)}" placeholder="Search cards and history" aria-label="Search cards and history" autocomplete="off">
+      ${found ? `<h3>Found <b>${found.hits.length}</b></h3><div class="plist">${found.hits.slice(0, 40).map((i) => itemRow(card, i, colOf.get(i))).join('') || '<div class="dim pnote">No cards match.</div>'}</div>`
+        : `${todoSection(card, d, r, active)}
+      ${sections || '<div class="pempty dim">No cards in this plan yet.</div>'}`}`,
   };
 }
 
@@ -561,8 +670,9 @@ function itemRow(card, i, col, stray = false) {
   const title = id && i.title.startsWith(id) ? i.title.slice(id.length).trim() : i.title;
   const creator = ui.details.get(card.id)?.attribution?.[M.itemKey(i)];
   const pref = S().itemPrefs?.[`${card.id}|${M.itemKey(i)}`];
+  const flag = col === 'Done' ? '' : concernTag(concernsOf(ui.details.get(card.id)?.history, M.itemKey(i)));
   return `<button type="button" class="prow-item item st-${col}" data-act="item" data-p="${esc(card.id)}" data-key="${esc(M.itemKey(i))}">
-    <span class="pmain"><b>${id ? `<span class="pid">${esc(id)}</span> ` : ''}${inlineMd(short(title, 160))}</b>
+    <span class="pmain">${flag}<b>${id ? `<span class="pid">${esc(id)}</span> ` : ''}${inlineMd(short(title, 160))}</b>
     ${creator ? `<small class="dim">By ${esc(creatorLabel(creator))}</small>` : ''}
     ${i.status === 'Blocked' ? `<small class="bad">blocked${i.note ? `: ${esc(short(i.note, 80))}` : ''}</small>` : ''}
     ${pref?.agent ? `<small class="dim">▸ ${esc(pref.agent)}${pref.model ? ` · ${esc(pref.model)}` : ''}</small>` : ''}</span>
@@ -633,11 +743,13 @@ function itemSheet(pid, key) {
   const pref = S().itemPrefs?.[`${pid}|${key}`];
   const reviewNote = i.status === 'Ready' && M.returnedReviewNote(d.history, key);
   const reviewBox = col === 'Review' && !ext ? reviewCard(run ? { kind: S().console.active && M.sameRef(S().console.active, run) ? 'run' : 'also', ref: run, card, item: i, session: s } : { kind: 'item', card, item: i }) : '';
+  const hist = (d.history ?? []).filter((h) => h.item_id === key).slice(-8).reverse();
   openSheet(`<div class="psheethead"><b>${esc(M.itemLabel(i))}</b><small>${esc(base(card.name))} · ${esc(M.COLUMNS.find(([k]) => k === col)[1])} · ${esc(i.source)}:${i.line}${i.phase ? ` · ${esc(short(i.phase, 40))}` : ''}</small></div>
     ${creator ? `<div class="small dim">By ${esc(creatorLabel(creator))}</div>` : ''}
     ${pref?.detail ? `<details class="pdetail"><summary>Description</summary>${md(pref.detail)}</details>` : ''}
     ${reviewNote ? `<details class="pdetail"><summary>Review note</summary>${md(reviewNote)}</details>` : ''}
-    ${qs.map(questionCard).join('')}${reviewBox}
+    ${qs.map(questionCard).join('')}${reviewBox || concernBanner(concernsOf(d.history, key)) + cardFiles(pid, key)}
+    ${hist.length ? `<details class="pdetail"><summary>History <b>${hist.length}</b></summary>${hist.map((h) => `<div class="small dim">${esc(h.actor)} · ${M.since(h.at)}</div>${handoffs([h])}`).join('')}</details>` : ''}
     <div class="pmenu">${entries.map(([a, l, oo = {}, cls = '']) => btn(a, l, oo, cls)).join('')}</div>`);
   sheetEl.dataset.item = `${pid}|${key}`;
 }
@@ -737,7 +849,12 @@ async function act(a, o, b) {
     case 'sandbox': push({ kind: 'sandbox', id: o.p }); return;
     case 'project': closeSheet(); push({ kind: 'project', id: o.p }); loadDetail(o.p, true).then(() => redraw()); return;
     case 'seg': top().seg = o.seg; redraw(true); return;
-    case 'item': ui.armed = null; await loadDetail(o.p); itemSheet(o.p, o.key); return;
+    case 'item': {
+      ui.armed = null;
+      const f = ui.files.get(o.p);
+      if (f) f.at = 0; // opening a card reads its files again
+      await loadDetail(o.p); itemSheet(o.p, o.key); return;
+    }
 
     case 'answer': case 'dismiss': {
       const k = `q:${o.q}`;
@@ -774,6 +891,29 @@ async function act(a, o, b) {
     case 'todo':
       await busy(b, async () => { await api.setOwnerDone(o.p, o.t, b.checked); await loadDetail(o.p, true); redraw(); });
       return;
+    case 'todomenu': todoSheet(o.p, o.t); return;
+    case 'todoedit': todoEditSheet(o.p, o.t); return;
+    case 'tododelete':
+      if (!o.sure) { todoSheet(o.p, o.t, true); return; }
+      closeSheet();
+      return writeTodo(o.p, b, async () => { await api.removeOwnerTodo(o.p, o.t); toast('To-do deleted'); });
+    case 'todostatus':
+      closeSheet();
+      return writeTodo(o.p, b, async () => { await api.setOwnerStatus(o.p, o.t, o.st); toast(`Moved to ${OWNER_STATUS_LABELS[o.st]}`); });
+    case 'todosave': {
+      const text = draft(o.for).replace(/\s+/g, ' ');
+      if (!text) return;
+      return writeTodo(o.p, b, async () => { await api.setOwnerTitle(o.p, o.t, text); clearDraft(o.for); closeSheet(); toast('To-do saved'); });
+    }
+    case 'addtodo': {
+      const text = b.form?.querySelector('input[type=text]')?.value.trim();
+      if (!text) return;
+      const phase = b.form.elements.phase.value || null;
+      return writeTodo(o.p, b, async () => { toast(await api.addOwnerTodo(o.p, text, phase)); clearDraft(o.for); });
+    }
+    case 'showdonetodos': ui.showDoneTodos = true; redraw(); return;
+    case 'file': await busy(b, () => openFile(o.p, o.id)); return;
+    case 'diff': await busy(b, () => openDiff(o.p, o.base)); return;
 
     case 'accept': case 'sendback': return review(a === 'accept', o, b);
     case 'returnreview': return writeCard(o.p, b, async () => {
@@ -949,14 +1089,35 @@ async function act(a, o, b) {
     case 'projmenu': {
       const card = S().cards.get(o.p);
       if (!card) return;
+      const deploying = card.settings?.deploy_button && B.deployRunning(card);
       openSheet(sheetMenu(esc(base(card.name)), esc(card.path ?? ''), [
+        card.settings?.commit_button && ['commitall', 'Commit all', { p: card.id }],
+        card.settings?.deploy_button && !deploying && ['deploy', 'Deploy', { p: card.id }],
+        deploying && ['viewdeploy', 'Deploying… open its terminal', { p: card.id }, 'primary'],
+        deploying && ['abortdeploy', 'Abort the deploy', { p: card.id }, 'danger'],
         ['board', 'Full board (phases, drag, history)', { p: card.id }],
-        ['ctx', 'Project menu (settings, colour, commit, deploy…)', { p: card.id }],
+        ['ctx', 'Project menu (settings, colour, hide…)', { p: card.id }],
         ['refresh', 'Reload plan', { p: card.id }],
       ]));
       return;
     }
     case 'board': closeSheet(); B.openBoard(o.p); return;
+    case 'commitall': case 'deploy': {
+      const card = S().cards.get(o.p);
+      const deploy = a === 'deploy';
+      closeSheet();
+      if (!card || (deploy && B.deployRunning(card))) return;
+      if (deploy && !confirm(`Commit the uncommitted work and deploy ${card.name}?`)) return;
+      await busy(b, () => B.skill(card, deploy));
+      redraw();
+      return;
+    }
+    case 'viewdeploy': case 'abortdeploy': {
+      const card = S().cards.get(o.p);
+      closeSheet();
+      if (card) await (a === 'viewdeploy' ? B.viewDeploy(card) : B.abortDeploy(card));
+      return;
+    }
     case 'ctx': closeSheet(); B.projectMenu(o.p); return;
     case 'refresh': closeSheet(); await loadDetail(o.p, true); redraw(); return;
     case 'newproject': B.newProject(); return;

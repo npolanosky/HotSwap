@@ -40,7 +40,7 @@ export function groups(list, items) {
   return [...order, ...rest].filter((k) => by.has(k)).map((k) => ({ key: k, title: k === '' ? 'Project' : k === 'logo' ? 'Logo pictures (Project settings › Logo)' : (items.find((i) => i.key === k)?.title ?? k), list: by.get(k) }));
 }
 
-function lightbox(a, pv) {
+export function lightbox(a, pv) {
   const dlg = document.createElement('dialog');
   dlg.className = 'prefdlg assetbox';
   dlg.innerHTML = `<form method="dialog"><h3>${esc(a.name)} <span class="dim small">${human(a.size)}</span></h3>

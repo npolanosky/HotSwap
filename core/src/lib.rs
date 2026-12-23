@@ -14,6 +14,7 @@ pub mod cli;
 pub mod codex;
 pub mod create;
 pub mod deps;
+pub mod diagrams;
 pub mod directory;
 pub mod inbox;
 pub mod integrations;

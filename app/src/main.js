@@ -26,6 +26,7 @@ import { MOBILE_QUERY, wantMobile, renderMobileList, decorateKanban, setMobileBa
 import { initPhone, setPhone } from './phone.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
 import { mountAssets } from './assets.js';
+import { mountDiagrams, agentBrief } from './diagrams.js';
 import { logoImage, mountLogo } from './logo.js';
 import { mountCardAttach } from './cardattach.js';
 import { mcpSettingsHtml, wireMcpSettings, mountMcpProject } from './mcp.js';
@@ -93,7 +94,7 @@ const state = {
   modalMore: false,     // D120: "More results": any word counts, not all
   msel: new Set(),      // kanban cards picked together (D123): item keys
   mselProject: null,    // the project those keys belong to
-  modalTab: 'board',    // kanban window tab: board | history | assets | agents
+  modalTab: 'board',    // kanban window tab: board | diagrams | history | assets | agents
   ownerAdding: false,   // D137: the add form on the For you board
   ownerAddDraft: '',
   drafts: JSON.parse(localStorage.getItem('hotswap.drafts') ?? '{}'), // unsent messages per session
@@ -372,6 +373,9 @@ async function loadDetail(quiet = false, onlyChangedRecords = false) {
     if (quiet && sameLinks && JSON.stringify(detail) === JSON.stringify(state.detail)) return;
     if (links !== null) state.links = links;
     state.detail = detail;
+    // Background refresh while someone is working in the diagram editor would replace the
+    // focused input. Keep the draft on screen; the refreshed detail is still in state.
+    if (quiet && state.modalTab === 'diagrams' && document.activeElement?.closest?.('#modalDiagrams')) return;
     renderAll();
   } finally {
     if (detailRead === request) detailRead = null;
@@ -456,7 +460,7 @@ const projectViews = () => {
 };
 function restoreProjectView(card) {
   const saved = card ? projectViews()[card.id] : null;
-  state.modalTab = ['board', 'history', 'assets', 'agents'].includes(saved?.tab) ? saved.tab : 'board';
+  state.modalTab = ['board', 'diagrams', 'history', 'assets', 'agents'].includes(saved?.tab) ? saved.tab : 'board';
   state.phaseFilter = typeof saved?.phase === 'string' ? saved.phase : 'active';
 }
 function saveProjectView() {
@@ -1476,6 +1480,7 @@ function renderModalNow() {
       ${titleRow(card)}
       <nav class="ltabs mtabs">
         <button data-mtab="board" class="${state.modalTab === 'board' ? 'on' : ''}">Board</button>
+        <button data-mtab="diagrams" class="${state.modalTab === 'diagrams' ? 'on' : ''}" title="Mermaid charts and system block diagrams">Diagrams</button>
         <button data-mtab="history" class="${state.modalTab === 'history' ? 'on' : ''}">History</button>
         <button data-mtab="assets" class="${state.modalTab === 'assets' ? 'on' : ''}" title="Files and images attached to cards, for reference">Assets</button>
         <button data-mtab="agents" id="modalAgentsTab" class="${state.modalTab === 'agents' ? 'on' : ''}">Terminal</button>
@@ -1500,7 +1505,7 @@ function renderModalNow() {
       ${r && filter !== 'archived' ? (ownerBoard
         ? `<div class="kanban ownerboard">${ownerHits.map(ownerCol).join('')}</div>`
         : (all.length || owners.length || unlinked.length ? `<div class="kanban">${COLUMNS.map(col).join('')}</div>` : '')) : ''}
-    </div>` : state.modalTab === 'agents' ? '<div id="modalAgents"></div>' : state.modalTab === 'assets' ? '<div id="modalAssets" class="massets"></div>' : `<div class="mhist">
+    </div>` : state.modalTab === 'agents' ? '<div id="modalAgents"></div>' : state.modalTab === 'assets' ? '<div id="modalAssets" class="massets"></div>' : state.modalTab === 'diagrams' ? '<div id="modalDiagrams" class="mdiagrams"></div>' : `<div class="mhist">
       <section>
         <h3>Plan log ${r?.log_source ? `<span class="dim">${esc(r.log_source)}</span>` : ''}</h3>
         ${logList(r, card, 30)}
@@ -1539,6 +1544,14 @@ function renderModalNow() {
 
   renderModalAgents();
   if (state.modalTab === 'assets') mountAssets($('#modalAssets'), card, all.map((i) => ({ key: itemKey(i), title: `${i.id} ${i.title}` })), { toast, guard });
+  if (state.modalTab === 'diagrams') mountDiagrams($('#modalDiagrams'), card, {
+    api, toast, guard,
+    updateWithAgent: (diagram) => {
+      const agent = card.settings?.agent || startPick().agent || 'claude';
+      return api.startSide({ project_id: card.id, agent, mode: modeFor(agent), objective: agentBrief(diagram) });
+    },
+    onSaved: () => loadDetail(true),
+  });
   if (state.focusKey && !state.adding && !state.editing) m.querySelector(`li[data-key="${CSS.escape(state.focusKey)}"]`)?.focus();
   wireCardEdit(m);
   syncSelection(m, card, locked);
@@ -5758,6 +5771,8 @@ initPhone({
   promoteRun, focusRun, resetReview, reviewTarget, toLead: (pid) => toLead({ project_id: pid }),
   openSettings: () => openSettings(), newProject: (sandbox = null) => openNewProject(null, null, sandbox), openPane: openSessionPane, openScheduler: scheduler.open,
   openBoard: (id) => { phonePick(id); openModal(); },
+  // Commit all and Deploy (D41), and the running deploy's terminal and abort (G8).
+  skill: (card, deploy) => launchSkill(card, deploy), deployRunning, viewDeploy, abortDeploy,
   projectMenu: (id) => { const c = state.cards.get(id); if (c) openContext([c], innerWidth / 2, innerHeight); },
   editItemPref: (id, item) => { phonePick(id); editItemPref(item); },
   /** Dock `ref` and start it, as the console's Start does (`existing`: an offer's answer). */

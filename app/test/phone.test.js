@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { agentList, inbox, projectColumns, hotProjects, projectList, statusWord, since } from '../src/phonemodel.js';
+import { agentList, inbox, projectColumns, hotProjects, projectList, statusWord, since, findCards } from '../src/phonemodel.js';
 
 const card = (id, name, o = {}) => [id, { id, name, open_items: 1, last_active: 0, ...o }];
 const cards = new Map([card('p', 'Proj', { last_active: 50 }), card('q', 'Other', { last_active: 100 }), card('g', 'Group', { is_group: true })]);
@@ -93,4 +93,21 @@ test('H16 handedOff: an idle session of a card in Review or Done is not a stray'
   assert.equal(handedOff(s('Hot Swap: D1 thing', 'busy'), items), false);
   assert.equal(handedOff(s('Hot Swap: myproject'), items), false); // deploy or side task
   assert.equal(handedOff(s(undefined), items), false);
+});
+
+test('the inbox puts permission prompts first and orders to-dos by their status', () => {
+  const sessions = [sess('1', 'blocked', { needs: 'a question in the terminal' }), sess('2', 'blocked', { needs: 'permission to run Bash' })];
+  const details = new Map([['p', { records: { items: [] }, owner_todos: [
+    { id: 'w', status: 'waiting' }, { id: 't' }, { id: 'x', done: true }, { id: 'd', status: 'doing' }, { id: 'f', status: 'done' },
+  ] }]]);
+  const box = inbox({ sessions, questions: [], console: empty, cards, details });
+  assert.deepEqual(box.waiting.map((w) => w.s.session_id), ['2', '1']);
+  assert.deepEqual(box.todos.map((x) => x.todo.id), ['d', 't', 'w']);
+});
+
+test('card search looks at a card and its history', () => {
+  const detail = { records: { items: [item('A', 'Done'), item('B', 'Ready'), item('C', 'Ready'), item('D', 'Ready')] },
+    history: [{ item_id: 'plan/PLAN.md#A', tried: 'rewrote the websocket' }] };
+  assert.equal(findCards(detail, 'websocket').hits[0].id, 'A');
+  assert.equal(findCards(detail, 'zzzz').hits.length, 0);
 });

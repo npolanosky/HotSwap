@@ -1,5 +1,42 @@
 # Progress
 
+## 2026-12-23 J10 SubQ restart and Architect follow-ups
+
+- K1's original SubQ run started before J7 and still showed the duplicate `functions.exec` error. Closed the verified K1 pane through the board API and requeued the same card with its preferences intact. The Scheduler started a fresh Savant run on the installed J7 release. Its live Codex transcript recorded tool calls and results, and the worker checked in with its scope.
+- The Architect was already an interactive Codex process. Its SubQ session wrote its own rollout, and Hot Swap treated every such process as `codex exec`. Hot Swap now identifies interactive sessions from the launch command and rollout metadata, and delivers follow-ups to the verified idle Codex pane in tmux. App-server sessions still use Codex's queue.
+- Verified with Codex 0.179.0, an isolated Hot Swap server and a mock SubQ Responses endpoint. The Architect returned its greeting and received two follow-ups in the same conversation, including a multiline message. A genuine `codex exec` rejected chat, and `codex exec resume` remained non-interactive when resuming an interactive rollout. The web build and 175 Rust tests passed with one ignored.
+- Failed attempts: the default sandbox blocked direct tmux access, so the live checks used approved access. The parallel Rust suite hit an executable-file race in a logo fixture and passed on the serial rerun. The first resume fixture exposed that Codex retains the original rollout source across invocations, so detection now checks the current subcommand first.
+
+### Handoff
+
+- K1 is running live. The Architect fix is local and uncommitted. The owner to-do tracks publishing and installing the fix and confirming a live Savant Architect follow-up.
+
+## 2026-12-23 J9 Additional Ollama permissions
+
+- The card's screenshot: the local agent asked "Allow run" for `ls -l … 2>&1 | head -3; readlink -f … 2>/dev/null; systemctl --user is-active … 2>&1`, then, after the owner answered `a` (always), the loop watchdog stopped the run with "many tool calls in a row changed no file, even after a warning".
+- Causes, both in `core/src/local_agent.rs`: (1) `read_only()` treated any `>` as a write, so `2>&1` and `2>/dev/null` (harmless stream handling) forced a prompt, and `systemctl` was never read-only, so `systemctl --user is-active` prompted too; (2) the watchdog's stall counter counted every call that changed no file, so a deploy-style pass of new reads and checks (no edits yet) hit the 12-call stall limit twice and stopped.
+- Fix: `read_only()` first drops `&>/dev/null`, `2>/dev/null`, `>/dev/null`, `2>&1` and `1>&2`; `systemctl` is read-only for `is-active`, `is-enabled`, `is-failed`, `status`, `show`, `cat`, `list-units`, `list-unit-files`; `readlink`, `realpath`, `basename`, `dirname`, `date`, `df`, `du`, `ps`, `whoami`, `uname` are read-only. The watchdog counts a call as progress when it has not been made since the last file change; only repeats of an earlier call since the last change count toward the stall limit. Cycle and repeated-reply detection and the same-call guard are unchanged.
+- Checked: `cargo test -p hotswap-core local_agent` passes (12 tests, 1 new watchdog test; `classifies_commands` extended with the screenshot's command, `2>b.txt`, `&>` and `systemctl restart` cases). Full core run: 167 pass, 1 fails: `logo::tests::codex_falls_back_to_its_image_folder` (logo.rs is untouched; not checked against the base commit, so not confirmed pre-existing).
+- Not checked: a live Ollama run with a real model (the stall and prompt behaviour is tested only through the unit functions); the web server and front end were not rebuilt.
+- Trade-off: a model that keeps reading new files without editing now runs until the 150-step cap instead of stopping after 12 quiet turns. Repeats, cycles and repeated replies still stop it early.
+- Not committed.
+
+### Handoff
+
+- Ready for review: `core/src/local_agent.rs` only, uncommitted. Needs a live `hotswap agent` run on the dev fixture (port 8659) with a deploy-style prompt to confirm no prompt on the screenshot commands and no watchdog stop on reads.
+
+## 2026-12-23 F5 Phone UI catch-up with recent features
+
+- The phone app (`app/src/phone.js`, `phonemodel.js`, `phone.css`) now has: your to-dos with add, edit, delete and To do/Doing/Waiting/Done (D137, G9); card and history search (D120); card history and attached files with the viewer (D121, D136); code changes on a review (D131); concern flags on card rows and the card sheet (D134); permission prompts first in the Inbox (D132); Commit all, Deploy, and the running deploy's terminal/abort in the project ⋯ menu (D41, G8). Small hooks in `main.js` (bridge) and `assets.js` (export). README phone section updated.
+- Checked: 121 front-end tests (2 new), Vite build, and headless Chromium at 390x844 on an isolated fixture: add/move/edit/tick/delete a to-do, Inbox shows it, attach and open a markdown file, open a diff, search keeps focus, no horizontal overflow; the ⋯ menu lists Commit all and Deploy.
+- Failed attempts: an attached file didn't show on a card opened right after the Inbox had cached the list (fixed: opening a card re-reads). The first browser script waited for the wrong markup and matched an old toast in place of the diff dialog. `hotswap claim` needs `hotswap chat claim`.
+- Not checked: Commit all / Deploy were not pressed (they start real agents); no physical phone.
+- **Release concern:** a side-task deploy published `0.7.5+20261223222657.ffb42cd` from the working tree while F5 was being edited. It contains an earlier, then-untested F5 front end despite having no `-dirty` mark: files can lag up to 20 s on a card, Code changes shows on non-git projects (errors), and there is no Commit all / Deploy in the phone menu.
+
+### Handoff
+
+- Ready for F5 review. Uncommitted. Commit and publish again to get the finished F5 (rather than relying on the ffb42cd build).
+
 ## 2026-12-23 F3 Auto switch to mobile view when the window is too small
 
 - The phone layout now switches on at a 900 px window width and back off above it, in a browser, an installed PWA or the desktop app. The desktop app's minimum width was 900 px while the phone breakpoint was 820 px, so its window could never be small enough; it is now 360 px. The breakpoint and the media query are one exported constant (`MOBILE_MAX_WIDTH`, `MOBILE_QUERY` in `app/src/mobile.js`), and `main.js` reacts to both the media query change and a window resize fallback so a webview that misses the change event still switches.

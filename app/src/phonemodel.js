@@ -2,6 +2,8 @@
 // can be tested in node (app/test/phone.test.js). Inputs are the shapes main.js keeps in
 // `state`: console { active, queue, also }, sessions, questions, cards, and per-project details.
 import { projectWaits } from './decisions.js';
+import { ownerStatus } from './ownerboard.js';
+import { search, cardText } from './cardsearch.js';
 
 export const itemKey = (i) => `${i.source}#${i.id}`;
 export const sameRef = (a, b) => !!a && !!b && a.project_id === b.project_id && (a.item_id ?? null) === (b.item_id ?? null);
@@ -108,19 +110,25 @@ export function projectColumns(card, detail, ctx) {
   return out;
 }
 
+export const isPermission = (s) => /permission|approval/i.test(s.needs ?? '');
+
+/** D120 on the phone: the project's cards matching `query` (their text and history), best first. */
+export const findCards = (detail, query, more = false) => search(detail?.records?.items ?? [], (i) => cardText(i, itemKey(i), detail.history), query, more);
+
 /** Everything waiting on you, across projects:
  *  - questions: `hotswap ask` questions, unanswered;
  *  - waiting: sessions waiting on you (a permission prompt, a question in the terminal) that no
- *    question above already covers;
+ *    question above already covers, permission prompts first (D132);
  *  - reviews: runs and Review items to accept or send back (`kind` run: the active slot, also:
  *    a run beside it, item: a plan item in Review with no run in the console);
  *  - stalled: started runs whose agent went idle without a handoff;
- *  - todos: owner to-dos not ticked. */
+ *  - todos: owner to-dos not done, the ones being done first and the waiting ones last. */
 export function inbox({ sessions, questions, console: con, cards, details, review }) {
   const asked = new Set(questions.map((q) => q.session_id).filter(Boolean));
   const live = sessions.filter((s) => s.status !== 'stale');
   const bySession = (r) => (r.run.pane ? live.find((s) => s.pane?.id === r.run.pane) : null) ?? null;
   const waiting = live.filter((s) => s.status === 'blocked' && !asked.has(s.session_id))
+    .sort((a, b) => isPermission(b) - isPermission(a))
     .map((s) => ({ s, run: runOf(s, con), card: cards.get(runOf(s, con)?.project_id) ?? [...cards.values()].find((c) => c.name === workingIn(s)) ?? null }));
 
   const reviews = [];
@@ -153,8 +161,10 @@ export function inbox({ sessions, questions, console: con, cards, details, revie
 
   const todos = [];
   for (const [pid, d] of details) {
-    for (const t of d?.owner_todos ?? []) if (!t.done && cards.has(pid)) todos.push({ card: cards.get(pid), todo: t });
+    for (const t of d?.owner_todos ?? []) if (ownerStatus(t) !== 'done' && cards.has(pid)) todos.push({ card: cards.get(pid), todo: t });
   }
+  const rank = { doing: 0, todo: 1, waiting: 2 };
+  todos.sort((x, y) => rank[ownerStatus(x.todo)] - rank[ownerStatus(y.todo)]);
   return { questions, waiting, reviews, stalled, todos, count: questions.length + waiting.length + reviews.length };
 }
 

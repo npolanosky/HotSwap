@@ -258,6 +258,8 @@ Done when:
 - [x] J6 Ollama permissions
 - [x] J7 SubQ errors when running via Codex
 - [x] J8 Copying text from terminals does not work
+- [x] J9 Additional Ollama Permissions issue
+- [x] J10 Issue not resolved
 
 ## Mermaid chart/system block diagram tab
 

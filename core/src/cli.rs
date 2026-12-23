@@ -11,6 +11,12 @@ const USAGE: &str = "hotswap: post back to Hot Swap (the user's project board)
 
   hotswap todo add TEXT [--item ID | --phase NAME]    nonblocking task for the owner
   hotswap todo list
+  hotswap diagram list | show ID | remove ID
+  hotswap diagram add TITLE [--kind mermaid|block] [--source FILE]
+  hotswap diagram set ID [--title TITLE] [--source FILE] [--kind mermaid|block]
+      [--description TEXT] [--tags a,b] [--color #rrggbb] [--auto-todo on|off]
+      Read or update a project diagram. Mermaid source is authoritative; saving an edit
+      automatically creates or refreshes a to-do for each added or changed node.
   hotswap supervisor --help                         project tasks and Scheduler queue
   hotswap chat [read|watch|info]
       Current project claims and recent messages, live updates or local IRC connection details.
@@ -66,7 +72,7 @@ pub fn run_if_command() {
     if cmd == "agent" {
         exit(crate::local_agent::main(&std::env::args().skip(2).collect::<Vec<_>>()));
     }
-    if ["log", "ask", "questions", "todo", "chat", "squad", "link", "links", "supervisor", "--help", "help"].contains(&cmd.as_str()) {
+    if ["log", "ask", "questions", "todo", "diagram", "chat", "squad", "link", "links", "supervisor", "--help", "help"].contains(&cmd.as_str()) {
         main();
         exit(0);
     }
@@ -82,7 +88,7 @@ fn main() {
             Some(k) if ["here", "wait", "remove"].contains(&k) => {
                 flags.insert(k.to_string(), String::from("1"));
             }
-            Some(k) if ["tried", "outcome", "next", "danger", "conflict", "recommend", "item", "link", "project", "actor", "worker", "model", "file", "base", "job", "kind", "note", "lines", "phase", "detail"].contains(&k) => {
+            Some(k) if ["tried", "outcome", "next", "danger", "conflict", "recommend", "item", "link", "project", "actor", "worker", "model", "file", "base", "job", "kind", "note", "lines", "phase", "detail", "source", "title", "tags", "color", "auto-todo"].contains(&k) => {
                 let v = args.next().unwrap_or_else(|| die(&format!("--{k} needs a value")));
                 flags.insert(k.to_string(), v);
             }
@@ -90,7 +96,7 @@ fn main() {
             None => words.push(a),
         }
     }
-    if !["log", "ask", "questions", "todo", "chat", "squad", "link", "links", "supervisor"].contains(&cmd.as_str()) {
+    if !["log", "ask", "questions", "todo", "diagram", "chat", "squad", "link", "links", "supervisor"].contains(&cmd.as_str()) {
         return println!("{USAGE}");
     }
     let get = |k: &str| flags.get(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
@@ -143,6 +149,13 @@ fn main() {
             Ok(msg) => println!("{msg}"),
             Err(e) => die(&e.to_string()),
         };
+    }
+    if cmd == "diagram" {
+        match diagram(store.dir(), &id, &root.join(&name), &words, &get) {
+            Ok(msg) => println!("{msg}"),
+            Err(e) => die(&e.to_string()),
+        }
+        return;
     }
     if cmd == "link" || cmd == "links" {
         let current = running(&store, &id).and_then(|a| a.item_id.clone());
@@ -210,6 +223,72 @@ fn main() {
     match done {
         Ok(msg) => println!("{msg}"),
         Err(e) => die(&e.to_string()),
+    }
+}
+
+/// `hotswap diagram ...`: read or update a project's Mermaid/block diagram from an agent.
+fn diagram(
+    data: &std::path::Path,
+    project_id: &str,
+    project_dir: &std::path::Path,
+    words: &[String],
+    get: &dyn Fn(&str) -> Option<String>,
+) -> std::io::Result<String> {
+    use crate::diagrams::{self, DiagramEdit};
+    let sub = words.first().map(String::as_str).unwrap_or("list");
+    let source = || -> std::io::Result<Option<String>> {
+        get("source").map(|p| diagrams::read_source_file(&p)).transpose()
+    };
+    let tags = || get("tags").map(|t| t.split(',').map(String::from).collect::<Vec<_>>());
+    match sub {
+        "list" => {
+            let diagrams = diagrams::list(data, project_id)?;
+            Ok(if diagrams.is_empty() {
+                format!("No diagrams in {}.", project_dir.display())
+            } else {
+                diagrams.iter().map(diagrams::summary).collect::<Vec<_>>().join("\n")
+            })
+        }
+        "show" => {
+            let id = words.get(1).ok_or_else(|| std::io::Error::other("use: hotswap diagram show ID"))?;
+            let d = diagrams::list(data, project_id)?.into_iter().find(|d| &d.id == id)
+                .ok_or_else(|| std::io::Error::other("unknown diagram"))?;
+            Ok(d.source)
+        }
+        "add" => {
+            let title = get("title").or_else(|| words.get(1..).map(|w| w.join(" "))).filter(|t| !t.is_empty())
+                .ok_or_else(|| std::io::Error::other("give the diagram a title: hotswap diagram add TITLE"))?;
+            let kind = get("kind").unwrap_or_else(|| "mermaid".into());
+            let src = source()?.unwrap_or_else(|| if kind.eq_ignore_ascii_case("block") { diagrams::DEFAULT_BLOCK.into() } else { diagrams::DEFAULT_MERMAID.into() });
+            let records = crate::records::read(project_dir);
+            let saved = diagrams::save(data, project_id, &records, DiagramEdit {
+                title: Some(title), kind: Some(kind), source: Some(src),
+                description: get("description"), tags: tags(), color: get("color"),
+                auto_todo: get("auto-todo").map(|v| !matches!(v.to_ascii_lowercase().as_str(), "off" | "false" | "no" | "0")),
+                ..Default::default()
+            })?;
+            Ok(format!("Added diagram {}: {}", saved.diagram.id, saved.diagram.title))
+        }
+        "set" => {
+            let id = words.get(1).ok_or_else(|| std::io::Error::other("use: hotswap diagram set ID [options]"))?.clone();
+            let auto_todo = get("auto-todo").map(|v| !matches!(v.to_ascii_lowercase().as_str(), "off" | "false" | "no" | "0"));
+            let records = crate::records::read(project_dir);
+            let saved = diagrams::save(data, project_id, &records, DiagramEdit {
+                id: Some(id), title: get("title"), kind: get("kind"), source: source()?,
+                description: get("description"), tags: tags(), color: get("color"), auto_todo,
+            })?;
+            Ok(format!(
+                "Saved diagram {}: {} ({} to-do{} created, {} updated)",
+                saved.diagram.id, saved.diagram.title, saved.created,
+                if saved.created == 1 { "" } else { "s" }, saved.updated
+            ))
+        }
+        "remove" => {
+            let id = words.get(1).ok_or_else(|| std::io::Error::other("use: hotswap diagram remove ID"))?;
+            diagrams::remove(data, project_id, id)?;
+            Ok(format!("Removed diagram {id}"))
+        }
+        _ => Err(std::io::Error::other(format!("unknown diagram command {sub}\n\n{USAGE}"))),
     }
 }
 

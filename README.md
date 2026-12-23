@@ -17,6 +17,7 @@ Hot Swap stores its data on the machine running the desktop app or web server. Y
 ## Phone layout
 
 - **Inbox** shows questions, permission prompts, reviews, and your to-dos.
+- A project’s screen searches cards and history, and adds, edits, moves and deletes your own to-dos. A card shows its history and attached files; a review also shows the code changes. The project’s ⋯ menu has **Commit all** and **Deploy** when they are turned on.
 - **Agents** opens each session’s chat and interactive terminal.
 - **Tasks** shows running and queued work, projects, and their cards. Select a phase when adding a card. Tap a card and choose **Edit card** to make changes where editing is available.
 - The phone layout opens automatically when the window is 900 px wide or narrower. **More** opens service details and settings. Choose **Desktop layout** to keep the 3D board in a small window. Add `?m=1` to the URL to return to the phone layout.
