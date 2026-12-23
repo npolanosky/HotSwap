@@ -1,5 +1,10 @@
 # Progress
 
+## 2026-12-23 Deploy 0.7.5+20261223215452.3e2a4f3
+
+- Committed the uncommitted D134 (concern flags) and D136 (viewer) work as `3e2a4f3` after 109 JS tests and core+web Rust tests passed, then ran `tools/web/publish.sh --note "D134 concern flags, D136 viewer"`. Release `0.7.5+20261223215452.3e2a4f3` is in latest.json and the releases folder; auto-update is on so the server installs it within ~10 s. The `/api/_server` endpoints need a sign-in, so the running server's installed version was not read back; check Settings › About › Server. Nothing pushed.
+- Handoff: tree is clean at `3e2a4f3`; previous release `0.7.5+20261223212447.9b7c3a5` remains for rollback via Settings › About › Server.
+
 ## 2026-12-23 D134 Warnings on a handoff
 
 - `hotswap log` takes `--danger`, `--conflict` and `--recommend "why"`; they are stored on the history entry (`concerns`, old entries still read). The run prompt and the hotswap skill tell agents to use them.
