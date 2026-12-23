@@ -3,11 +3,11 @@
 //! (a websocket on a Unix socket, read-only calls). It keeps closed sessions loaded, so one
 //! counts as live only if it's working or a `codex` process is open on it. Runs that bypass
 //! the server (`codex exec`, `--no-daemon`) are found by the session log they hold open.
-//! Messages go through `codex queue`.
+//! Daemon-backed clients use `codex queue`, while standalone TUIs take messages in tmux.
 
 use serde_json::{json, Value};
 use std::fs;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -275,6 +275,7 @@ pub fn parse_feed(text: &str, keep: usize, root: Option<&Path>) -> Tail {
 fn session(root: &Path, id: &str, cwd: PathBuf, kind: &str, status: &str) -> Session {
     Session {
         agent: "codex",
+        codex_standalone: false,
         ollama: false,
         model_provider: None,
         id: id.chars().skip(id.len().saturating_sub(8)).collect(),
@@ -318,6 +319,31 @@ fn add_log(s: &mut Session, log: &Path, keep: usize, root: &Path) -> bool {
 
 fn subq_client(args: &[String]) -> bool {
     args.iter().any(|arg| arg == "model_provider=\"subq\"")
+}
+
+fn standalone_tui(args: &[String], log: &Path) -> bool {
+    // Resuming a rollout preserves its original source. The current subcommand wins.
+    let mut args = args.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "exec" | "e" => return false,
+            "resume" | "fork" => return true,
+            "-c" | "--config" | "--enable" | "--disable" | "--remote" | "--remote-auth-token-env"
+            | "--env" | "-i" | "--image" | "-m" | "--model" | "--local-provider" | "-p"
+            | "--profile" | "-s" | "--sandbox" | "-C" | "--cd" | "--add-dir" | "-a"
+            | "--ask-for-approval" => { args.next(); }
+            arg if arg.starts_with('-') && arg != "--" => {}
+            _ => break,
+        }
+    }
+    let Ok(file) = fs::File::open(log) else { return false };
+    let mut first = String::new();
+    if BufReader::new(file).take(MAX_MESSAGE).read_line(&mut first).is_err() {
+        return false;
+    }
+    serde_json::from_str::<Value>(&first).is_ok_and(|meta| {
+        meta["type"] == "session_meta" && meta["payload"]["source"] == "cli"
+    })
 }
 
 /// Which process has each thread open: by id, then launch prompt, else by folder (newest
@@ -400,7 +426,10 @@ pub fn list(root: &Path, feed_lines: usize) -> Vec<Session> {
             if keys.iter().any(|(k, _)| k == id) {
                 continue;
             }
-            let mut s = session(root, id, c.cwd.clone(), "exec", "idle");
+            let interactive = standalone_tui(&c.args, log);
+            let kind = if interactive { "interactive" } else { "exec" };
+            let mut s = session(root, id, c.cwd.clone(), kind, "idle");
+            s.codex_standalone = interactive;
             s.pid = Some(c.pid);
             s.model_provider = subq_client(&c.args).then_some("subq");
             if add_log(&mut s, log, feed_lines, root) {
@@ -433,11 +462,26 @@ pub fn has_thread(thread_id: &str) -> bool {
     false
 }
 
-/// Queue a message for a session; Codex delivers it (right away if the session is idle).
-pub fn queue(thread_id: &str, text: &str) -> io::Result<()> {
+/// Send to a live standalone TUI, or let the daemon queue the message for its thread.
+pub fn send(session: Option<&Session>, thread_id: &str, text: &str) -> io::Result<&'static str> {
+    if let Some(s) = session {
+        if s.kind == "exec" {
+            return Err(io::Error::other("a `codex exec` run can't take messages; it ends on its own"));
+        }
+        if s.codex_standalone {
+            let (Some(pane), Some(pid)) = (&s.pane, s.pid) else {
+                return Err(io::Error::other("Open this Codex session in Hot Swap's terminal to send a message."));
+            };
+            if s.status != "idle" {
+                return Err(io::Error::other("Wait for the Codex prompt or respond in its terminal."));
+            }
+            crate::sessions::type_into_codex(&pane.id, pid, text)?;
+            return Ok("tmux");
+        }
+    }
     let out = Command::new("codex").args(["queue", "--thread", thread_id, "--message", &format!("[Hot Swap] {text}")]).output()?;
     if out.status.success() {
-        Ok(())
+        Ok(if session.is_some() { "queue" } else { "queue-closed" })
     } else {
         Err(io::Error::other(format!("codex queue: {}", String::from_utf8_lossy(&out.stderr).trim())))
     }
@@ -446,6 +490,24 @@ pub fn queue(thread_id: &str, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_rollouts_distinguish_tui_from_exec() {
+        let path = std::env::temp_dir().join(format!("hotswap-rollout-{}", uuid::Uuid::new_v4()));
+        for (first, interactive) in [
+            (r#"{"type":"session_meta","payload":{"source":"cli"}}"#, true),
+            (r#"{"type":"session_meta","payload":{"source":"exec"}}"#, false),
+            (r#"{"type":"session_meta","payload":{}}"#, false),
+        ] {
+            fs::write(&path, format!("{first}\n{{}}")).unwrap();
+            assert_eq!(standalone_tui(&[], &path), interactive);
+            let exec = ["-c", "test=true", "--model", "m", "e", "resume", "id"].map(str::to_owned);
+            let resume = ["--profile", "exec", "resume", "id"].map(str::to_owned);
+            assert!(!standalone_tui(&exec, &path));
+            assert!(standalone_tui(&resume, &path));
+        }
+        fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn context_from_the_newest_token_count() {

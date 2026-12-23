@@ -343,6 +343,7 @@ mod tests {
 
     fn session(id: &str, status: &str, pane: Option<&str>, updated: &str) -> Session {
         Session {
+            codex_standalone: false,
             agent: "claude", ollama: false, model_provider: None, id: id.into(), session_id: format!("sid-{id}"), kind: "interactive".into(), name: None,
             status: status.into(), cwd: "/x".into(), project: Some("p".into()), working_in: None, touched: vec![],
             started_at: Some(1_000_000), pid: None,

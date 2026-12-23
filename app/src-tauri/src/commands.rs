@@ -122,6 +122,32 @@ fn remove_owner_todo(app: State<'_, App>, id: String, todo: String) -> Res<()> {
     hotswap_core::owner::remove(store.dir(), &id, &todo).map_err(err)
 }
 
+#[tauri::command]
+fn diagrams(app: State<'_, App>, project_id: String) -> Res<Vec<hotswap_core::diagrams::Diagram>> {
+    let store = app.store.lock().map_err(err)?;
+    store.by_id(&project_id).ok_or("unknown project")?;
+    hotswap_core::diagrams::list(store.dir(), &project_id).map_err(err)
+}
+
+#[tauri::command]
+fn save_diagram(
+    app: State<'_, App>,
+    project_id: String,
+    diagram: hotswap_core::diagrams::DiagramEdit,
+) -> Res<hotswap_core::diagrams::SaveReply> {
+    let store = app.store.lock().map_err(err)?;
+    let (name, _) = store.by_id(&project_id).ok_or("unknown project")?;
+    let records = records::read(&app.root.join(name));
+    hotswap_core::diagrams::save(store.dir(), &project_id, &records, diagram).map_err(err)
+}
+
+#[tauri::command]
+fn remove_diagram(app: State<'_, App>, project_id: String, diagram_id: String) -> Res<()> {
+    let store = app.store.lock().map_err(err)?;
+    store.by_id(&project_id).ok_or("unknown project")?;
+    hotswap_core::diagrams::remove(store.dir(), &project_id, &diagram_id).map_err(err)
+}
+
 /// Change one project's meta and save.
 fn edit(app: &State<'_, App>, id: &str, f: impl FnOnce(&mut hotswap_core::ProjectMeta)) -> Res<()> {
     let mut store = app.store.lock().map_err(err)?;
@@ -676,13 +702,8 @@ fn deliver_checked(root: &std::path::Path, data: &std::path::Path, session_id: &
         None => agent == "codex" || (agent == "subq" && hotswap_core::start::Agent::Subq.harness() == "codex") || codex::has_thread(session_id),
     };
     if is_codex {
-        if session.as_ref().is_some_and(|s| s.kind == "exec") {
-            return Err("a `codex exec` run can't take messages; it ends on its own".into());
-        }
         let message = inbox::compose(text).map_err(err)?;
-        codex::queue(session_id, &message.text).map_err(err)?;
-        // Codex holds the message until that session is open again.
-        let via = if session.is_some() { "queue" } else { "queue-closed" };
+        let via = codex::send(session.as_ref(), session_id, &message.text).map_err(err)?;
         inbox::log_delivered(data, session_id, &message, via).map_err(err)?;
         return Ok(Sent { via, message });
     }

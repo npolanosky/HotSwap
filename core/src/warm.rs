@@ -115,6 +115,7 @@ mod tests {
 
     fn session(pane: &str, started: i64, context: Option<u64>) -> Session {
         Session {
+            codex_standalone: false,
             agent: "claude", ollama: false, model_provider: None, id: pane.into(), session_id: format!("sid{pane}"), kind: "interactive".into(),
             name: Some("Hot Swap: p".into()), status: "idle".into(), cwd: "/x".into(), project: Some("p".into()), working_in: None,
             touched: vec![], started_at: Some(started * 1000), pid: None,

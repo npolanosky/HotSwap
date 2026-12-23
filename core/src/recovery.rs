@@ -58,10 +58,7 @@ fn deliver(data: &Path, s: &Session, item: &str) -> io::Result<()> {
     let text = format!("{NUDGE} Use the CLI path from your launch prompt and include --item {item} on log and ask.");
     let msg = inbox::compose(&text)?;
     let via = match s.agent {
-        "codex" => {
-            crate::codex::queue(&s.session_id, &text)?;
-            "queue"
-        }
+        "codex" => crate::codex::send(Some(s), &s.session_id, &text)?,
         "claude" | "ollama" => {
             let pane = s
                 .pane

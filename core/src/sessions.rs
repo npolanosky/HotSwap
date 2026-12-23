@@ -48,6 +48,9 @@ pub struct FeedLine {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Session {
     pub agent: &'static str,
+    /// Codex TUI that owns its rollout instead of using the shared app-server.
+    #[serde(skip)]
+    pub(crate) codex_standalone: bool,
     /// Driven by a local Ollama model (through Claude Code or Codex): `agent` stays the program.
     pub ollama: bool,
     /// Custom provider when launched through Codex.
@@ -455,6 +458,7 @@ pub fn parse_agents(json: &str, root: &Path) -> Vec<Session> {
             let cwd = PathBuf::from(s("cwd")?);
             Some(Session {
                 agent: "claude",
+                codex_standalone: false,
                 model_provider: None,
                 ollama: s_pid_ollama(v.get("pid").and_then(Value::as_u64)),
                 id: s("id").unwrap_or_default(),
@@ -647,6 +651,38 @@ pub fn type_into(pane_id: &str, text: &str) -> std::io::Result<()> {
         if !Command::new("tmux").args(&args).status()?.success() {
             return Err(std::io::Error::other("tmux send-keys failed"));
         }
+    }
+    Ok(())
+}
+
+pub(crate) fn type_into_codex(pane_id: &str, pid: u32, text: &str) -> std::io::Result<()> {
+    use std::io::Error;
+
+    check_pane(pane_id)?;
+    let panes = tmux_panes();
+    let Some((pane_pid, _)) = panes.iter().find(|(_, pane)| pane.id == pane_id) else {
+        return Err(Error::other("The Codex pane is no longer available."));
+    };
+    let active = stat_groups(*pane_pid).is_some_and(|(_, foreground)| {
+        foreground > 0 && stat_groups(pid) == Some((foreground, foreground))
+    });
+    if !active || !pane_for(pid, &panes).is_some_and(|pane| pane.id == pane_id) {
+        return Err(Error::other("Codex is no longer in the foreground of this pane."));
+    }
+    let text: String = text.chars().filter(|c| !c.is_control() || matches!(c, '\n' | '\t')).collect();
+    let message = format!("[Hot Swap] {text}");
+    // Bracketed paste keeps multiline input together and makes Enter submit the whole message.
+    let buffer = format!("hotswap-{}", uuid::Uuid::new_v4());
+    let check = format!("#{{&&:#{{==:#{{pane_pid}},{pane_pid}}},#{{==:#{{pane_current_command}},codex}}}}");
+    let send = format!("paste-buffer -p -r -d -b {buffer} -t {pane_id} ; send-keys -t {pane_id} Enter");
+    let changed = format!("delete-buffer -b {buffer} ; display-message -p changed");
+    let out = Command::new("tmux")
+        .args(["set-buffer", "-b", &buffer, "--", &message, ";",
+               "if-shell", "-F", "-t", pane_id, &check, &send, &changed])
+        .output()?;
+    if !out.status.success() || !out.stdout.is_empty() {
+        let _ = Command::new("tmux").args(["delete-buffer", "-b", &buffer]).output();
+        return Err(Error::other("Could not send to the Codex pane."));
     }
     Ok(())
 }
