@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::process::exit;
 
-use crate::{default_data_dir, sessions::project_of, store::now_utc, HistoryEntry, Store};
+use crate::{default_data_dir, sessions::project_of, store::now_utc, Concern, HistoryEntry, Store};
 
 const USAGE: &str = "hotswap: post back to Hot Swap (the user's project board)
 
@@ -18,7 +18,10 @@ const USAGE: &str = "hotswap: post back to Hot Swap (the user's project board)
   hotswap chat claim PATH... | release [PATH...]
       Coordinate project-relative edits. Refresh claims within 15 minutes.
   hotswap log --tried TEXT [--outcome TEXT] [--next TEXT] [--item ID] [--link REF]
+              [--danger TEXT] [--conflict TEXT] [--recommend TEXT]
       Record a handoff in the project's history and move the matching run to Review.
+      Flag what the reviewer must see first: --danger (risky or destructive), --conflict
+      (a problem or contradiction found), --recommend (a different approach).
   hotswap ask TEXT [--item ID]
       Put a question on the board under \"Waiting on you\". The answer is sent to your session.
   hotswap questions
@@ -79,7 +82,7 @@ fn main() {
             Some(k) if ["here", "wait", "remove"].contains(&k) => {
                 flags.insert(k.to_string(), String::from("1"));
             }
-            Some(k) if ["tried", "outcome", "next", "item", "link", "project", "actor", "worker", "model", "file", "base", "job", "kind", "note", "lines", "phase", "detail"].contains(&k) => {
+            Some(k) if ["tried", "outcome", "next", "danger", "conflict", "recommend", "item", "link", "project", "actor", "worker", "model", "file", "base", "job", "kind", "note", "lines", "phase", "detail"].contains(&k) => {
                 let v = args.next().unwrap_or_else(|| die(&format!("--{k} needs a value")));
                 flags.insert(k.to_string(), v);
             }
@@ -182,6 +185,7 @@ fn main() {
                 outcome: get("outcome").unwrap_or_default(),
                 next: get("next").unwrap_or_default(),
                 link: get("link"),
+                concerns: concerns(&get),
             }).map(|()| {
                 crate::chat::event(store.dir(), &id, &nick, &status, true);
                 snapshot(&store, &id, &root.join(&name), active);
@@ -207,6 +211,14 @@ fn main() {
         Ok(msg) => println!("{msg}"),
         Err(e) => die(&e.to_string()),
     }
+}
+
+/// The warnings a `log` carries (D134), worst first.
+fn concerns(get: &dyn Fn(&str) -> Option<String>) -> Vec<Concern> {
+    [("danger", "danger"), ("conflict", "conflict"), ("recommend", "alternative")]
+        .into_iter()
+        .filter_map(|(flag, kind)| get(flag).map(|text| Concern { kind: kind.into(), text }))
+        .collect()
 }
 
 /// `hotswap link EARLIER` / `hotswap links` (D87). Short ids (`D19`) resolve against the plan.
@@ -419,4 +431,19 @@ fn running<'a>(store: &'a Store, id: &str) -> Option<&'a crate::QueueRef> {
     let mine: Vec<&crate::QueueRef> = store.state.active.iter().chain(store.state.also.iter()).filter(|a| a.project_id == id && a.run.is_some()).collect();
     let pane = std::env::var("TMUX_PANE").ok();
     mine.iter().copied().find(|a| pane.is_some() && a.run.as_ref().and_then(|r| r.pane.as_ref()) == pane.as_ref()).or_else(|| mine.first().copied())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn concern_flags_become_concerns_worst_first_and_old_entries_still_read() {
+        let flags = |k: &str| match k { "recommend" => Some("use a flag".to_string()), "danger" => Some("drops a table".to_string()), _ => None };
+        let got = concerns(&flags);
+        assert_eq!(got.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(), ["danger", "alternative"]);
+        assert!(concerns(&|_| None).is_empty());
+        let old: HistoryEntry = serde_json::from_str(r#"{"at":"a","actor":"claude","project_id":"p","tried":"t"}"#).unwrap();
+        assert!(old.concerns.is_empty() && !serde_json::to_string(&old).unwrap().contains("concerns"));
+    }
 }

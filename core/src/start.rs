@@ -41,26 +41,38 @@ impl Agent {
     /// messages, the installed skill, process detection. Ollama runs in Hot Swap's own loop
     /// (`ollama`) unless Settings › Agents › Ollama picks Codex or Claude Code and it's installed.
     pub fn harness(self) -> &'static str {
-        self.harness_with(ollama_harness_setting().as_deref(), has_program)
+        match self {
+            Agent::Subq => self.harness_full(None, setting("subq_harness").as_deref(), has_program),
+            _ => self.harness_with(setting("ollama_harness").as_deref(), has_program),
+        }
     }
 
     pub fn harness_with(self, choice: Option<&str>, installed: impl Fn(&str) -> bool) -> &'static str {
-        match (self, choice) {
-            (Agent::Claude, _) => "claude",
-            (Agent::Codex | Agent::Subq, _) => "codex",
-            (Agent::Ollama, Some("codex")) if installed("codex") => "codex",
-            (Agent::Ollama, Some("claude")) if installed("claude") => "claude",
-            (Agent::Ollama, _) => "ollama",
+        self.harness_full(choice, None, installed)
+    }
+
+    /// `ollama`: Settings' Ollama choice; `subq`: Settings' SubQ choice. SubQ uses Codex when it's
+    /// installed (unless Settings picks the built-in loop) and otherwise Hot Swap's own loop (D133).
+    pub fn harness_full(self, ollama: Option<&str>, subq: Option<&str>, installed: impl Fn(&str) -> bool) -> &'static str {
+        match (self, ollama, subq) {
+            (Agent::Claude, ..) => "claude",
+            (Agent::Codex, ..) => "codex",
+            (Agent::Subq, _, Some("builtin")) => "ollama",
+            (Agent::Subq, _, Some("codex")) => "codex",
+            (Agent::Subq, ..) => if installed("codex") { "codex" } else { "ollama" },
+            (Agent::Ollama, Some("codex"), _) if installed("codex") => "codex",
+            (Agent::Ollama, Some("claude"), _) if installed("claude") => "claude",
+            (Agent::Ollama, ..) => "ollama",
         }
     }
 }
 
-/// `Settings.ollama_harness`, read straight from state.json (harness() is called from places
-/// that don't hold the store).
-fn ollama_harness_setting() -> Option<String> {
+/// A string setting (`ollama_harness`, `subq_harness`), read straight from state.json (harness()
+/// is called from places that don't hold the store).
+fn setting(key: &str) -> Option<String> {
     let text = std::fs::read_to_string(crate::store::default_data_dir().join("state.json")).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
-    v["settings"]["ollama_harness"].as_str().map(str::to_string)
+    v["settings"][key].as_str().map(str::to_string)
 }
 
 /// Is `name` installed (PATH or the usual install folders)?
@@ -109,6 +121,9 @@ pub struct Run {
     pub dirty_at_start: Vec<String>,
 }
 
+/// D134: asks for the warnings the review screens show above a handoff.
+const FLAGS: &str = "If you found the work potentially dangerous, a problem or conflict, or think a different approach is better, say so on log with --danger, --conflict or --recommend \"why\".";
+
 /// The first message: the objective, then how to work in this repo.
 /// `cli` is the path of the `hotswap` command (the app binary), which may not be on PATH.
 /// `skill`: the `hotswap` skill is installed for this agent, so the posting-back conventions
@@ -128,7 +143,7 @@ pub fn prompt(project: &str, objective: &str, item: Option<&str>, external: bool
             p.push_str(&format!("\nSent back earlier: {f}"));
         }
         p.push_str(&format!("\nRun \"{cli}\" chat read now and follow the hotswap skill’s project chat protocol."));
-        p.push_str(&format!("\nContinue through implementation and verification. Keep working after progress updates. Before stopping, run \"{cli}\" log --tried … --outcome … --next … for completion or a blocker, or \"{cli}\" ask \"…\" for a required decision. Release claims before waiting. Check the command succeeded."));
+        p.push_str(&format!("\nContinue through implementation and verification. Keep working after progress updates. Before stopping, run \"{cli}\" log --tried … --outcome … --next … for completion or a blocker, or \"{cli}\" ask \"…\" for a required decision. Release claims before waiting. Check the command succeeded. {FLAGS}"));
         if let Some(key) = item {
             p.push_str(&format!(" Include --item \"{key}\" on log and ask so the correct parallel run gets the report."));
         }
@@ -148,7 +163,11 @@ pub fn prompt(project: &str, objective: &str, item: Option<&str>, external: bool
     } else {
         "Work from plan/ (PLAN.md for the item, decisions/ for context) and log the session in plan/PROGRESS.md (newest first; read only its first ~40 lines and add your entry at the top, never the whole file) as the format in its header says, failed attempts included, ending with a handoff. Don't commit or push unless the user asks."
     });
-    p.push_str(&format!(" When you finish or get stuck, post back with `{cli} log --tried … --outcome … --next …`; put every question for the user (blocking ones, and any \"should I…?\" you'd end a reply with) through `{cli} ask \"…\"`, since they may be reading Hot Swap rather than this terminal, and wait for the answer, which arrives as a [Hot Swap] message."));
+    p.push_str(&format!(" When you finish or get stuck, post back with `{cli} log --tried … --outcome … --next …`; put every question for the user (blocking ones, and any \"should I…?\" you'd end a reply with) through `{cli} ask \"…\"`, since they may be reading Hot Swap rather than this terminal, and wait for the answer, which arrives as a [Hot Swap] message. {FLAGS}"));
+    if !skill {
+        // Without the skill file, its "showing output" rule is not in front of the agent.
+        p.push_str(" When the result is more than a few lines of text (a report, a page or chart, a table, a data export), write it to a file (.md, .html, .csv, .tsv, .json or .svg) in the project, under plan/ for an own project, and name its path in your log: the user views it in Hot Swap's viewer once it is attached to the card. Plain answers stay as text.");
+    }
     p.push_str(&owner);
     p.push_str(&format!("\n{}", crate::chat::instructions(cli)));
     p
@@ -218,7 +237,9 @@ pub fn command_with(agent: Agent, harness: &str, mode: Mode, name: &str, prompt:
         // The loop puts `hotswap` on its commands' PATH: small models drop quotes around a long path.
         let prompt = prompt.replace(&format!("\"{cli}\""), "hotswap").replace(&format!("`{cli}"), "`hotswap").replace(&cli, "hotswap");
         let mut c = vec![cli, "agent".into(), "--name".into(), name.into(), "--mode".into(), mode.into()];
-        if custom {
+        if agent == Agent::Subq {
+            c.extend(["--provider".into(), "subq".into()]);
+        } else if custom {
             c.extend(["--host".into(), url]);
         }
         if let Some(m) = model.filter(|m| !m.is_empty()) {
@@ -563,7 +584,7 @@ fn start_inner(dir: &Path, project: &str, item: Option<&str>, label: &str, agent
         let at = cmd.iter().position(|a| a == "codex").map_or(1, |i| i + 1);
         cmd.splice(at..at, off);
     }
-    if agent == Agent::Subq {
+    if agent == Agent::Subq && harness == "codex" {
         let (codex, args) = crate::subq::launch_args(&data, dir, model.unwrap())?;
         let cli = crate::cli::exe_path().ok_or_else(|| io::Error::other("Cannot locate Hot Swap's CLI"))?;
         let wrapper = [cli, "run-subq".into(), data.to_string_lossy().into_owned(), codex.to_string_lossy().into_owned()];
@@ -663,6 +684,8 @@ mod tests {
         assert!(short.starts_with("D1 Start (own project)") && short.contains("chat read"));
         assert!(short.contains("log --tried") && short.contains("ask "));
         assert!(own.contains("claim PATH") && ext.contains("chat read"));
+        assert!([&own, &short].iter().all(|p| p.contains("--danger") && p.contains("--recommend")));
+        assert!(own.contains(".html") && own.contains("viewer") && !short.contains("viewer"));
         assert!(prompt("HotSwap", "D17 Edit cards", Some("plan/PLAN.md#D17"), false, "h", Some("too small"), true).starts_with("D17 Edit cards (plan/PLAN.md#D17, own project)\nSent back earlier: too small"));
         assert!(prompt("beta", "x", None, true, "h", None, true).starts_with("x (external project)"));
         assert!(ext.contains("sent back: tests fail") && !own.contains("sent back"));
@@ -687,6 +710,11 @@ mod tests {
         let none = |_: &str| false;
         assert_eq!((Agent::Ollama.key(), Agent::Ollama.harness_with(None, all), Agent::Ollama.harness_with(Some("codex"), all), Agent::Ollama.harness_with(Some("claude"), all)), ("ollama", "ollama", "codex", "claude"));
         assert_eq!((Agent::Ollama.harness_with(Some("codex"), none), Agent::Claude.harness_with(Some("codex"), all)), ("ollama", "claude"));
+        // D133: SubQ keeps Codex when installed, falls back to the built-in loop, and Settings can force either.
+        let h = |s: Option<&str>, i: bool| Agent::Subq.harness_full(None, s, move |_| i);
+        assert_eq!((h(None, true), h(None, false), h(Some("builtin"), true), h(Some("codex"), false)), ("codex", "ollama", "ollama", "codex"));
+        let sq = command_with(Agent::Subq, "ollama", Mode::Default, "n", "p", Some("subq-savant-latest"), None);
+        assert_eq!(sq[1..], ["agent", "--name", "n", "--mode", "auto", "--provider", "subq", "--model", "subq-savant-latest", "p"].map(String::from));
         let own = command_with(Agent::Ollama, "ollama", Mode::Auto, "n", "p", Some("qwen3:8b"), Some("box:11435"));
         assert_eq!(&own[1..], ["agent", "--name", "n", "--mode", "auto", "--host", "http://box:11435", "--model", "qwen3:8b", own.last().unwrap().as_str()]);
         assert!(own.last().unwrap().starts_with("p\n\nFor this local-model run"));

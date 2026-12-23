@@ -39,6 +39,16 @@ When a run asks you to set up a Hot Swap plan for a project that has none: read 
 
 This handoff is what the user reads in **Review**, where they accept the run or send it back. Starting a run moves its plan item to `(doing)` (Running), and a run goes to Review once you've logged and stopped: logging from the active run moves its plan item to `(review)`. Don't set either by hand. If the user has queued more items, the next one may arrive right after your handoff as a new `[Hot Swap] Objective` message: treat it as a fresh task, with its own log at the end. So log once at the end, and also log a failed attempt that matters. Keep each field to one or two plain sentences. Say what wasn't verified.
 
+### Flag what the reviewer must not miss
+
+Add any of these to `log` when it applies; Review shows them as a warning above the handoff:
+
+- `--danger "…"`: the change, or accepting it, could lose data, expose secrets, break something live or can't be undone.
+- `--conflict "…"`: you found a problem or contradiction (with the code, the plan, an earlier decision or another agent's work).
+- `--recommend "…"`: a different approach from what the card asked is better. Say which and why.
+
+One sentence each, in plain words. Leave them off when there is nothing to warn about. The newest handoff's flags are what the card shows, so repeat any that still apply when you log again.
+
 ## Owner to-dos
 
 For a nonblocking action or research only the owner can do, check `{cli} todo list`, then use `{cli} todo add "Check the device label for the hardware revision" --item "plan/PLAN.md#A1"` with your own card key. Use `--phase "Exact heading"` instead to target a different phase. Without either, the running card or active phase supplies the group. Keep working. Use `ask` for decisions that need an answer. Keep sensitive details out of titles.
@@ -46,6 +56,10 @@ For a nonblocking action or research only the owner can do, check `{cli} todo li
 ## Linked cards
 
 A card can follow up earlier cards (a refinement, or a bug in finished work). The user makes follow-ups from the board; a run on one gets the earlier cards' log in its prompt. When your card directly continues or fixes a specific earlier card that isn't linked yet, link it: `{cli} link D19` (your running card follows D19; `--item ID` for another card, `--remove` to take it back). Link only direct relations, not cards that are merely similar. `{cli} links [--item ID]` lists them.
+
+## Showing output that isn't plain text
+
+When the result is more than a few lines of text (a document or report, a rendered page or chart, a table of results, a data export), write it to a file in the project and name its path in your log: a `.md` for prose, `.html` for a page or chart (its scripts run in a sandbox), `.csv`/`.tsv` for tables, `.json` for data, `.svg` for a drawing. Put it under `plan/` for an own project (or the project's docs folder for an external one, following its conventions). The user opens it in Hot Swap's viewer (rendered markdown, HTML, tables, JSON, with a Source view) once it is attached to the card or the project. Keep chat posts and the log short, and don't paste large output into them. Plain answers stay as text.
 
 ## Ask questions through Hot Swap
 

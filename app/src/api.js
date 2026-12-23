@@ -124,6 +124,7 @@ export const api = {
   attachFromHost: (project_id, item, path) => invoke('attach_from_host', { projectId: project_id, item: item || null, path }),
   browseFiles: (path, hidden = false) => invoke('browse_files', { path, hidden }),
   attachmentPreview: (id) => invoke('attachment_preview', { id }),
+  attachmentText: (id) => invoke('attachment_text', { id }),
   attachmentMove: (id, item) => invoke('attachment_move', { id, item: item || null }),
   attachmentRemove: (id) => invoke('attachment_remove', { id }),
   termWrite: (id, data) => {

@@ -150,6 +150,8 @@ pub struct Settings {
     /// What drives Ollama runs (G7): `None` = Hot Swap's own loop, needing only Ollama;
     /// `codex` or `claude` hands them to that program (if installed).
     pub ollama_harness: Option<String>,
+    /// What drives SubQ runs: `None` = Codex if installed, else Hot Swap's own loop; `builtin` forces the loop; `codex` requires Codex.
+    pub subq_harness: Option<String>,
     /// Agents working at once across all projects before the queue waits (D102); `None` = the front end's default.
     pub max_active: Option<u32>,
     /// Which startable queued task the scheduler picks (D109): manual|simple|complex|newest|oldest|category|auto. `None` = queue order.
@@ -161,7 +163,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { auto_route: false, theme: "hotswap".into(), sound: true, done_sound: true, camera: None, default_view: None, keys: BTreeMap::new(), agent_modes: BTreeMap::new(), agent_models: BTreeMap::new(), excluded_auto_models: BTreeMap::new(), projects_root: None, ollama_host: None, ollama_harness: None, max_active: None, queue_order: None, hierarchy: BTreeMap::new() }
+        Settings { auto_route: false, theme: "hotswap".into(), sound: true, done_sound: true, camera: None, default_view: None, keys: BTreeMap::new(), agent_modes: BTreeMap::new(), agent_models: BTreeMap::new(), excluded_auto_models: BTreeMap::new(), projects_root: None, ollama_host: None, ollama_harness: None, subq_harness: None, max_active: None, queue_order: None, hierarchy: BTreeMap::new() }
     }
 }
 
@@ -248,6 +250,17 @@ pub struct HistoryEntry {
     /// Commit, test result or Gang ticket.
     #[serde(default)]
     pub link: Option<String>,
+    /// D134: what the agent flagged for the reviewer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub concerns: Vec<Concern>,
+}
+
+/// D134: a warning on a handoff. `kind` is `danger`, `conflict` or `alternative`
+/// (app/src/concerns.js names them).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Concern {
+    pub kind: String,
+    pub text: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -598,6 +611,7 @@ mod tests {
             outcome: outcome.into(),
             next: String::new(),
             link: None,
+            concerns: Vec::new(),
         };
         s.append_history(&entry("preload click at start", "failed: iOS blocked first tap")).unwrap();
         s.append_history(&entry("init audio in tap handler", "works on Safari")).unwrap();

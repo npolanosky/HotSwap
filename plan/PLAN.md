@@ -172,6 +172,10 @@ Done when: the open items below are done or consciously dropped.
   Review/decision items open in a centred dialog (main.js `reviewDialog`, `openQuestionDialog`): handoff, optional diff (`review_diff`), preset notes/answers, direct message to the running agent. The active run's own console REVIEW block is not moved yet.
 - [x] D132 Improve visibility of items in console which are blocking further/simultaneous progress and need user decisions or review
 - [x] D133 Investigate why Codex has to run Ollama and SubQ sessions - Is it possible to run that without Codex (or at least with another provider if codex unavailable)? Explain for user and if possible build additional paths.
+- [x] D134 Indicate clearly if the review has identified a problem/conflict and recommends a different approach or is potentially dangerous
+- [x] D135 Add SubQ usage indicator and status in top bar button
+- [x] D136 Artifact viewer & markdown viewer -support for rich markdown and any artifacts or equivalent which are created when agents output needs to be more than simple text.
+  Ollama already runs without Codex (built-in loop is the default). SubQ now can too: `hotswap agent --provider subq`, Settings › Agents › SubQ › Runs with. Untested against the live API.
   "Needs you" list at the top of the console (app/src/needs.js): blocked sessions (permission first), unanswered asks, and the open project's cards in review; click goes to the pane, answer box or review. Mobile badge counts it.
 
 Known gaps:
@@ -245,4 +249,10 @@ Done when:
 - [x] J3 Only a single agent seems to be running at a time unless user manually creates new agent from queue item
 - [x] J4 Ollama provider on Qwen4 sometimes gets stuck in a loop. Improve prompt and settings to reduce the likelihood of doing this
 - [x] J5 Running column should only show cards from currently visible phase - Global running cards should be over in the console view.
-- [ ] (review) J6 Ollama permissions
+- [ ] (doing) J6 Ollama permissions
+
+## Mermaid chart/system block diagram tab
+
+Done when:
+
+- [ ] K1 Add Mermaid chart/system block diagram tab

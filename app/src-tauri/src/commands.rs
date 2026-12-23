@@ -655,7 +655,7 @@ fn deliver_checked(root: &std::path::Path, data: &std::path::Path, session_id: &
     // Codex has a log for it: the Claude inbox would never reach it.
     let is_codex = match &session {
         Some(s) => s.agent == "codex",
-        None => matches!(agent, "codex" | "subq") || codex::has_thread(session_id),
+        None => agent == "codex" || (agent == "subq" && hotswap_core::start::Agent::Subq.harness() == "codex") || codex::has_thread(session_id),
     };
     if is_codex {
         if session.as_ref().is_some_and(|s| s.kind == "exec") {
@@ -1226,6 +1226,7 @@ fn finish_start(store: &mut Store, active: QueueRef, mut run: hotswap_core::star
             outcome: String::new(),
             next: String::new(),
             link: Some(format!("tmux {}", run.target)),
+            concerns: Vec::new(),
         })
         .map_err(err)?;
     Ok(Started { run: Some(run), offer: None })
@@ -1340,6 +1341,7 @@ async fn start_side(app: State<'_, App>, req: SideRun) -> Res<serde_json::Value>
             outcome: String::new(),
             next: String::new(),
             link: Some(format!("tmux {}", run.target)),
+            concerns: Vec::new(),
         })
         .map_err(err)?;
     let message = format!("Started {who} in tmux {}", run.target);
@@ -1663,6 +1665,7 @@ async fn decide_run(app: State<'_, App>, d: Decision) -> Res<String> {
             outcome: note,
             next: String::new(),
             link: range,
+            concerns: Vec::new(),
         })
         .map_err(err)?;
     Ok(format!("{}.{said}", if d.accept { "Accepted" } else { "Sent back" }))
@@ -2020,6 +2023,7 @@ async fn set_item_status(app: State<'_, App>, change: StatusChange) -> Res<recor
             outcome: String::new(),
             next: String::new(),
             link: None,
+            concerns: Vec::new(),
         }).map_err(err)?;
     }
     Ok(item)
@@ -2342,6 +2346,12 @@ fn attachment_preview(app: State<'_, App>, id: String) -> Res<hotswap_core::atta
     hotswap_core::attach::preview(app.store.lock().map_err(err)?.dir(), &id).map_err(err)
 }
 
+/// The whole text of an attachment for the viewer (D136); binary files come back as kind `none`.
+#[tauri::command]
+fn attachment_text(app: State<'_, App>, id: String) -> Res<hotswap_core::attach::Preview> {
+    hotswap_core::attach::read_text(app.store.lock().map_err(err)?.dir(), &id).map_err(err)
+}
+
 /// Move an attachment to another card, or to the project (`item` empty).
 #[tauri::command]
 fn attachment_move(app: State<'_, App>, id: String, item: Option<String>) -> Res<hotswap_core::attach::Attachment> {
@@ -2545,6 +2555,7 @@ fn return_review_item(store: &mut Store, root: &std::path::Path, r: &ReturnRevie
     let entry = HistoryEntry {
         at: now_utc(), actor: "me".into(), project_id: r.project_id.clone(), item_id: Some(r.item_key.clone()),
         tried: format!("{RETURNED_TO_TODO}{}", item.title), outcome: r.note.trim().into(), next: String::new(), link,
+        concerns: Vec::new(),
     };
     let previous = store.state.clone();
     let st = &mut store.state;
@@ -2655,6 +2666,7 @@ async fn review_item(app: State<'_, App>, r: ItemReview) -> Res<String> {
         outcome: note,
         next: String::new(),
         link: None,
+        concerns: Vec::new(),
     }).map_err(err)?;
     Ok(said)
 }
@@ -2686,6 +2698,7 @@ fn add_history(app: State<'_, App>, entry: NewEntry) -> Res<HistoryEntry> {
         outcome: entry.outcome.trim().into(),
         next: entry.next.trim().into(),
         link: entry.link.filter(|s| !s.trim().is_empty()),
+        concerns: Vec::new(),
     };
     store.append_history(&e).map_err(err)?;
     Ok(e)
@@ -2721,6 +2734,7 @@ mod routing_tests {
             at: "2026-12-18T10:00:01Z".into(), project_id: id.clone(), item_id: Some(key.into()),
             actor: "codex".into(), tried: "Fixed the cache".into(), outcome: "Tests passed".into(),
             next: "Try with a cold cache".into(), link: Some("abc123..def456".into()),
+            concerns: Vec::new(),
         }).unwrap();
         let note = format!("{}\nVerify with a cold cache.", "Context ".repeat(60));
         let request = ReturnReview { project_id: id.clone(), item_key: key.into(), note: note.clone() };

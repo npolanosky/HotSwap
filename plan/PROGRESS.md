@@ -1,5 +1,32 @@
 # Progress
 
+## 2026-12-23 D134 Warnings on a handoff
+
+- `hotswap log` takes `--danger`, `--conflict` and `--recommend "why"`; they are stored on the history entry (`concerns`, old entries still read). The run prompt and the hotswap skill tell agents to use them.
+- Review shows them as a red (danger) or amber banner above the handoff (dialog, console review slot, phone), a tag on the Review card and in the history list, and flagged cards are named and listed first among reviews under "Needs you". `app/src/concerns.js`; the newest agent handoff for an item decides.
+- They are the agent's own judgment: nothing detects danger by itself, and Accept (and deploy-after-accept) is not blocked.
+- 109 front-end tests, core and web Rust tests, both builds pass. Seen on a fixture server in headless Chromium (desktop dialog, board card, Needs you, phone inbox). Agents get the flags only after a release is installed (the installed CLI rejects them until then).
+
+## 2026-12-23 D136 Artifact and markdown viewer
+
+- Agent replies already rendered markdown (`markdown.js`). Files an agent writes out (attachments on a card or the project) opened in the Assets lightbox as raw text, capped at 600 characters. Now they open in `viewer.js` as their kind: markdown rendered, HTML artifacts in a sandboxed frame (`allow-scripts` only, no same-origin, so they cannot read the app), SVG as an image (no scripts), CSV/TSV as a table (500 rows), JSON pretty-printed, else text. A Source toggle shows the raw text.
+- New command `attachment_text` (`attach::read_text`): the whole file up to 2 MB, `text_cut` beyond that, binary refused. Registered in the desktop handler; the web server picks it up from commands.rs.
+- Tests: 6 viewer tests, 105 front-end tests, the Vite build, core and web Rust tests (163 + 5 + 1) pass. Not seen in a browser; the desktop binary was not built here (no webkit).
+- Send-back (agents did not know it exists): the `hotswap` skill (`skills/hotswap/SKILL.md`, "Showing output that isn't plain text") now says when to write a file (.md, .html, .csv/.tsv, .json, .svg under plan/ or the docs folder) and to name its path in the log. Without the skill, the run prompt (`start.rs`, `prompt`) says the same in one sentence. Tests in core pass (163 + 5 + 1), front-end 105.
+- Gap: agent output that names a project file (a path in a reply) does not yet link to the viewer, and files the agent writes are only viewable once attached to the card or project.
+
+## 2026-12-23 D135 SubQ status in the top bar
+
+- SubQ's top-bar button showed only "Key saved" and no usage. SubQ has no plan-usage endpoint (as far as the code knows), so it now probes the API (`api.testSubq`, every 60 s, on focus, after saving a key) and shows Connected / Rate limited / Key rejected / Unavailable, with the error as the tooltip detail; running SubQ sessions still show in the activity light. `subqConnection`, `pollSubq` in main.js.
+- 99 JS tests and the Vite build pass. Not seen in a browser, not run against the real SubQ API. No token or percentage meter: needs a usage source SubQ does not give us (could tally tokens from built-in loop runs later).
+
+## 2026-12-23 D133 Why Codex runs Ollama and SubQ, and paths without it
+
+- Finding, Ollama: it does not need Codex. Since G7 the default ("Runs with: Hot Swap (built in)") is Hot Swap's own loop talking to Ollama's `/api/chat`; Codex (`codex --oss`) or Claude Code are opt-in under Settings › Agents › Ollama, and a missing one falls back to the loop. If Ollama sessions are running in Codex, that setting is picking it.
+- Finding, SubQ: it was hard-wired to Codex (a custom Responses provider, `run-subq` wrapper). SubQ's API also offers OpenAI-style `/v1/chat/completions`, so Codex is only a convenience.
+- Built: the built-in loop now has `--provider subq` (SSE chat to SubQ, key read from the data folder and handed to curl on stdin, body in a 0600 temp file). New setting `subq_harness` (Settings › Agents › SubQ › Runs with: Automatic / Hot Swap (built in) / Codex). Automatic = Codex when installed (unchanged behaviour), else the built-in loop. SubQ also becomes available in the picker and Supervisor list without Codex (needs tmux). Sessions show as SubQ.
+- 162 core tests (2 new: harness choice and launch command, message conversion), 99 JS tests, Vite and web builds pass. NOT run against the real SubQ API (no key used on this machine; the SSE parsing and tool-call round trip are untested live), so try one small SubQ task with "Hot Swap (built in)" before relying on it. Codex-only SubQ run path is unchanged.
+
 ## 2026-12-23 H19 Scheduler starts related items as a Squad
 
 - The queue orderer already groups items that can run side by side (`par`). The scheduler now, when such a group of 2+ is first in its project's queue, the project's "Max agents at once" is above 1, nothing of the project is running and the active slot is empty, starts the group as one Squad (`squadBatch` in router.js, hook in `dispatchQueue`): lead = the console's start agent, worker per item = its assigned Codex/Claude, else Codex, worktrees from the current HEAD. If the project is not a git checkout with a commit, or the start fails, it falls back to one-by-one for 10 minutes.

@@ -4,6 +4,7 @@
 // scaled by CSS, a text file's first lines, else a type badge. Agents get the paths in their
 // prompt (core/src/attach.rs). Module state survives the modal's redraws.
 import { api, web } from './api.js';
+import { openViewer } from './viewer.js';
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const MAX = 40 * 1024 * 1024; // same cap as the core
@@ -144,7 +145,14 @@ export function mountAssets(el, project, items, ctx) {
     el.ondragover = (e) => { if ([...(e.dataTransfer?.types ?? [])].includes('Files')) { e.preventDefault(); el.classList.add('dropping'); } };
     el.ondragleave = (e) => { if (!el.contains(e.relatedTarget)) el.classList.remove('dropping'); };
     el.ondrop = (e) => { el.classList.remove('dropping'); const fs = filesOf(e.dataTransfer); if (fs.length) { e.preventDefault(); send(fs); } };
-    el.querySelectorAll('[data-open]').forEach((b) => { b.onclick = () => { const a = list.find((x) => x.id === b.dataset.open); const pv = previews.get(a.id); if (pv && pv.kind !== 'none') lightbox(a, pv); else ctx.toast(`${a.name}: no preview for this type (${human(a.size)})`); }; });
+    el.querySelectorAll('[data-open]').forEach((b) => { b.onclick = async () => {
+      const a = list.find((x) => x.id === b.dataset.open); const pv = previews.get(a.id);
+      if (pv?.kind === 'image') return lightbox(a, pv);
+      if (pv?.kind !== 'text') return ctx.toast(`${a.name}: no preview for this type (${human(a.size)})`);
+      // Text is read whole for the viewer (markdown, HTML, CSV, JSON, or plain text).
+      try { const full = await api.attachmentText(a.id); if (full.kind === 'none') return ctx.toast(`${a.name}: not a text file`); openViewer(a.name, full.data, { cut: full.kind === 'text_cut' }); }
+      catch (e) { ctx.toast(`${a.name}: could not open (${e})`); }
+    }; });
     el.querySelectorAll('[data-path]').forEach((b) => { b.onclick = async () => { const a = list.find((x) => x.id === b.dataset.path); try { await navigator.clipboard.writeText(a.path); ctx.toast('Path copied'); } catch { ctx.toast(a.path); } }; });
     el.querySelectorAll('[data-move]').forEach((s) => { s.onchange = async () => { if (!s.value) return; try { await ctx.guard(api.attachmentMove(s.dataset.move, s.value === '-' ? '' : s.value)); await reload(); } catch { /* guard showed it */ } }; });
     el.querySelectorAll('[data-del]').forEach((b) => {

@@ -47,6 +47,8 @@ pub enum Mode {
 pub struct Opts {
     pub model: String,
     pub host: Option<String>,
+    /// `subq`: SubQ's OpenAI-style API instead of Ollama (D133). The key is read from the data folder.
+    pub subq: bool,
     pub mode: Mode,
     pub name: Option<String>,
     pub ctx: u64,
@@ -55,7 +57,7 @@ pub struct Opts {
 
 /// `hotswap agent --model M [--host H] [--mode default|auto|full] [--name N] [--ctx TOKENS] PROMPT`
 pub fn parse_args(args: &[String]) -> Result<Opts, String> {
-    let mut o = Opts { model: String::new(), host: None, mode: Mode::Default, name: None, ctx: DEFAULT_CTX, prompt: String::new() };
+    let mut o = Opts { model: String::new(), host: None, subq: false, mode: Mode::Default, name: None, ctx: DEFAULT_CTX, prompt: String::new() };
     let mut words = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -63,6 +65,11 @@ pub fn parse_args(args: &[String]) -> Result<Opts, String> {
         match a.as_str() {
             "--model" => o.model = val("model")?,
             "--host" => o.host = Some(val("host")?).filter(|h| !h.trim().is_empty()),
+            "--provider" => match val("provider")?.as_str() {
+                "subq" => o.subq = true,
+                "ollama" => o.subq = false,
+                p => return Err(format!("--provider is ollama or subq, not {p}")),
+            },
             "--name" => o.name = Some(val("name")?),
             "--ctx" => o.ctx = val("ctx")?.parse().map_err(|_| "--ctx is a number of tokens")?,
             "--mode" => {
@@ -78,7 +85,7 @@ pub fn parse_args(args: &[String]) -> Result<Opts, String> {
         }
     }
     if o.model.is_empty() {
-        return Err("--model is required (an Ollama model, e.g. qwen3:8b)".into());
+        return Err("--model is required (an Ollama model, e.g. qwen3:8b, or a SubQ one)".into());
     }
     o.prompt = words.join(" ");
     Ok(o)
@@ -99,6 +106,9 @@ pub struct State {
     pub updated: String,
     /// What it's waiting on while blocked.
     pub needs: Option<String>,
+    /// `subq` when the model is served by SubQ.
+    #[serde(default)]
+    pub provider: Option<String>,
 }
 
 fn dir(data: &Path) -> PathBuf {
@@ -134,7 +144,7 @@ pub fn sessions(data: &Path, root: &Path, feed_lines: usize) -> Vec<Session> {
         out.push(Session {
             agent: "ollama",
             ollama: true,
-            model_provider: None,
+            model_provider: (st.provider.as_deref() == Some("subq")).then_some("subq"),
             id: st.id.chars().take(8).collect(),
             session_id: st.id.clone(),
             kind: "interactive".into(),
@@ -204,6 +214,7 @@ impl Board {
             started_at: crate::store::parse_utc(&now).unwrap_or(0),
             updated: now,
             needs: None,
+            provider: o.subq.then(|| "subq".to_string()),
         };
         let b = Board { path: d.join(format!("{id}.json")), feed: d.join(format!("{id}.jsonl")), state };
         b.save();
@@ -642,6 +653,141 @@ fn chat(url: &str, body: &Value, show: &mut dyn FnMut(&str)) -> Result<(Value, O
     Ok((msg, tokens))
 }
 
+/// SubQ speaks OpenAI's chat format: tool calls carry an id and string arguments, results name the call.
+pub fn openai_messages(messages: &[Value]) -> Vec<Value> {
+    messages.iter().map(|m| {
+        let mut m = m.clone();
+        if let Some(o) = m.as_object_mut() {
+            o.remove("tool_name");
+        }
+        if let Some(calls) = m.get_mut("tool_calls").and_then(Value::as_array_mut) {
+            for (i, c) in calls.iter_mut().enumerate() {
+                c["type"] = json!("function");
+                if c.get("id").and_then(Value::as_str).is_none_or(str::is_empty) {
+                    c["id"] = json!(format!("call_{i}"));
+                }
+                if !c["function"]["arguments"].is_string() {
+                    let a = c["function"]["arguments"].take();
+                    c["function"]["arguments"] = json!(if a.is_null() { "{}".to_string() } else { a.to_string() });
+                }
+            }
+        }
+        m
+    }).collect()
+}
+
+/// The `/v1/chat/completions` request to SubQ.
+pub fn subq_body(model: &str, messages: &[Value]) -> Value {
+    json!({
+        "model": model, "messages": openai_messages(messages), "tools": tools(), "stream": true,
+        "stream_options": { "include_usage": true }, "temperature": 0.6, "top_p": 0.95, "max_tokens": MAX_REPLY_TOKENS
+    })
+}
+
+/// One streamed SubQ chat request (server-sent events). Same result as `chat`. The key goes to
+/// curl on stdin and the body through a private temp file, so neither is on a command line.
+fn chat_subq(data: &Path, body: &Value, show: &mut dyn FnMut(&str)) -> Result<(Value, Option<u64>), String> {
+    let key = crate::subq::credential(data).map_err(|e| e.to_string())?;
+    let tmp = dir(data).join(format!(".req-{}.json", uuid::Uuid::new_v4()));
+    {
+        let mut o = fs::OpenOptions::new();
+        o.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            o.mode(0o600);
+        }
+        o.open(&tmp).and_then(|mut f| f.write_all(body.to_string().as_bytes())).map_err(|e| format!("can't write the request: {e}"))?;
+    }
+    let result = chat_subq_inner(&tmp, &key, show);
+    let _ = fs::remove_file(&tmp);
+    result
+}
+
+fn chat_subq_inner(body: &Path, key: &str, show: &mut dyn FnMut(&str)) -> Result<(Value, Option<u64>), String> {
+    let mut child = Command::new("curl")
+        .args(["--disable", "-sS", "-N", "--connect-timeout", "10", "-H", "Content-Type: application/json", "--header", "@-", "--data-binary"])
+        .arg(format!("@{}", body.display()))
+        .arg(format!("{}/chat/completions", crate::subq::BASE_URL))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("can't run curl: {e}"))?;
+    {
+        let mut stdin = child.stdin.take().ok_or("curl has no stdin")?;
+        let _ = writeln!(stdin, "Authorization: Bearer {key}");
+    }
+    let (mut content, mut tokens, mut other) = (String::new(), None, String::new());
+    let mut calls: Vec<Value> = Vec::new();
+    let stdout = child.stdout.take().ok_or("curl has no stdout")?;
+    for line in BufReader::new(stdout).lines() {
+        let Ok(line) = line else { break };
+        let Some(payload) = line.strip_prefix("data:") else {
+            other.push_str(&line);
+            continue;
+        };
+        let payload = payload.trim();
+        if payload == "[DONE]" {
+            continue;
+        }
+        let Ok(v) = serde_json::from_str::<Value>(payload) else { continue };
+        if let Some(e) = v.get("error") {
+            let _ = child.wait();
+            return Err(e["message"].as_str().map(str::to_string).unwrap_or_else(|| e.to_string()));
+        }
+        if let Some(t) = v["usage"]["total_tokens"].as_u64() {
+            tokens = Some(t);
+        }
+        let d = &v["choices"][0]["delta"];
+        if let Some(t) = d.get("content").and_then(Value::as_str) {
+            show(t);
+            content.push_str(t);
+        }
+        for tc in d.get("tool_calls").and_then(Value::as_array).into_iter().flatten() {
+            let i = tc["index"].as_u64().unwrap_or(0) as usize;
+            while calls.len() <= i {
+                calls.push(json!({ "id": "", "type": "function", "function": { "name": "", "arguments": "" } }));
+            }
+            let c = &mut calls[i];
+            if let Some(id) = tc["id"].as_str() {
+                c["id"] = json!(id);
+            }
+            if let Some(n) = tc["function"]["name"].as_str() {
+                let cur = c["function"]["name"].as_str().unwrap_or("").to_string();
+                c["function"]["name"] = json!(cur + n);
+            }
+            if let Some(a) = tc["function"]["arguments"].as_str() {
+                let cur = c["function"]["arguments"].as_str().unwrap_or("").to_string();
+                c["function"]["arguments"] = json!(cur + a);
+            }
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if !status.success() && content.is_empty() && calls.is_empty() {
+        let mut err = String::new();
+        if let Some(mut e) = child.stderr.take() {
+            let _ = e.read_to_string(&mut err);
+        }
+        return Err(format!("no answer from SubQ: {}", err.trim()));
+    }
+    if content.is_empty() && calls.is_empty() && !other.trim().is_empty() {
+        let o = other.trim();
+        let msg = serde_json::from_str::<Value>(o).ok().and_then(|v| v["error"]["message"].as_str().map(str::to_string)).unwrap_or_else(|| clip(o, 300));
+        return Err(format!("SubQ answered: {msg}"));
+    }
+    for (i, c) in calls.iter_mut().enumerate() {
+        if c["id"].as_str().is_none_or(str::is_empty) {
+            c["id"] = json!(format!("call_{i}"));
+        }
+    }
+    let mut msg = json!({ "role": "assistant", "content": content });
+    if !calls.is_empty() {
+        msg["tool_calls"] = Value::Array(calls);
+    }
+    Ok((msg, tokens))
+}
+
 /// Arguments come as an object, or from some models as a JSON string.
 fn call_args(call: &Value) -> Value {
     match &call["function"]["arguments"] {
@@ -847,9 +993,8 @@ impl Run<'_> {
         loop {
             self.pick_up();
             trim(&mut self.messages, self.o.ctx, self.used);
-            let body = request_body(&self.o.model, &self.messages, self.o.ctx);
             let mut started = false;
-            let r = chat(&self.url, &body, &mut |t| {
+            let mut show = |t: &str| {
                 if !started && !t.trim().is_empty() {
                     started = true;
                 }
@@ -857,12 +1002,17 @@ impl Run<'_> {
                     print!("{t}");
                     let _ = io::stdout().flush();
                 }
-            });
+            };
+            let r = if self.o.subq {
+                chat_subq(&self.ctx.data, &subq_body(&self.o.model, &self.messages), &mut show)
+            } else {
+                chat(&self.url, &request_body(&self.o.model, &self.messages, self.o.ctx), &mut show)
+            };
             let (msg, used) = match r {
                 Ok(r) => r,
                 Err(e) => {
                     let e = if e.contains("does not support tools") { format!("{e}. Pick a model that supports tools (qwen3, llama3.1, gpt-oss, …).") } else { e };
-                    eprintln!("\n{BOLD}Ollama error:{OFF} {e}");
+                    eprintln!("\n{BOLD}{} error:{OFF} {e}", if self.o.subq { "SubQ" } else { "Ollama" });
                     self.board.say("ollama", &format!("Ollama error: {e}"));
                     return;
                 }
@@ -893,6 +1043,7 @@ impl Run<'_> {
                 let line = brief(&name, &args);
                 println!("{DIM}→ {line}{OFF}");
                 self.board.say("tool", &line);
+                let call_id = call["id"].as_str().map(str::to_string);
                 let same = seen.entry(format!("{name} {args}")).or_default();
                 *same += 1;
                 let result = if *same >= SAME_CALL {
@@ -910,7 +1061,11 @@ impl Run<'_> {
                 dog.call(format!("{name} {args}"), ["write_file", "edit_file"].contains(&name.as_str()) && !result.starts_with("Error"));
                 let preview: Vec<&str> = result.lines().take(3).collect();
                 println!("{DIM}  {}{}{OFF}", preview.join("\n  "), if result.lines().count() > 3 { "\n  …" } else { "" });
-                self.messages.push(json!({ "role": "tool", "tool_name": name, "content": result }));
+                let mut tool = json!({ "role": "tool", "tool_name": name, "content": result });
+                if let Some(id) = call_id {
+                    tool["tool_call_id"] = json!(id);
+                }
+                self.messages.push(tool);
             }
             match dog.check() {
                 Verdict::Fine => {}
@@ -954,7 +1109,7 @@ pub fn main(args: &[String]) -> i32 {
         }
     };
     let url = crate::models::ollama_url(o.host.as_deref());
-    println!("{BOLD}Hot Swap local agent{OFF} · {} on {url} · {} · {}", o.model, cwd.display(), match o.mode { Mode::Default => "asks before commands", Mode::Auto => "asks before risky commands", Mode::Full => "never asks" });
+    println!("{BOLD}Hot Swap local agent{OFF} · {} on {} · {} · {}", o.model, if o.subq { "SubQ".to_string() } else { url.clone() }, cwd.display(), match o.mode { Mode::Default => "asks before commands", Mode::Auto => "asks before risky commands", Mode::Full => "never asks" });
     println!("{DIM}Type a message and Enter to steer it; /exit to quit.{OFF}");
     let ctx = Ctx { bin: link_cli(&data), cwd: cwd.clone(), data, mode: o.mode, id: board.state.id.clone(), always: false };
     let mut run = Run { o: &o, url, ctx, board, input: stdin_lines(), messages: vec![json!({ "role": "system", "content": system_prompt(&cwd) })], used: None, closed: false };
@@ -1020,6 +1175,20 @@ mod tests {
             assert!(risky(c), "{c}");
         }
         assert!(!risky("cargo test") && !risky("npm run build"));
+    }
+
+    #[test]
+    fn subq_messages_get_ids_and_string_arguments() {
+        let m = openai_messages(&[
+            json!({ "role": "assistant", "content": "", "tool_calls": [{ "function": { "name": "list_files", "arguments": { "path": "." } } }] }),
+            json!({ "role": "tool", "tool_name": "list_files", "tool_call_id": "call_0", "content": "x" }),
+        ]);
+        assert_eq!((m[0]["tool_calls"][0]["id"].as_str(), m[0]["tool_calls"][0]["type"].as_str()), (Some("call_0"), Some("function")));
+        assert_eq!(m[0]["tool_calls"][0]["function"]["arguments"].as_str(), Some("{\"path\":\".\"}"));
+        assert!(m[1].get("tool_name").is_none());
+        let o = parse_args(&["--provider".into(), "subq".into(), "--model".into(), "subq-savant-latest".into(), "go".into()]).unwrap();
+        assert!(o.subq);
+        assert!(parse_args(&["--provider".into(), "x".into(), "--model".into(), "m".into()]).is_err());
     }
 
     #[test]

@@ -7,7 +7,7 @@ use std::process::{Command, Stdio};
 use serde_json::{json, Value};
 
 pub const MODEL: &str = "subq-savant-latest";
-const BASE_URL: &str = "https://api.subq.ai/v1";
+pub const BASE_URL: &str = "https://api.subq.ai/v1";
 const KEY_FILE: &str = "subq-api-key";
 
 fn key(value: &str) -> io::Result<&str> {
@@ -18,7 +18,7 @@ fn key(value: &str) -> io::Result<&str> {
     Ok(value)
 }
 
-fn credential(data: &Path) -> io::Result<String> {
+pub(crate) fn credential(data: &Path) -> io::Result<String> {
     let value = fs::read_to_string(data.join(KEY_FILE))
         .map_err(|_| io::Error::other("Add your SubQ API key under Settings › Agents › SubQ"))?;
     Ok(key(&value)?.to_owned())

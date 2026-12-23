@@ -126,7 +126,7 @@ mod tests {
     }
 
     fn entry(at: &str, actor: &str, project: &str) -> HistoryEntry {
-        HistoryEntry { at: at.into(), actor: actor.into(), project_id: project.into(), item_id: None, tried: "t".into(), outcome: String::new(), next: String::new(), link: None }
+        HistoryEntry { at: at.into(), actor: actor.into(), project_id: project.into(), item_id: None, tried: "t".into(), outcome: String::new(), next: String::new(), link: None, concerns: Vec::new() }
     }
 
     #[test]

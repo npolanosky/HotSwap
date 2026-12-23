@@ -5,6 +5,7 @@
 // hands over its state and actions through `initPhone(bridge)`; what is shown is worked out in
 // phonemodel.js. Each tab keeps a stack of screens; Back (mobile.js) closes the top one.
 import { api } from './api.js';
+import { concernBanner, concernsOf } from './concerns.js';
 import { openSupervisor } from './supervisor.js';
 import { renderMarkdown, inline as inlineMd } from './markdown.js';
 import { confirmPaneClose } from './pane.js';
@@ -247,10 +248,10 @@ const md = (t) => `<div class="md">${renderMarkdown(t ?? '')}</div>`;
 function handoffs(list) {
   return list.map((h) => `<div class="phand"><div>${inlineMd(h.tried ?? '')}</div>${h.outcome ? `<div class="out">→ ${inlineMd(h.outcome)}</div>` : ''}${h.next ? `<div class="dim">Next: ${inlineMd(h.next)}</div>` : ''}</div>`).join('');
 }
-function reviewDetails(rv) {
+function reviewDetails(rv, flags = rv?.handoffs?.at(-1)?.concerns) {
   if (!rv) return '<div class="dim small">Nothing logged for this run.</div>';
   const n = (xs) => xs?.length ?? 0;
-  return `${n(rv.handoffs) ? handoffs(rv.handoffs) : '<div class="dim small">No handoff posted.</div>'}
+  return `${concernBanner(flags)}${n(rv.handoffs) ? handoffs(rv.handoffs) : '<div class="dim small">No handoff posted.</div>'}
     <div class="dim small">${n(rv.commits)} commit${n(rv.commits) === 1 ? '' : 's'} · ${n(rv.changes)} uncommitted file${n(rv.changes) === 1 ? '' : 's'}</div>
     ${n(rv.commits) || n(rv.changes) ? `<details class="small"><summary>Files and commits</summary><ul class="mono">${[...(rv.commits ?? []), ...(rv.changes ?? [])].map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}`;
 }
@@ -315,7 +316,11 @@ function reviewCard(r) {
       api.itemReview(r.card.id, M.itemKey(r.item)).then((s) => ui.snaps.set(key, s), () => ui.snaps.set(key, null)).finally(() => redraw());
     }
     const snap = ui.snaps.get(key);
-    details = snap === 'loading' ? '<div class="dim small">Loading…</div>' : snap ? `<div class="dim small">At its handoff, ${M.since(snap.at)} ago</div>${reviewDetails(snap.review)}` : '<div class="dim small">Nothing logged for this item.</div>';
+    const history = ui.details.get(r.card.id)?.history;
+    const last = history?.findLast((h) => h.item_id === M.itemKey(r.item) && h.actor !== 'me');
+    details = snap === 'loading' ? '<div class="dim small">Loading…</div>' : snap ? `<div class="dim small">At its handoff, ${M.since(snap.at)} ago</div>${reviewDetails(snap.review, [])}` : last ? handoffs([last]) : '<div class="dim small">Nothing logged for this item.</div>';
+    // From the project history, so a card with no saved review still shows its warnings (D134).
+    details = concernBanner(concernsOf(history, M.itemKey(r.item))) + details;
   }
   const label = r.kind === 'item' ? M.itemLabel(r.item) : r.ref.label;
   const o = { kind: r.kind, p: r.card?.id ?? '', key: r.item ? M.itemKey(r.item) : r.ref?.item_id ?? '', for: k };

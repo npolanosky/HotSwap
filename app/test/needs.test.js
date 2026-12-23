@@ -20,3 +20,11 @@ test('nothing waiting gives no rows and a stable signature', () => {
   assert.deepEqual(needsYou({}), []);
   assert.equal(needsSignature([]), needsSignature(needsYou({ sessions: [{ status: 'idle' }] })));
 });
+
+test('flagged reviews are named for their concern and come before plain ones', () => {
+  const rows = needsYou({ reviews: [
+    { project: 'P', id: 'D1', title: 'Plain', key: 'a' },
+    { project: 'P', id: 'D2', title: 'Risky', key: 'b', concerns: [{ kind: 'danger', text: 'x' }] },
+  ] });
+  assert.deepEqual(rows.map((r) => [r.item, r.concern ?? null]), [['b', 'danger'], ['a', null]]);
+});

@@ -15,6 +15,8 @@ pub const MAX_BYTES: u64 = 40 * 1024 * 1024;
 /// Largest image sent inline as a preview; bigger ones show a type badge instead.
 const MAX_IMAGE_PREVIEW: u64 = 6 * 1024 * 1024;
 const TEXT_PREVIEW: usize = 600;
+/// Largest text file the viewer reads whole (D136); longer ones show their first part.
+const MAX_TEXT_READ: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Attachment {
@@ -224,6 +226,28 @@ pub fn preview(data: &Path, id: &str) -> io::Result<Preview> {
     Ok(Preview { kind: "text", data: text.chars().take(TEXT_PREVIEW).collect() })
 }
 
+/// The whole text of a file for the viewer (D136): kind `text`, or `text_cut` when it is longer
+/// than the read cap (then `data` is the first part). Binary files give kind `none`.
+pub fn read_text(data: &Path, id: &str) -> io::Result<Preview> {
+    use std::io::Read;
+    let a = find(data, id)?;
+    let f = fs::File::open(path_of(data, &a))?;
+    let mut head = Vec::new();
+    f.take(MAX_TEXT_READ + 1).read_to_end(&mut head)?;
+    let cut = head.len() as u64 > MAX_TEXT_READ;
+    if cut { head.truncate(MAX_TEXT_READ as usize); }
+    if head.contains(&0) {
+        return Ok(Preview { kind: "none", data: String::new() });
+    }
+    // Cut at the cap, a multibyte character may be split: keep the valid part only.
+    let text = match std::str::from_utf8(&head) {
+        Ok(t) => t.to_string(),
+        Err(e) if cut && e.error_len().is_none() => String::from_utf8_lossy(&head[..e.valid_up_to()]).into_owned(),
+        Err(_) => return Ok(Preview { kind: "none", data: String::new() }),
+    };
+    Ok(Preview { kind: if cut { "text_cut" } else { "text" }, data: text })
+}
+
 /// The raw bytes, for opening or saving the file from the page.
 pub fn read_bytes(data: &Path, id: &str) -> io::Result<(Attachment, Vec<u8>)> {
     let a = find(data, id)?;
@@ -318,6 +342,16 @@ mod tests {
         assert_eq!(preview(&d, &txt.id).unwrap(), Preview { kind: "text", data: "héllo".into() });
         let bin = add(&d, "p", None, "b.bin", &[1, 0, 2], "t").unwrap();
         assert_eq!(preview(&d, &bin.id).unwrap().kind, "none");
+    }
+
+    #[test]
+    fn reads_whole_text_and_refuses_binary() {
+        let d = tmp("full");
+        let md = "# T\n\n".repeat(2000); // ~12 kB: past the 600-char thumbnail
+        let f = add(&d, "p", None, "n.md", md.as_bytes(), "t").unwrap();
+        assert_eq!(read_text(&d, &f.id).unwrap(), Preview { kind: "text", data: md });
+        let bin = add(&d, "p", None, "b.bin", &[1, 0, 2], "t").unwrap();
+        assert_eq!(read_text(&d, &bin.id).unwrap().kind, "none");
     }
 
     #[test]

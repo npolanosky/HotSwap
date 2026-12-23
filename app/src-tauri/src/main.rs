@@ -163,6 +163,7 @@ fn main() {
             attach_from_host,
             browse_files,
             attachment_preview,
+            attachment_text,
             attachment_move,
             attachment_remove,
             install_skill,

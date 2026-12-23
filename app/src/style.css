@@ -1119,6 +1119,20 @@ ul.assets { list-style: none; margin: 0; padding: 0; display: grid; grid-templat
 .assetbox { max-width: min(90vw, 900px); }
 .assetbox img { max-width: 100%; max-height: 70vh; display: block; margin: 0 auto 10px; }
 .assetbox pre { max-height: 60vh; overflow: auto; white-space: pre-wrap; }
+/* Viewer (D136): rich views of agent-written files */
+.viewerbox { width: min(92vw, 1000px); max-width: none; }
+.viewerbox h3 { display: flex; align-items: center; gap: 8px; }
+.viewerbox h3 .vw-toggle { margin-left: auto; }
+.vw-body { max-height: 70vh; overflow: auto; }
+.vw-body pre.vw-source { max-height: none; overflow: visible; white-space: pre-wrap; word-break: break-word; }
+.vw-frame { width: 100%; height: 66vh; border: 1px solid var(--line, #8884); border-radius: 6px; background: #fff; }
+.vw-svg { text-align: center; }
+.vw-svg img { max-width: 100%; max-height: 66vh; }
+.vw-table { overflow: auto; }
+.vw-table table { border-collapse: collapse; font-size: 0.9em; }
+.vw-table th, .vw-table td { border: 1px solid #8884; padding: 3px 8px; text-align: left; vertical-align: top; white-space: nowrap; }
+.vw-table th { position: sticky; top: 0; background: var(--panel, #1118); }
+
 .msearchnote { margin-left: 8px; white-space: nowrap; }
 .msearch { margin-left: auto; order: 9; min-width: 180px; font-size: 14px; }
 
@@ -1332,3 +1346,13 @@ dialog.reviewView::backdrop { background: rgba(0, 0, 0, .55); }
 .reviewView pre.diff .dk { color: var(--accent); }
 .reviewView pre.diff .dh { color: var(--dim); font-weight: 600; }
 body.mobile dialog.reviewView { width: 100vw; max-height: 100dvh; height: 100dvh; border-radius: 0; }
+
+/* D134: what a handoff flagged, above the handoff and on the card. */
+.concerns { border: 2px solid #d9a21b; border-radius: 6px; padding: 6px 10px; margin: 6px 0; background: rgba(217, 162, 27, .14); }
+.concerns.danger { border-color: #e0453a; background: rgba(224, 69, 58, .16); }
+.concern + .concern { margin-top: 6px; }
+.concern b { color: #d9a21b; }
+.concern.danger b { color: #e0453a; }
+.concerntag { display: inline-block; font-size: 11px; font-weight: 700; padding: 0 6px; border-radius: 4px; border: 1px solid #d9a21b; color: #d9a21b; }
+.concerntag.danger, .need.flag-danger .nk { border-color: #e0453a; color: #e0453a; }
+.need.flag-conflict .nk, .need.flag-alternative .nk { color: #d9a21b; }

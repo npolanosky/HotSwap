@@ -15,6 +15,7 @@ import { modelExclusionsHtml } from './model-exclusions.js';
 import { sec, group, row, check, wide, more, chip, keepOpen, keepScroll } from './settings-ui.js';
 import { projectWaits, waitSignature } from './decisions.js';
 import { needsYou, needsSignature, NEEDS_LABEL } from './needs.js';
+import { CONCERN, concernBanner, concernsOf, concernTag } from './concerns.js';
 import { api } from './api.js';
 import { cardIdentity, creatorLabel, editIdentity, saveCardIdentity } from './identity.js';
 import { reassign } from './reassign.js';
@@ -692,6 +693,7 @@ function itemCard(item, { edit = false, ticket = null, kanban = false, fresh = f
   return `<li tabindex="0" data-key="${key}" class="card st-${item.status}${open ? ' open' : ''}${id ? ' has-id' : ''}${inReview ? ' inreview' : ''}${fresh ? ' fresh' : ''}" ${fresh && !inReview ? 'title="Finished since the last commit"' : ''} aria-expanded="${open}" ${inReview ? `title="${ticket?.stage === 'review' ? 'Click to review this ticket' : 'Double-click to review it in the console'}"` : ''}>
     <div class="ch"><span class="hd">${inlineMd(head)}</span>${edit ? '<button class="small" data-edit-next title="Set your own next step (N)">✎</button>' : ''}${id ? `<span class="cid">${esc(id)}</span>` : ''}</div>
     ${state.detail?.attribution?.[itemKey(item)] ? `<div class="small dim">By ${esc(creatorLabel(state.detail.attribution[itemKey(item)]))}</div>` : ''}
+    ${inReview ? concernTag(concernsOf(state.detail?.history, itemKey(item))) : ''}
     ${rest && !cut ? `<div class="rest">${inlineMd(rest)}</div>` : ''}
     ${state.settings.auto_route && kanban && columnOf(item, ticket) === 'Ready' ? '<div class="small dim">Estimate · ' + esc(preview({ label: item.title }, prefOf(item), state.selected?.settings, state.models, state.settings.hierarchy, state.settings.excluded_auto_models)) + '</div>' : ''}
     ${kanban ? linkBadge(item) : ''}
@@ -1424,7 +1426,7 @@ function renderModalNow() {
         ${d?.history.length ? `<ul class="log">${hs.hits.map((h) => {
           const failed = /^(fail|didn.?t|broke|no luck)/i.test(h.outcome);
           const hl = state.histFocus && h.item_id && (h.item_id === state.histFocus || h.item_id.endsWith(`#${state.histFocus.split('#').pop()}`)); // D115
-          return `<li${hl ? ' class="histhl"' : ''}><div class="when">${esc(h.at.replace('T', ' ').slice(0, 16))} · ${esc(h.actor)}</div><div>${esc(h.tried)}</div>
+          return `<li${hl ? ' class="histhl"' : ''}><div class="when">${esc(h.at.replace('T', ' ').slice(0, 16))} · ${esc(h.actor)} ${concernTag(h.concerns)}</div><div>${esc(h.tried)}</div>
             ${h.outcome ? `<div class="out ${failed ? 'failed' : ''}">→ ${esc(h.outcome)}</div>` : ''}${h.next ? `<div class="body">Next: ${esc(h.next)}</div>` : ''}${h.item_id && !locked && itemByKey(h.item_id) ? `<div class="histlink"><button class="small linkchip" data-chain="${esc(h.item_id)}" title="Show its card">${esc(linkLabel(h.item_id))}</button> <button class="small followup" data-follow="${esc(h.item_id)}" title="New To do card that follows this one: its run starts with this card's work as context">↳ Follow up…</button></div>` : ''}</li>`;
         }).join('')}</ul>` : '<div class="dim small">None yet.</div>'}
       </section>
@@ -1874,7 +1876,8 @@ function itemReviewSlot(rv) {
   return `<div class="rvhead"><div><div class="slotlabel">REVIEW · ${esc(nameOf(rv.project_id))}</div><div class="rvtitle">${esc(itemLabel(item))}</div></div><button type="button" id="irX" aria-label="Close" title="Close">✕</button></div>
     <div class="review rvbody">
       ${tk ? `<div class="small"><span class="tag">${esc(tk.worker)}</span> ${esc(tk.job)}${tk.note ? ` · ${esc(tk.note)}` : ''}</div>${tk.last ? `<div class="handoff md dim">${inlineMd(short(tk.last, 400))}</div>` : ''}` : ''}
-      ${snap ? `<div class="dim small">As of its handoff, ${esc(hhmmOrDate(snap.at))}</div>${reviewDetails(snap.review, ' at handoff')}`
+      ${concernBanner(concernsOf(state.detail?.history, here ? rv.key : null))}
+      ${snap ? `<div class="dim small">As of its handoff, ${esc(hhmmOrDate(snap.at))}</div>${reviewDetails(snap.review, ' at handoff', [])}`
         : snap === undefined ? '<div class="dim small">Loading…</div>'
         : hist.map((h) => `<div class="handoff md"><div>${inlineMd(h.tried)}</div>${h.outcome ? `<div class="out">→ ${inlineMd(h.outcome)}</div>` : ''}${h.next ? `<div class="dim">Next: ${inlineMd(h.next)}</div>` : ''}</div>`).join('')}
       ${logged ? `<div class="handoff md"><div class="dim small">From ${esc(state.detail.records.log_source ?? 'the plan log')}${logged.date ? ` · ${esc(logged.date)}` : ''}: ${esc(logged.title)}</div>${logged.lines.slice(0, 4).map((l) => `<div>${inlineMd(l)}</div>`).join('')}</div>` : ''}
@@ -2518,9 +2521,9 @@ function runState(active) {
 
 /** A run's review: handoffs, commits since its start, uncommitted files. Shared by the active
  *  slot and a Review card's snapshot (F7, `when`: "at handoff" wording). */
-function reviewDetails(rv, when = '') {
+function reviewDetails(rv, when = '', flags = rv.handoffs.at(-1)?.concerns) {
   const list = (xs, cls) => `<ul class="plain small ${cls}">${xs.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>`;
-  return `${rv.handoffs.length ? rv.handoffs.map((h) => `<div class="handoff md"><div>${inlineMd(h.tried)}</div>
+  return `${concernBanner(flags)}${rv.handoffs.length ? rv.handoffs.map((h) => `<div class="handoff md"><div>${inlineMd(h.tried)}</div>
           ${h.outcome ? `<div class="out">→ ${inlineMd(h.outcome)}</div>` : ''}${h.next ? `<div class="dim">Next: ${inlineMd(h.next)}</div>` : ''}</div>`).join('')
         : '<div class="dim small">No handoff posted.</div>'}
       ${rv.commits.length ? `<details><summary class="small">${rv.commits.length}${rv.truncated ? '+' : ''} commit${rv.commits.length === 1 ? '' : 's'} since start${when}</summary>${list(rv.commits, 'mono')}</details>`
@@ -2640,7 +2643,7 @@ function drawNeeds() {
   const open = state.selected;
   const reviews = open && state.sessionsLoaded
     ? (state.detail?.records?.items ?? []).filter((i) => columnOf(i, ticketFor(state.squad, i)) === 'Review')
-      .map((i) => ({ project: open.name, id: i.id, title: i.title, key: itemKey(i) }))
+      .map((i) => ({ project: open.name, id: i.id, title: i.title, key: itemKey(i), concerns: concernsOf(state.detail?.history, itemKey(i)) }))
     : [];
   const rows = needsYou({ sessions: state.sessions, questions: state.questions, reviews, nameOf });
   const sig = needsSignature(rows);
@@ -2648,7 +2651,7 @@ function drawNeeds() {
   el.dataset.sig = sig;
   el.hidden = !rows.length;
   el.innerHTML = rows.length ? `<h3>Needs you <span class="n">${rows.length}</span></h3><ul class="plain">${rows.map((r, i) =>
-    `<li class="need ${r.kind}" data-i="${i}" tabindex="0" title="Click to go to it"><span class="nk">${NEEDS_LABEL[r.kind]}</span> <span class="proj">${esc(r.project ?? '')}</span> <span class="nt">${esc(short(r.text, 90))}</span></li>`).join('')}</ul>` : '';
+    `<li class="need ${r.kind}${r.concern ? ` flag-${r.concern}` : ''}" data-i="${i}" tabindex="0" title="Click to go to it"><span class="nk">${r.concern ? `⚠ ${CONCERN[r.concern].short}` : NEEDS_LABEL[r.kind]}</span> <span class="proj">${esc(r.project ?? '')}</span> <span class="nt">${esc(short(r.text, 90))}</span></li>`).join('')}</ul>` : '';
   el.querySelectorAll('li.need').forEach((li) => {
     const r = rows[+li.dataset.i];
     const go = () => {
@@ -3427,6 +3430,29 @@ async function pollOllama() {
   renderServiceBars();
 }
 
+// D135: SubQ has no plan-usage reading, so the top bar shows what its API says: reachable,
+// rate limited (the usage signal), or rejecting the key.
+let subqProbe = null;
+function subqConnection() {
+  if (!state.models.subq_configured) return { tone: 'dim', label: 'Set up in Settings' };
+  const r = state.subqConnection;
+  if (!r) return { tone: 'dim', label: 'Checking…' };
+  if (r.ok) return { tone: 'ok', label: 'Connected' };
+  if (/rate limit/i.test(r.error)) return { tone: 'bad', label: 'Rate limited', detail: r.error };
+  if (/rejected/i.test(r.error)) return { tone: 'bad', label: 'Key rejected', detail: r.error };
+  return { tone: 'bad', label: 'Unavailable', detail: r.error };
+}
+async function pollSubq() {
+  if (document.hidden || subqProbe || !state.models.subq_configured) return;
+  const probe = subqProbe = {};
+  let result;
+  try { await api.testSubq(); result = { ok: true }; } catch (e) { result = { ok: false, error: String(e) }; }
+  if (subqProbe !== probe) return;
+  subqProbe = null;
+  state.subqConnection = result;
+  renderServiceBars();
+}
+
 // ---------- limit guard (D50) ----------
 // The server pauses agents near the plan's usage limit (a Claude Code hook) and types a resume
 // prompt into each once the limit resets. Here: the queue waits meanwhile, and the state shows.
@@ -3503,9 +3529,10 @@ async function loadInventory(settings, fresh = false) {
     const available = new Set(deps.deps.filter(d => d.path).map(d => d.id));
     available.delete('ollama');
     if (!available.has('tmux')) available.delete('codex');
-    if (available.has('codex') && models.subq_configured) available.add('subq');
     // G7: Hot Swap's own loop drives Ollama, so it needs only tmux (and a model, checked by the router).
     if (available.has('tmux')) available.add('ollama');
+    // D133: SubQ runs in Codex, or in the built-in loop when Codex is missing or Settings picks it.
+    if (models.subq_configured && (available.has('codex') || (available.has('tmux') && settings.subq_harness !== 'codex'))) available.add('subq');
     inventory = { models, available, host: settings.ollama_host };
     inventoryAt = Date.now();
   }
@@ -3736,8 +3763,7 @@ function serviceStatuses() {
       detail: r?.ok ? `${r.models} model${r.models === 1 ? '' : 's'}` : r?.error,
       fleet: r?.herd_fleet,
     } : key === 'subq' ? {
-      tone: state.models.subq_configured ? 'ok' : 'dim',
-      label: state.models.subq_configured ? 'Key saved' : 'Set up in Settings',
+      ...subqConnection(),
     } : null;
     return { key, name: probe?.herd ? 'Ollama Herd' : label, activity, connection, usage: state.usage?.[key] };
   });
@@ -5045,7 +5071,9 @@ function renderSettings() {
           <button type="button" class="small" id="subqSave" ${subqBusy ? 'disabled' : ''}>Save</button>
           <button type="button" class="small" id="subqTest" ${subqBusy || !state.models.subq_configured ? 'disabled' : ''}>Test</button>
           <button type="button" class="small" id="subqRemove" ${subqBusy || !state.models.subq_configured ? 'disabled' : ''}>Remove</button>`,
-          `<div aria-live="polite">${esc(subqResult)}</div>Savant runs through Codex using your SubQ account. Get a key from the <a href="https://console.subq.ai/" target="_blank" rel="noopener noreferrer">SubQ console</a>.`, 'subqKey'))}
+          `<div aria-live="polite">${esc(subqResult)}</div>Savant runs through Codex when it's installed, or Hot Swap's built-in agent loop, using your SubQ account. Get a key from the <a href="https://console.subq.ai/" target="_blank" rel="noopener noreferrer">SubQ console</a>.`, 'subqKey')
+        + row('Runs with', `<select id="subqHarness" class="small">${[['', 'Automatic'], ['builtin', 'Hot Swap (built in)'], ['codex', 'Codex']].map(([v, l]) => `<option value="${v}" ${sel((state.settings.subq_harness ?? '') === v)}>${l}</option>`).join('')}</select>`,
+          `Automatic uses Codex when it's installed, otherwise Hot Swap’s built-in agent.${more('moreSubqHarness', 'The built-in agent calls SubQ’s chat API directly with the key above, so SubQ keeps working without Codex. Codex is the stronger harness; pick Hot Swap (built in) to avoid it, for example when it is signed out or rate limited.')}`, 'subqHarness'))}
       ${(() => {
         const L = state.limits?.guard;
         return sec('sec-limit', 'Usage limit', !L ? '<div class="dim small">Checking…</div>' : check(
@@ -5181,6 +5209,7 @@ function renderSettings() {
   $('#ollamaSave')?.addEventListener('click', () => setOllama($('#ollamaHost').value.trim()));
   $('#ollamaHost')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') setOllama(e.target.value.trim()); });
   $('#ollamaReset')?.addEventListener('click', () => setOllama(''));
+  $('#subqHarness')?.addEventListener('change', (e) => { state.settings.subq_harness = e.target.value || null; inventory = null; saveSettings(); });
   $('#ollamaHarness')?.addEventListener('change', (e) => { state.settings.ollama_harness = e.target.value || null; ollamaTest = null; paintOllamaTest(); saveSettings(); });
   paintOllamaTest();
   $('#ollamaHost')?.addEventListener('input', () => { ollamaTest = null; paintOllamaTest(); });
@@ -5204,9 +5233,11 @@ function renderSettings() {
       if (action === 'test') {
         await api.testSubq();
         subqResult = 'SubQ accepted the key.';
+        state.subqConnection = { ok: true };
       } else {
         await api.setSubqKey(key);
         state.models = { ...state.models, subq_configured: action === 'save' };
+        state.subqConnection = null; subqProbe = null; if (action === 'save') pollSubq();
         inventory = null;
         subqResult = action === 'save' ? 'Key saved.' : 'Key removed.';
         renderServiceBars();
@@ -5685,8 +5716,10 @@ window.addEventListener('mouseup', (e) => {
   renderServiceBars();
   pollOllama();
   setInterval(pollOllama, 30_000);
+  pollSubq();
+  setInterval(pollSubq, 60_000);
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) { pollOllama(); refreshOpenPlan(); }
+    if (!document.hidden) { pollOllama(); pollSubq(); refreshOpenPlan(); }
   });
   await Promise.all([pollSessions(), pollUsage()]);
   setInterval(pollSessions, 4000);

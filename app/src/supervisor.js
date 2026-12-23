@@ -6,7 +6,7 @@ function choices({ deps }, models) {
   const installed = (name) => deps.some((d) => d.id === name && d.path);
   const list = [];
   const add = (agent, model, label) => list.push({ agent, model, label });
-  if (installed('subq') || (installed('codex') && models.subq_configured)) {
+  if (installed('subq') || (models.subq_configured && (installed('codex') || installed('tmux')))) {
     for (const m of models.subq ?? []) add('subq', m.id, 'SubQ · ' + m.label);
   }
   if (installed('claude')) add('claude', 'opus', 'Claude · Opus (latest)');
