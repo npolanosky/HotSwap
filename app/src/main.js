@@ -4668,12 +4668,15 @@ async function addExistingFolder() {
 /** New project (F4): a small form at `at` (screen point, where the cart will land) or under the
  *  top bar's + button. On the sandbox board it makes a mini in that case. */
 function openNewProject(at = null, group = null, sandbox = state.sandbox) {
+  const maxFolderBytes = 255;
+  const maxStepTitle = 297; // The plan reader counts the starter card's "A1 " within its 300-character limit.
   const box = $('#newProject');
   const where = sandbox ? `${state.paths?.root ?? '~/Projects'}/${sandbox}` : `${state.paths?.root ?? '~/Projects'}${group ? `/${group.name}` : ''}`;
   box.innerHTML = `<form>
     <div class="ctx-head">${sandbox ? 'New experiment' : group ? `New project in ${esc(group.name.split('/').pop())}` : 'New project'} <span class="dim">in ${esc(where)}</span></div>
-    <input name="name" type="text" placeholder="Folder name" autocomplete="off" required>
-    <input name="first" type="text" placeholder="First step (optional)" autocomplete="off">
+    <input name="name" type="text" placeholder="Project title (folder name)" aria-label="Project title" maxlength="${maxFolderBytes}" autocomplete="off" required>
+    <textarea name="description" rows="4" placeholder="Project description (optional, saved in README.md)" aria-label="Project description"></textarea>
+    <input name="first" type="text" placeholder="First step title (optional)" aria-label="First step title" title="Up to ${maxStepTitle} characters" maxlength="${maxStepTitle}" autocomplete="off">
     <label><input name="git" type="checkbox" ${sandbox ? '' : 'checked'}> git init</label>
     <label><input name="plan" type="checkbox" ${sandbox ? '' : 'checked'}> Start a plan (plan/PLAN.md)</label>
     <div class="err dim" hidden></div>
@@ -4688,6 +4691,10 @@ function openNewProject(at = null, group = null, sandbox = state.sandbox) {
   const close = () => { box.hidden = true; $('#stage').focus(); };
   form.querySelector('[data-x]').onclick = close;
   form.onkeydown = (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
+  form.name.oninput = () => {
+    const bytes = new TextEncoder().encode(form.name.value.trim()).length;
+    form.name.setCustomValidity(bytes > maxFolderBytes ? `Shorten the project title to fit in ${maxFolderBytes} UTF-8 bytes.` : '');
+  };
   // A first step only means something with a plan to put it in.
   form.first.oninput = () => { if (form.first.value.trim()) form.plan.checked = true; };
   form.onsubmit = async (e) => {
@@ -4695,7 +4702,15 @@ function openNewProject(at = null, group = null, sandbox = state.sandbox) {
     const errEl = form.querySelector('.err');
     let name;
     try {
-      name = await api.createProject({ name: form.name.value, case: sandbox, group: group?.name ?? null, git: form.git.checked, plan: form.plan.checked, first_step: form.first.value.trim() || null });
+      name = await api.createProject({
+        name: form.name.value,
+        description: form.description.value,
+        case: sandbox,
+        group: group?.name ?? null,
+        git: form.git.checked,
+        plan: form.plan.checked,
+        first_step: form.first.value.trim() || null,
+      });
     } catch (err) { errEl.textContent = String(err); errEl.hidden = false; return; }
     close();
     await loadBoard();

@@ -21,7 +21,7 @@ const DECISION_DIRS: &[&str] = &["plan/decisions", "docs/decisions"];
 const DECISION_FILES: &[&str] = &["docs/decisions.md", "DECISIONS.md"];
 const NOTE_FILES: &[&str] = &["AGENTS.md", "CLAUDE.md"];
 const MAX_BYTES: u64 = 1 << 20;
-const MAX_TITLE: usize = 300;
+pub(crate) const MAX_TITLE: usize = 300;
 const MAX_LOG: usize = 100; // the History tab shows 30; Review falls back on older ones (an item's entry)
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]

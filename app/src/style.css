@@ -344,12 +344,14 @@ ul.agents { list-style: none; margin: 0; padding: 0; }
 }
 #ctxmenu[hidden] { display: none; }
 #newProject {
-  position: fixed; z-index: 31; width: 300px; padding: 8px;
+  position: fixed; z-index: 31; width: min(320px, calc(100vw - 12px)); padding: 8px;
+  max-height: calc(100dvh - 12px); overflow: auto;
   background: color-mix(in srgb, var(--panel) 96%, transparent); backdrop-filter: blur(6px);
   border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 12px 32px #0008;
 }
 #newProject[hidden] { display: none; }
 #newProject form { display: flex; flex-direction: column; gap: 6px; }
+#newProject textarea { resize: vertical; }
 #newProject .ctx-head { font-weight: 700; padding: 2px 2px 4px; }
 #newProject .ctx-head .dim { font-weight: 400; font-size: 12px; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #newProject label { display: flex; gap: 6px; align-items: center; font-size: 13px; }
@@ -906,7 +908,7 @@ body.mobile #ctxmenu > button { min-height: 48px; padding: 0 12px; font-size: 16
 body.mobile #ctxmenu kbd { display: none; }
 body.mobile .ctx-colors .sw { max-width: none; gap: 10px; }
 body.mobile .ctx-colors .sw button { width: 36px; height: 36px; min-width: 36px; min-height: 36px; }
-body.mobile #newProject { left: 8px !important; right: 8px; top: auto !important; bottom: calc(8px + var(--sab) + var(--kb, 0px)); width: auto; }
+body.mobile #newProject { left: 8px !important; right: 8px; top: auto !important; bottom: calc(8px + var(--sab) + var(--kb, 0px)); width: auto; max-height: calc(100dvh - 16px - var(--sab) - var(--kb, 0px)); }
 body.mobile #toast { bottom: calc(20px + var(--sab) + var(--kb, 0px)); max-width: 92vw; }
 body.mobile #tip { display: none; }
 body.mobile dialog { max-width: 100vw; max-height: 100dvh; width: 100vw; margin: 0; border-radius: 0; inset: 0; padding: 12px 12px calc(12px + var(--sab)); overflow: auto; box-sizing: border-box; }

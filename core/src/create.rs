@@ -1,17 +1,22 @@
 //! New projects (F4): a new folder in the projects root, or a mini in the Sandbox case,
-//! optionally with `git init` and a starter `plan/PLAN.md`. Only ever creates; never
+//! optionally with a README, `git init` and a starter `plan/PLAN.md`. Only ever creates; never
 //! touches an existing folder (decision 0016). Also Upgrade Project (F2): a mini's folder
 //! moves up to the root, keeping its id.
 
 use crate::store::Store;
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+const FIRST_STEP_PREFIX: &str = "A1 ";
+const MAX_FIRST_STEP_TITLE: usize = crate::records::MAX_TITLE - FIRST_STEP_PREFIX.len();
+
 pub struct NewProject<'a> {
     pub name: &'a str,
+    /// Optional README body, independent of whether a starter plan is requested.
+    pub description: Option<&'a str>,
     /// The Sandbox case folder to create it in (e.g. `Sandbox`); `None` = the projects root.
     pub case: Option<&'a str>,
     /// An existing group (`shop`, or a subgroup `shop/cnc`) to create it in: `<group>/<name>` (D8).
@@ -56,6 +61,13 @@ pub fn ensure_sandbox(root: &Path) -> Result<String, String> {
 /// `create` with the groups given rather than the process-wide ones.
 pub fn create_in(root: &Path, p: &NewProject, groups: &std::collections::BTreeSet<String>) -> Result<(String, PathBuf), String> {
     let name = check_name(p.name)?;
+    const MAX_FOLDER_BYTES: usize = 255;
+    if name.len() > MAX_FOLDER_BYTES {
+        return Err(format!("the project title must fit in {MAX_FOLDER_BYTES} UTF-8 bytes"));
+    }
+    if p.plan && p.first_step.is_some_and(|s| s.trim().chars().count() > MAX_FIRST_STEP_TITLE) {
+        return Err(format!("the first step title can be at most {MAX_FIRST_STEP_TITLE} characters"));
+    }
     let (key, parent) = match p.case {
         None if p.group.is_some() => {
             let g = p.group.unwrap_or_default();
@@ -81,6 +93,11 @@ pub fn create_in(root: &Path, p: &NewProject, groups: &std::collections::BTreeSe
         io::ErrorKind::AlreadyExists => format!("{key} already exists"),
         _ => format!("couldn't create {}: {e}", dir.display()),
     })?;
+    if let Some(description) = p.description.filter(|s| !s.trim().is_empty()) {
+        fs::File::create_new(dir.join("README.md"))
+            .and_then(|mut file| writeln!(file, "# {name}\n\n{description}"))
+            .map_err(|e| format!("created {key}, but couldn't write README.md: {e}"))?;
+    }
     if p.plan {
         fs::create_dir(dir.join("plan")).map_err(|e| e.to_string())?;
         fs::write(dir.join("plan/PLAN.md"), starter_plan(name, p.first_step)).map_err(|e| e.to_string())?;
@@ -198,7 +215,7 @@ fn relocate(store: &mut Store, root: &Path, from_key: &str, to_key: &str, keep_p
 pub(crate) fn starter_plan(name: &str, first: Option<&str>) -> String {
     let first = first.map(str::trim).filter(|s| !s.is_empty());
     let objective = first.unwrap_or("");
-    let item = first.map(|f| format!("- [ ] A1 {f}\n")).unwrap_or_default();
+    let item = first.map(|f| format!("- [ ] {FIRST_STEP_PREFIX}{f}\n")).unwrap_or_default();
     format!("# {name} plan\n\nActive phase: **Phase 1: Start**\nObjective: {objective}\n\n## Phase 1: Start\n\nDone when: \n\n{item}")
 }
 
@@ -214,7 +231,7 @@ mod tests {
     }
 
     fn np<'a>(name: &'a str, case: Option<&'a str>) -> NewProject<'a> {
-        NewProject { name, case, group: None, git: false, plan: true, first_step: Some("Make it blink") }
+        NewProject { name, description: None, case, group: None, git: false, plan: true, first_step: Some("Make it blink") }
     }
 
     #[test]
@@ -230,6 +247,35 @@ mod tests {
         assert!(root.join("Sandbox/toy/plan/PLAN.md").is_file());
         let r = crate::records::read(&root.join("Lamp"));
         assert_eq!(r.items.len(), 1);
+    }
+
+    #[test]
+    fn preserves_a_long_description_without_a_plan() {
+        let root = tmp("long-description");
+        let description = format!("{}\n\nSecond paragraph.\n- A detail", "First paragraph. ".repeat(30));
+        let project = NewProject { description: Some(&description), plan: false, ..np("Lamp", None) };
+        let (_, dir) = create(&root, &project).unwrap();
+        assert_eq!(fs::read_to_string(dir.join("README.md")).unwrap(), format!("# Lamp\n\n{description}\n"));
+        assert!(!dir.join("plan").exists());
+        assert!(crate::records::describe(&dir).unwrap().starts_with("First paragraph."));
+    }
+
+    #[test]
+    fn checks_title_limits_before_creating_a_folder() {
+        let root = tmp("title-limits");
+        let oversized_name = "é".repeat(128);
+        assert!(create(&root, &np(&oversized_name, None)).unwrap_err().contains("255 UTF-8 bytes"));
+        let first = "x".repeat(MAX_FIRST_STEP_TITLE + 1);
+        let project = NewProject { first_step: Some(&first), ..np("Lamp", None) };
+        assert!(create(&root, &project).unwrap_err().contains("297 characters"));
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+
+        let name = format!("{}x", "é".repeat(127));
+        let title = &first[..MAX_FIRST_STEP_TITLE];
+        let project = NewProject { first_step: Some(title), ..np(&name, None) };
+        let (key, dir) = create(&root, &project).unwrap();
+        assert_eq!(key, name);
+        assert_eq!(crate::records::read(&dir).items[0].title, format!("A1 {title}"));
     }
 
     #[test]
@@ -320,7 +366,7 @@ mod tests {
         fs::create_dir_all(root.join("shop/cnc")).unwrap();
         fs::create_dir_all(root.join("plain")).unwrap();
         let groups: std::collections::BTreeSet<String> = ["shop".to_string(), "shop/cnc".to_string()].into();
-        let mk = |name, group| create_in(&root, &NewProject { name, case: None, group, git: false, plan: true, first_step: None }, &groups);
+        let mk = |name, group| create_in(&root, &NewProject { name, group, first_step: None, ..np(name, None) }, &groups);
         assert_eq!(mk("lathe", Some("shop")).unwrap().0, "shop/lathe");
         assert!(root.join("shop/lathe/plan/PLAN.md").is_file());
         assert_eq!(mk("mill", Some("shop/cnc")).unwrap().0, "shop/cnc/mill");

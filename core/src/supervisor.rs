@@ -100,6 +100,7 @@ pub fn workspace(store: &mut Store, root: &Path) -> Result<String, String> {
         root,
         &crate::create::NewProject {
             name: &name,
+            description: None,
             case: None,
             group: None,
             git: false,

@@ -291,6 +291,7 @@ fn set_hidden(app: State<'_, App>, id: String, hidden: bool) -> Res<()> {
 #[derive(Deserialize)]
 struct CreateReq {
     name: String,
+    description: Option<String>,
     /// The Sandbox case to create it in; none = the projects root.
     case: Option<String>,
     /// An existing group (or subgroup) to create it in.
@@ -305,7 +306,15 @@ struct CreateReq {
 /// plan. Returns its board name; the next `get_board` gives it an id.
 #[tauri::command]
 fn create_project(app: State<'_, App>, req: CreateReq) -> Res<String> {
-    let p = hotswap_core::create::NewProject { name: &req.name, case: req.case.as_deref(), group: req.group.as_deref(), git: req.git, plan: req.plan, first_step: req.first_step.as_deref() };
+    let p = hotswap_core::create::NewProject {
+        name: &req.name,
+        description: req.description.as_deref(),
+        case: req.case.as_deref(),
+        group: req.group.as_deref(),
+        git: req.git,
+        plan: req.plan,
+        first_step: req.first_step.as_deref(),
+    };
     hotswap_core::create::create(&app.root, &p).map(|(key, _)| key)
 }
 
