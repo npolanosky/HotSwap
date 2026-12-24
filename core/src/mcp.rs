@@ -109,7 +109,7 @@ pub fn claude_config(home: &Path) -> PathBuf {
     }
 }
 
-fn codex_config(home: &Path) -> PathBuf {
+pub(crate) fn codex_config(home: &Path) -> PathBuf {
     match std::env::var_os("CODEX_HOME").filter(|v| !v.is_empty()) {
         Some(d) => PathBuf::from(d).join("config.toml"),
         None => home.join(".codex").join("config.toml"),

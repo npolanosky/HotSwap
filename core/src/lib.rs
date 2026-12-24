@@ -12,6 +12,7 @@ pub mod check;
 pub mod irc;
 pub mod cli;
 pub mod codex;
+mod codex_trust;
 pub mod create;
 pub mod deps;
 pub mod diagrams;

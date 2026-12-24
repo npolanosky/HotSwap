@@ -580,7 +580,8 @@ fn start_inner(dir: &Path, project: &str, item: Option<&str>, label: &str, agent
     let mut cmd = command_with(agent, harness, mode, &name, prompt, model, ollama_host);
     if harness == "codex" {
         // D75: servers turned off for this project (Claude reads its own list).
-        let off = crate::mcp::codex_launch_args(dir);
+        let mut off = crate::mcp::codex_launch_args(dir);
+        off.extend(crate::codex_trust::launch_args(dir));
         let at = cmd.iter().position(|a| a == "codex").map_or(1, |i| i + 1);
         cmd.splice(at..at, off);
     }
