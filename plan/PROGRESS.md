@@ -1,5 +1,15 @@
 # Progress
 
+## 2026-12-24 D142 Documents tab for markdown and agent files
+
+- Added a Documents tab to the project window: file tree with search and switches for agent files and hidden/config files, tabs, reading and editing views, outline, backlinks, `[[wiki]]` and relative links, new document. Choices and omissions: `plan/decisions/0007-documents-tab.md`.
+- Also: the Diagrams tab is now restored after a page refresh (`nav.js` dropped it), and the phone's project tabs scroll instead of being squeezed.
+- Verified: 160 JavaScript tests, the Rust core and web tests (6 new), the production build, and Chromium on a fixture at desktop and 390 px (read, links, edit, save, conflict, new file, search, home file, reload), plus the external-project refusal. Not verified: the native desktop app, a physical phone.
+
+### Handoff
+
+- Sent back with a request to commit: committed on its own (other uncommitted cards left out; the staged tree passed 160 JavaScript tests, the Rust core and web tests and the build). Added D144 (user sign-ins and roles) to the plan. Needs a release.
+
 ## 2026-12-24 J16 SubQ run never starts in a new project
 
 - Cause: Codex (0.179) opens on "Trust this folder?" in any folder it has no saved answer for, before it takes the prompt. The run had a pane but no session, so the board showed nothing. The three projects with stuck SubQ runs had no saved answer; the two where SubQ worked were trusted. It isn't SubQ-specific: every run that uses Codex as its harness gets the same prompt, for plan items and side tasks alike.

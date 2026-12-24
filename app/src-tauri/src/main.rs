@@ -82,6 +82,10 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_board,
+            docs_list,
+            docs_read,
+            docs_save,
+            docs_search,
             project_detail,
             set_owner_done,
             set_owner_status,

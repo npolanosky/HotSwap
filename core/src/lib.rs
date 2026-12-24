@@ -16,6 +16,7 @@ mod codex_trust;
 pub mod create;
 pub mod deps;
 pub mod diagrams;
+pub mod docs;
 pub mod directory;
 pub mod inbox;
 pub mod integrations;

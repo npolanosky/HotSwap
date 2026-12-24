@@ -26,6 +26,7 @@ import { MOBILE_QUERY, wantMobile, renderMobileList, decorateKanban, setMobileBa
 import { initPhone, setPhone } from './phone.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
 import { mountAssets } from './assets.js';
+import { mountDocs } from './docs.js';
 import { mountDiagrams, agentBrief, projectImportBrief } from './diagrams.js';
 import { sideRunRow, sideRunSignature } from './sideruns.js';
 import { logoImage, mountLogo } from './logo.js';
@@ -95,7 +96,7 @@ const state = {
   modalMore: false,     // D120: "More results": any word counts, not all
   msel: new Set(),      // kanban cards picked together (D123): item keys
   mselProject: null,    // the project those keys belong to
-  modalTab: 'board',    // kanban window tab: board | diagrams | history | assets | agents
+  modalTab: 'board',    // kanban window tab: board | documents | diagrams | history | assets | agents
   ownerAdding: false,   // D137: the add form on the For you board
   ownerAddDraft: '',
   drafts: JSON.parse(localStorage.getItem('hotswap.drafts') ?? '{}'), // unsent messages per session
@@ -461,7 +462,7 @@ const projectViews = () => {
 };
 function restoreProjectView(card) {
   const saved = card ? projectViews()[card.id] : null;
-  state.modalTab = ['board', 'diagrams', 'history', 'assets', 'agents'].includes(saved?.tab) ? saved.tab : 'board';
+  state.modalTab = ['board', 'documents', 'diagrams', 'history', 'assets', 'agents'].includes(saved?.tab) ? saved.tab : 'board';
   state.phaseFilter = typeof saved?.phase === 'string' ? saved.phase : 'active';
 }
 function saveProjectView() {
@@ -1503,6 +1504,7 @@ function renderModalNow() {
       ${titleRow(card)}
       <nav class="ltabs mtabs">
         <button data-mtab="board" class="${state.modalTab === 'board' ? 'on' : ''}">Board</button>
+        <button data-mtab="documents" class="${state.modalTab === 'documents' ? 'on' : ''}" title="Markdown documents and agent files, to read and edit">Documents</button>
         <button data-mtab="diagrams" class="${state.modalTab === 'diagrams' ? 'on' : ''}" title="Mermaid charts and system block diagrams">Diagrams</button>
         <button data-mtab="history" class="${state.modalTab === 'history' ? 'on' : ''}">History</button>
         <button data-mtab="assets" class="${state.modalTab === 'assets' ? 'on' : ''}" title="Files and images attached to cards, for reference">Assets</button>
@@ -1528,7 +1530,7 @@ function renderModalNow() {
       ${r && filter !== 'archived' ? (ownerBoard
         ? `<div class="kanban ownerboard">${ownerHits.map(ownerCol).join('')}</div>`
         : (all.length || owners.length || unlinked.length ? `<div class="kanban">${COLUMNS.map(col).join('')}</div>` : '')) : ''}
-    </div>` : state.modalTab === 'agents' ? '<div id="modalAgents"></div>' : state.modalTab === 'assets' ? '<div id="modalAssets" class="massets"></div>' : state.modalTab === 'diagrams' ? '<div id="modalDiagrams" class="mdiagrams"></div>' : `<div class="mhist">
+    </div>` : state.modalTab === 'agents' ? '<div id="modalAgents"></div>' : state.modalTab === 'assets' ? '<div id="modalAssets" class="massets"></div>' : state.modalTab === 'diagrams' ? '<div id="modalDiagrams" class="mdiagrams"></div>' : state.modalTab === 'documents' ? '<div id="modalDocs" class="mdocs"></div>' : `<div class="mhist">
       <section>
         <h3>Plan log ${r?.log_source ? `<span class="dim">${esc(r.log_source)}</span>` : ''}</h3>
         ${logList(r, card, 30)}
@@ -1567,6 +1569,7 @@ function renderModalNow() {
 
   renderModalAgents();
   if (state.modalTab === 'assets') mountAssets($('#modalAssets'), card, all.map((i) => ({ key: itemKey(i), title: `${i.id} ${i.title}` })), { toast, guard });
+  if (state.modalTab === 'documents') mountDocs($('#modalDocs'), card, { api, toast });
   if (state.modalTab === 'diagrams') mountDiagrams($('#modalDiagrams'), card, {
     api, toast, guard,
     updateWithAgent: (diagram) => startDiagramAgent(card, diagram, agentBrief(diagram)),

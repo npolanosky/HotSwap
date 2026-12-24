@@ -1954,6 +1954,41 @@ async fn mcp_set_project(app: State<'_, App>, id: String, name: String, on: bool
     tauri::async_runtime::spawn_blocking(move || hotswap_core::mcp::set_project(&home(), &data, &dir, &name, on)).await.map_err(err)?.map_err(err)
 }
 
+/// A project's folder and whether it is someone else's, for the Documents tab (D142).
+fn docs_project(app: &State<'_, App>, id: &str) -> Res<(PathBuf, bool)> {
+    let store = app.store.lock().map_err(err)?;
+    let (key, meta) = store.by_id(id).ok_or("unknown project")?;
+    Ok((app.root.join(key), meta.external))
+}
+
+#[tauri::command]
+async fn docs_list(app: State<'_, App>, id: String) -> Res<hotswap_core::docs::Listing> {
+    let dir = docs_project(&app, &id)?.0;
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::docs::list(&dir, &home())).await.map_err(err)?.map_err(err)
+}
+
+#[tauri::command]
+async fn docs_read(app: State<'_, App>, id: String, scope: hotswap_core::docs::Scope, path: String) -> Res<hotswap_core::docs::Document> {
+    let dir = docs_project(&app, &id)?.0;
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::docs::read(&dir, &home(), scope, &path)).await.map_err(err)?.map_err(err)
+}
+
+/// `base`: the version that was read; none makes a new file. Returns the new version.
+#[tauri::command]
+async fn docs_save(app: State<'_, App>, id: String, scope: hotswap_core::docs::Scope, path: String, text: String, base: Option<String>) -> Res<String> {
+    let (dir, external) = docs_project(&app, &id)?;
+    if external && scope == hotswap_core::docs::Scope::Project {
+        return Err("External project: Hot Swap doesn't write to it".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::docs::save(&dir, &home(), scope, &path, &text, base.as_deref())).await.map_err(err)?.map_err(err)
+}
+
+#[tauri::command]
+async fn docs_search(app: State<'_, App>, id: String, query: String) -> Res<Vec<hotswap_core::docs::Hit>> {
+    let dir = docs_project(&app, &id)?.0;
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::docs::search(&dir, &home(), &query)).await.map_err(err)?.map_err(err)
+}
+
 /// Plan usage for Claude (status line side file) and Codex (its session logs).
 #[tauri::command]
 fn get_usage(app: State<'_, App>) -> Res<hotswap_core::usage::AllUsage> {

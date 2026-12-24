@@ -54,6 +54,11 @@ function webTermOpen(pane, cols, rows, onEvent) {
 
 export const api = {
   board: () => invoke('get_board'),
+  // Documents tab (D142). scope: 'project' | 'home'. base null = make a new file.
+  docsList: (id) => invoke('docs_list', { id }),
+  docsRead: (id, scope, path) => invoke('docs_read', { id, scope, path }),
+  docsSave: (id, scope, path, text, base) => invoke('docs_save', { id, scope, path, text, base }),
+  docsSearch: (id, query) => invoke('docs_search', { id, query }),
   setOwnerTitle: (id, todo, title) => invoke('set_owner_title', { id, todo, title }),
   removeOwnerTodo: (id, todo) => invoke('remove_owner_todo', { id, todo }),
   setOwnerDone: (id, todo, done) => invoke('set_owner_done', { id, todo, done }),

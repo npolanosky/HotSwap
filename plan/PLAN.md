@@ -180,8 +180,12 @@ Done when: the open items below are done or consciously dropped.
 - [x] D139 When deploying, add color highlight with breathe animation to Deploy/Deploying button
 - [x] D140 Improve MCP server configuration menu - Allow adding MCPs globally and include a GUI configuration screen from the existing settings menu. Support as many different types as possible and include connection test functionality. Should be able to write configs in correct format for any provider.
 - [x] D141 When creating a new project, allow for both title and long description. Enforce the character limit in the title because right now you can type as much as you want but it gets cut off when actually creating the project.
+- [ ] (review) D142 Add Documents tab for viewing and editing markdown documents created by agents. Should also be able to show agent metadata/settings files like agents.md, mcp configs, and other normally hidden files. Style similar to Obsidian in layout and functionality.
   Ollama already runs without Codex (built-in loop is the default). SubQ now can too: `hotswap agent --provider subq`, Settings › Agents › SubQ › Runs with. Untested against the live API.
   "Needs you" list at the top of the console (app/src/needs.js): blocked sessions (permission first), unanswered asks, and the open project's cards in review; click goes to the pane, answer box or review. Mobile badge counts it.
+- [ ] D144 User sign-ins and access control, with admin and user roles
+  Admins set up users and decide who is a user or an admin.
+  Kept per user: cosmetic and sorting options, GitHub attribution, and other personalized settings.
 
 Known gaps:
 - "Open in file browser" is disabled in a browser (it would open on <machine>'s desktop).

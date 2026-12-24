@@ -752,7 +752,7 @@ body.mobile .kanban > .col { flex: 0 0 86vw; scroll-snap-align: center; }
 body.mobile .mhist { display: block; overflow: auto; }
 body.mobile .mhist section { border-right: 0; border-bottom: 1px solid var(--line); }
 body.mobile .ltabs.mtabs { overflow-x: auto; }
-body.mobile .ltabs.mtabs button { padding: 7px 12px 6px; white-space: nowrap; }
+body.mobile .ltabs.mtabs button { padding: 7px 12px 6px; white-space: nowrap; flex: none; }
 /* The console is a sheet behind the Queue button. */
 body.mobile #console { position: fixed; left: 0; right: 0; bottom: 0; top: auto; max-height: 70vh; z-index: 20; border: 0; border-top: 1px solid var(--line); box-shadow: 0 -8px 24px #0008; display: none; }
 body.mobile #console.sheet { display: flex; }
@@ -1549,3 +1549,66 @@ ul.items li.owner-task.owner-colored { border-left: 3px solid var(--owner-color)
 .diag-change-preview.on { padding-left: 8px; border-left: 1px solid var(--line); }
 
 .diag-group-note { margin: 7px 0 0; line-height: 1.45; }
+
+/* Documents tab (D142): file tree, open documents, outline. Sizes follow the tab, not the window. */
+.mdocs { flex: 1; min-height: 0; display: flex; flex-direction: column; container-type: inline-size; }
+.docs { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(200px, 260px) minmax(0, 1fr) minmax(170px, 230px); grid-template-rows: minmax(0, 1fr); }
+.docs.noinfo { grid-template-columns: minmax(200px, 260px) minmax(0, 1fr); }
+.docs.noinfo .dv-info { display: none; }
+.dv-side, .dv-main, .dv-info { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.dv-side { border-right: 1px solid var(--line); background: var(--panel); }
+.dv-info { border-left: 1px solid var(--line); overflow: auto; padding: 4px 8px 12px; }
+.dv-tools { display: flex; gap: 4px; padding: 8px; }
+.dv-tools input { flex: 1; min-width: 0; }
+.dv-switches { display: flex; flex-wrap: wrap; gap: 2px 10px; padding: 0 8px 6px; color: var(--dim); border-bottom: 1px solid var(--line); }
+.dv-tree { flex: 1; overflow: auto; padding: 4px 6px 12px; }
+.dv-scope { color: var(--dim); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; margin: 10px 4px 2px; }
+.docs :is(.dv-file, .dv-dir, .dv-head, .dv-hit) { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 4px; padding: 3px 6px; color: var(--ink); }
+.docs :is(.dv-file, .dv-dir, .dv-head, .dv-hit):hover { background: var(--panel2); }
+.docs :is(.dv-file, .dv-dir) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.docs .dv-file.on { background: var(--panel2); box-shadow: inset 2px 0 var(--accent); }
+.docs .dv-file.k-agent { color: var(--ext); }
+.docs .dv-file.k-config { color: var(--dim); }
+.docs .dv-dir::before { content: '▸'; display: inline-block; width: 1em; color: var(--dim); }
+.docs .dv-dir[aria-expanded="true"]::before { content: '▾'; }
+.dv-kids { margin-left: 9px; padding-left: 5px; border-left: 1px solid var(--line); }
+.docs .dv-hit { overflow-wrap: anywhere; }
+.dv-hit span { display: block; }
+.dv-note { padding: 6px; }
+.dv-dot { font-style: normal; color: var(--warn); font-size: .7em; }
+.dv-tabs { display: flex; overflow-x: auto; flex: none; min-height: 32px; background: var(--panel); border-bottom: 1px solid var(--line); scrollbar-width: thin; }
+.dv-tab { display: flex; flex: none; align-items: center; border-right: 1px solid var(--line); color: var(--dim); }
+.dv-tab.on { background: var(--bg); color: var(--ink); box-shadow: inset 0 2px var(--accent); }
+.dv-tab button { background: none; border: 0; color: inherit; border-radius: 0; padding: 6px 4px 6px 12px; }
+.dv-tab button[data-close] { padding: 6px 8px; color: var(--dim); }
+.dv-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 12px; flex: none; }
+.dv-bar:empty { display: none; }
+.dv-crumbs { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dim); }
+.dv-warn { flex-basis: 100%; color: var(--warn); }
+.dv-back { display: none; }
+.dv-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.dv-page { flex: 1; overflow: auto; padding: 12px 24px 60px; }
+.dv-page > .md { max-width: 760px; margin: 0 auto; font-size: 15px; line-height: 1.65; overflow-wrap: break-word; }
+.dv-page .md .md-h { margin: 20px 0 8px; line-height: 1.3; }
+.dv-page .md .md-h1 { font-size: 1.7em; }
+.dv-page .md .md-h2 { font-size: 1.35em; border-bottom: 1px solid var(--line); padding-bottom: 3px; }
+.dv-page .md .md-h3 { font-size: 1.15em; }
+.dv-page .md p { margin: 0 0 10px; }
+.dv-page .md .dv-link { cursor: pointer; text-decoration: underline; }
+.dv-page .md .dv-nolink { color: var(--dim); }
+.dv-page .md table.dv-props { margin-bottom: 14px; font-size: .9em; }
+.dv-page .md .dv-props th { color: var(--dim); font-weight: 400; background: none; }
+.docs textarea.dv-edit { flex: 1; width: 100%; box-sizing: border-box; resize: none; border: 0; border-radius: 0; background: var(--bg); color: var(--ink); font-family: ui-monospace, monospace; font-size: 13.5px; line-height: 1.55; padding: 12px 24px 60px; tab-size: 2; }
+/* Narrow: the outline goes; on a phone it's the file list or the document, one at a time. */
+@container (max-width: 900px) {
+  .docs, .docs.noinfo { grid-template-columns: minmax(180px, 230px) minmax(0, 1fr); }
+  .docs .dv-info, .docs .dv-infobtn { display: none; }
+}
+@container (max-width: 640px) {
+  .docs, .docs.noinfo { grid-template-columns: minmax(0, 1fr); }
+  .docs.browsing .dv-main, .docs:not(.browsing) .dv-side { display: none; }
+  .dv-back { display: inline-block; }
+  .dv-page { padding: 8px 14px 60px; }
+  .docs textarea.dv-edit { font-size: 16px; padding: 8px 14px 40px; }
+  .docs :is(.dv-file, .dv-dir) { min-height: 36px; }
+}
