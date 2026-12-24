@@ -144,6 +144,7 @@ export const api = {
     return invoke('term_write', { id, data });
   },
   termResize: (id, cols, rows) => invoke('term_resize', { id, cols, rows }),
+  termPan: (id, direction) => invoke('term_pan', { id, direction }),
   termClose: (id) => {
     const ws = termSockets.get(id);
     if (ws) { termSockets.delete(id); ws.close(); return Promise.resolve(); }

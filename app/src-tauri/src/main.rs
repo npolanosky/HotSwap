@@ -145,6 +145,7 @@ fn main() {
             term_open,
             term_write,
             term_resize,
+            term_pan,
             term_close,
             undo_accept,
             reorder_item,

@@ -1,9 +1,9 @@
 //! A live view of the tmux window an agent runs in (D38), for a terminal front end (xterm.js
 //! in the app). A PTY runs a tmux client attached to a throwaway viewer session grouped with
 //! the agent's session: it shares the windows but has its own current window, so it never
-//! switches what your terminal shows, and it goes away with the client (`destroy-unattached`).
-//! It's a proper client: the front end sizes it to fit (and zoom), and under tmux's default
-//! `window-size latest` the window follows whichever client you used last, this one included.
+//! switches what your terminal shows, and it goes away with the client (destroy-unattached).
+//! Windows with inherited latest/largest sizing are set to smallest when opened here so a
+//! wider client can't crop the view. Explicit window options take precedence.
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use std::io::{self, Read, Write};
@@ -25,6 +25,14 @@ pub struct Term {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     child: Box<dyn Child + Send + Sync>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Pan {
+    Left,
+    Right,
+    Follow,
 }
 
 fn pty_size(cols: u16, rows: u16) -> PtySize {
@@ -150,13 +158,16 @@ mod tests {
     }
 }
 
-/// (session, window id) of a pane (`%12`).
+/// (session, window id) of a pane (%12).
 fn locate(pane_id: &str) -> io::Result<(String, String)> {
     validate_pane(pane_id)?;
     let out = Command::new("tmux").args(["display-message", "-p", "-t", pane_id, "#{session_name}\t#{window_id}"]).env_remove("TMUX").output()?;
-    let t = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    match t.split_once('\t') {
-        Some((s, w)) if out.status.success() && !s.is_empty() => Ok((s.to_string(), w.to_string())),
+    let target = String::from_utf8_lossy(&out.stdout);
+    match target.trim_end().split_once('\t') {
+        Some((s, w)) if out.status.success() && !s.is_empty()
+            && w.strip_prefix('@').is_some_and(|id| id.parse::<u32>().is_ok()) => {
+            Ok((s.to_string(), w.to_string()))
+        }
         _ => Err(io::Error::other(format!("tmux has no pane {pane_id}"))),
     }
 }
@@ -169,13 +180,18 @@ pub fn open(pane_id: &str, cols: u16, rows: u16, mut on_event: impl FnMut(Event)
     let view = format!("{VIEW_PREFIX}{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed));
     let pair = native_pty_system().openpty(pty_size(cols, rows)).map_err(io::Error::other)?;
     let mut cmd = CommandBuilder::new("tmux");
+    // The narrowest attached client sets the window size. -o preserves a window-local choice,
+    // and this policy can grow back to the remaining client's size when a smaller one detaches.
+    let automatic = "#{||:#{==:#{window-size},latest},#{==:#{window-size},largest}}";
+    let smallest = format!("set-option -woq -t {window} window-size smallest");
     #[rustfmt::skip]
     cmd.args([
         "new-session", "-t", &session, "-s", &view, ";",
         "set-option", "-t", &view, "destroy-unattached", "on", ";",
         "set-option", "-t", &view, "status", "off", ";",
         "select-window", "-t", &window, ";",
-        "select-pane", "-t", pane_id,
+        "select-pane", "-t", pane_id, ";",
+        "if-shell", "-F", "-t", &window, automatic, &smallest,
     ]);
     cmd.env("TERM", "xterm-256color");
     cmd.env_remove("TMUX"); // started from inside tmux, it would refuse to nest
@@ -209,6 +225,32 @@ impl Term {
     /// The view's size changed (panel resized, zoom): tmux redraws the window to fit.
     pub fn resize(&self, cols: u16, rows: u16) -> io::Result<()> {
         self.master.resize(pty_size(cols, rows)).map_err(io::Error::other)
+    }
+
+    /// Move the browser's tmux crop without resizing the shared window or sending pane input.
+    #[cfg(unix)]
+    pub fn pan(&self, direction: Pan) -> io::Result<()> {
+        let tty = self.master.tty_name().ok_or_else(|| io::Error::other("No terminal for this tmux viewer"))?;
+        let mut cmd = Command::new("tmux");
+        cmd.args(["refresh-client", "-t"]).arg(tty).env_remove("TMUX");
+        match direction {
+            Pan::Follow => { cmd.arg("-c"); }
+            Pan::Left | Pan::Right => {
+                let step = self.master.get_size().map_err(io::Error::other)?.cols / 2;
+                let flag = if matches!(direction, Pan::Left) { "-L" } else { "-R" };
+                cmd.args([flag, &step.max(1).to_string()]);
+            }
+        }
+        let out = cmd.output()?;
+        if !out.status.success() {
+            return Err(io::Error::other(String::from_utf8_lossy(&out.stderr).trim().to_owned()));
+        }
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    pub fn pan(&self, _direction: Pan) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "tmux panning requires a Unix terminal"))
     }
 }
 

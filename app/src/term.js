@@ -23,7 +23,9 @@ const BASE_FONT = 13;
 // the page, which drops focus without focusing anything else, so it's given back on remount.
 // Focusing anything outside a terminal clears it.
 let typingIn = null;
-document.addEventListener('focusin', (e) => { typingIn = e.target.closest?.('.term')?.dataset.key ?? null; });
+document.addEventListener('focusin', (e) => {
+  typingIn = e.target.closest?.('.termScreen')?.closest('.term')?.dataset.key ?? null;
+});
 let zoom = Number(localStorage.getItem('hotswap.termZoom')) || 1;
 const fontSize = () => Math.round(Math.max(6, Math.min(40, BASE_FONT * zoom)) * 10) / 10;
 
@@ -51,33 +53,59 @@ function theme() {
   return { background: v('--bg', '#121418'), foreground: v('--ink', '#d9dee7'), cursor: v('--accent', '#6fd3c4'), selectionBackground: v('--line', '#2b3039') };
 }
 
-/** Fill the host: as many cols × rows as fit at the font size (tmux follows via onResize). */
+/** Fit the screen above the pan controls and pass its rows and columns to tmux. */
 function refit(v) {
-  if (v.opened && v.host.clientWidth && v.host.clientHeight) v.fit.fit();
+  if (v.opened && v.screen.clientWidth && v.screen.clientHeight) v.fit.fit();
 }
 
 function create(key, pane) {
   const host = document.createElement('div');
   host.className = 'term';
   host.dataset.key = key;
+  host.innerHTML = `<div class="termScreen"></div>
+    <div class="termPan" role="group" aria-label="Terminal viewport">
+      <button type="button" data-pan="left" disabled>Pan left</button>
+      <button type="button" data-pan="right" disabled>Pan right</button>
+      <button type="button" data-pan="follow" disabled>Follow cursor</button>
+      <span role="status"></span>
+    </div>`;
+  const screen = host.querySelector('.termScreen');
+  const pan = host.querySelector('.termPan');
+  const panButtons = pan.querySelectorAll('button');
+  const panStatus = pan.querySelector('[role="status"]');
   const term = new Terminal({ fontFamily: 'ui-monospace, "JetBrains Mono", Menlo, Consolas, monospace', fontSize: fontSize(), cursorBlink: true, scrollback: 0, theme: theme() });
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.loadAddon(new ClipboardAddon(undefined, clipboardProvider())); // tmux's drag-select copies by OSC 52: land it on the local clipboard (J8: empty selection)
-  const v = { host, term, fit, pane, id: null, opened: false, closed: false };
-  const start = async () => {
+  const v = { host, screen, term, fit, pane, id: null, opened: false, closed: false };
+  pan.addEventListener('click', async (e) => {
+    const button = e.target.closest('button[data-pan]');
+    if (!button || !v.id || v.ended) return;
+    panStatus.textContent = '';
     try {
-      const id = await api.termOpen(pane, term.cols, term.rows, (m) => {
+      await api.termPan(v.id, button.dataset.pan);
+    } catch (err) {
+      panStatus.textContent = `Couldn't move terminal view: ${String(err)}`;
+    }
+  });
+  const start = async () => {
+    const { cols, rows } = term;
+    try {
+      const id = await api.termOpen(pane, cols, rows, (m) => {
         if (m instanceof Uint8Array) term.write(m);
         else if (m?.end) {
           term.write('\r\n\x1b[2m[the tmux view ended]\x1b[0m\r\n');
           v.ended = true; // the next mount makes a fresh view instead of reusing this one
+          panButtons.forEach((button) => { button.disabled = true; });
           for (const fn of endListeners) fn(pane);
         }
       });
       if (v.closed) api.termClose(id).catch(() => {});
       else {
         v.id = id;
+        if (!v.ended) panButtons.forEach((button) => { button.disabled = false; });
+        // The panel can resize after sending termOpen, before onResize has a view id.
+        if (term.cols !== cols || term.rows !== rows) api.termResize(id, term.cols, term.rows).catch(() => {});
         if (v.focusFrom && document.activeElement === v.focusFrom) term.focus();
         v.focusFrom = null;
       }
@@ -105,8 +133,8 @@ function create(key, pane) {
       term.write(`\r\n\x1b[31mcouldn't paste the image: ${String(err)}\x1b[0m\r\n`);
     }
   }, true);
-  host.addEventListener('pointerdown', () => claim(v), true);
-  if (document.body.classList.contains('mobile')) touchScroll(host, term, (d) => { if (v.id) api.termWrite(v.id, d).catch(() => {}); });
+  screen.addEventListener('pointerdown', () => claim(v), true);
+  if (document.body.classList.contains('mobile')) touchScroll(screen, term, (d) => { if (v.id) api.termWrite(v.id, d).catch(() => {}); });
   // Zoom keys are the view's, not the agent's.
   term.attachCustomKeyEventHandler((e) => {
     // Ctrl/Cmd+C with text selected (xterm's own selection) copies instead of sending ^C.
@@ -120,7 +148,7 @@ function create(key, pane) {
     if (e.key === '0') { setZoom(1); e.preventDefault(); return false; }
     return true;
   });
-  host.addEventListener('wheel', (e) => {
+  screen.addEventListener('wheel', (e) => {
     if (!e.ctrlKey) return;
     e.preventDefault();
     e.stopPropagation();
@@ -129,12 +157,12 @@ function create(key, pane) {
   // xterm measures its font when opened, so open (and attach tmux) once the element is on the
   // page with a size; refit whenever that size changes.
   v.ro = new ResizeObserver(() => {
-    if (!host.isConnected || !host.clientWidth || !host.clientHeight) return;
-    if (!v.opened) { v.opened = true; term.open(host); }
+    if (!screen.isConnected || !screen.clientWidth || !screen.clientHeight) return;
+    if (!v.opened) { v.opened = true; term.open(screen); }
     refit(v);
     if (!v.started) { v.started = true; start(); }
   });
-  v.ro.observe(host);
+  v.ro.observe(screen);
   views.set(key, v);
   return v;
 }
@@ -157,8 +185,8 @@ export function mountTerms(root, focusKey = null) {
 
 /** The key of the view holding keyboard focus inside `root`, if any. */
 export function focusedTerm(root) {
-  const h = [...root.querySelectorAll('.term')].find((x) => x.contains(document.activeElement));
-  return h?.dataset.key ?? null;
+  const screen = document.activeElement?.closest('.termScreen');
+  return screen && root.contains(screen) ? screen.closest('.term')?.dataset.key ?? null : null;
 }
 
 function drop(key, v) {

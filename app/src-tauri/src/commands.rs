@@ -2524,6 +2524,12 @@ fn term_resize(app: State<'_, App>, id: u32, cols: u16, rows: u16) -> Res<()> {
     terms.get(&id).ok_or("terminal closed")?.resize(cols, rows).map_err(err)
 }
 
+#[tauri::command]
+fn term_pan(app: State<'_, App>, id: u32, direction: hotswap_core::term::Pan) -> Res<()> {
+    let terms = app.terms.lock().map_err(err)?;
+    terms.get(&id).ok_or("terminal closed")?.pan(direction).map_err(err)
+}
+
 /// Close the view: its tmux client exits and its viewer session goes with it.
 #[tauri::command]
 fn term_close(app: State<'_, App>, id: u32) -> Res<()> {

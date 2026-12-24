@@ -418,9 +418,12 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 /* agent thread */
 #leftAgents .ag { padding: 8px 0; }
 #leftAgents .ag .said { padding-left: 16px; }
-/* content-box: xterm's fit reads this width, and counting our padding made it a column too wide (J15) */
-.term { box-sizing: content-box; flex: 1; min-height: 240px; margin-top: 8px; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
-.term > .xterm { height: 100%; }
+.term { box-sizing: content-box; flex: 1; min-width: 0; min-height: 240px; margin-top: 8px; padding: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 4px; overflow: hidden; display: flex; flex-direction: column; }
+.termScreen { flex: 1; min-height: 0; min-width: 0; overflow: hidden; }
+.termScreen > .xterm { height: 100%; }
+.termPan { display: flex; flex-wrap: wrap; gap: 4px; padding-top: 4px; }
+.termPan button { font-size: 12px; padding: 3px 7px; }
+.termPan [role="status"] { font-size: 12px; color: var(--dim); }
 .term .xterm .xterm-viewport { background-color: var(--bg); } /* the part-row left over, not xterm's black */
 ul.thread { list-style: none; margin: 8px 0 0; padding: 0; max-height: 42vh; overflow: auto; font-size: 13px; }
 ul.thread li { padding: 4px 0; }
@@ -881,7 +884,9 @@ body.mobile .mhist textarea, body.mobile .mhist input[type=text] { width: 100%; 
 body.mobile #modalAgents { padding: 6px 8px calc(8px + var(--sab)); }
 body.mobile.mterm #modalAgents { padding-bottom: calc(var(--mtb, 0px) + 8px); }
 body.mobile #modalAgents > .dim.small { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-body.mobile .term { min-height: 160px; margin-top: 6px; touch-action: none; user-select: none; padding: 2px; }
+body.mobile .term { min-height: 160px; margin-top: 6px; user-select: none; padding: 2px; }
+body.mobile .termScreen { touch-action: none; }
+body.mobile .termPan button { min-height: 36px; touch-action: manipulation; }
 body.mobile .term .xterm-viewport { overflow: hidden !important; }
 body.mobile .term .xterm .xterm-helper-textarea { font-size: 16px; }
 body.mobile #modalAgents ul.agents { padding: 0; margin: 0; }
