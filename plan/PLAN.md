@@ -269,7 +269,7 @@ Done when:
 - [x] J14 Ollama and SubQ native running still gets stuck on permission prompts - run in Auto mode by default.
 - [x] J15 Terminal window contents can be too wide sometimes, with no way to scroll over to see the beginning of the line. Limit to window width and/or allow scroll.
 - [x] J16 SubQ agent failing to start when prompted from new project (and maybe normal todo?). Using Codex runner right now.
-- [ ] (doing) J17 Codex agents still getting stuck idle or not reporting running properly. Might not be reporting back and terminating correctly when tasks sent back from review. Send back may or may not be making it back to Codex either.
+- [x] J17 Codex agents still getting stuck idle or not reporting running properly. Might not be reporting back and terminating correctly when tasks sent back from review. Send back may or may not be making it back to Codex either.
 
 ## Mermaid chart/system block diagram tab
 
