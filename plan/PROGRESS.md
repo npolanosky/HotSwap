@@ -1,5 +1,15 @@
 # Progress
 
+## 2026-12-24 G19 Push the settled work to GitHub
+
+- Waited for the running diagram side task to hand off (it and a second one edit no project files); the only uncommitted change was the G19 plan line.
+- Checks on af66e7b's code: front-end build, 152 front-end tests, 188 + 1 + 5 Rust tests pass (1 ignored).
+- Committing this entry, then pushing `web-server` and fast-forwarding `main` on origin, as in G14.
+
+### Handoff
+
+- Push result is in the Hot Swap log for G19. `upstream` untouched; no release published.
+
 ## 2026-12-24 K5 More vertical space for the diagram page
 
 - The canvas now fills the workspace: `.diag-canvas-wrap` grows with `flex: 1 1 auto; min-height: 300px` and `.diag-canvas` lost its `max-height: 480px`. At 1600×1000 the canvas is 704px tall (was 452), about 81% of the 871px work area, and the page no longer scrolls on load (was 1606px of content in 871px).
