@@ -57,7 +57,7 @@ pub struct Opts {
 
 /// `hotswap agent --model M [--host H] [--mode default|auto|full] [--name N] [--ctx TOKENS] PROMPT`
 pub fn parse_args(args: &[String]) -> Result<Opts, String> {
-    let mut o = Opts { model: String::new(), host: None, subq: false, mode: Mode::Default, name: None, ctx: 0, prompt: String::new() };
+    let mut o = Opts { model: String::new(), host: None, subq: false, mode: Mode::Auto, name: None, ctx: 0, prompt: String::new() };
     let mut ctx = None;
     let mut words = Vec::new();
     let mut it = args.iter();
@@ -111,6 +111,13 @@ pub struct State {
     /// `subq` when the model is served by SubQ.
     #[serde(default)]
     pub provider: Option<String>,
+    /// The PID namespace `pid` belongs to (Linux): a sandboxed reader sees other pids.
+    #[serde(default)]
+    pub pid_ns: Option<String>,
+}
+
+fn pid_ns() -> Option<String> {
+    fs::read_link("/proc/self/ns/pid").ok().map(|p| p.to_string_lossy().into_owned())
 }
 
 fn dir(data: &Path) -> PathBuf {
@@ -138,7 +145,9 @@ pub fn sessions(data: &Path, root: &Path, feed_lines: usize) -> Vec<Session> {
         }
         let Some(st) = fs::read_to_string(&p).ok().and_then(|t| serde_json::from_str::<State>(&t).ok()) else { continue };
         if !alive(st.pid) {
-            let _ = fs::remove_file(&p);
+            if st.pid_ns.is_none() || st.pid_ns == pid_ns() {
+                let _ = fs::remove_file(&p);
+            }
             continue;
         }
         let feed = if feed_lines == 0 { Vec::new() } else { read_feed(&p.with_extension("jsonl"), feed_lines) };
@@ -218,6 +227,7 @@ impl Board {
             updated: now,
             needs: None,
             provider: o.subq.then(|| "subq".to_string()),
+            pid_ns: pid_ns(),
         };
         let b = Board { path: d.join(format!("{id}.json")), feed: d.join(format!("{id}.jsonl")), state };
         b.save();
@@ -228,6 +238,14 @@ impl Board {
         let tmp = self.path.with_extension("json.tmp");
         if fs::write(&tmp, serde_json::to_string(&self.state).unwrap_or_default()).is_ok() {
             let _ = fs::rename(&tmp, &self.path);
+        }
+    }
+
+    /// Called while waiting, when nothing else writes: without the file the board can't see (or
+    /// close) this agent.
+    fn keep(&self) {
+        if !self.path.exists() {
+            self.save();
         }
     }
 
@@ -342,9 +360,31 @@ pub fn read_only(cmd: &str) -> bool {
     cmd.split(['|', ';', '&', '\n']).all(|s| looks(s.trim()))
 }
 
+/// Whether the words after `systemctl` name a subcommand that only reads.
+fn looks_at_units(rest: &[&str]) -> bool {
+    let mut it = rest.iter();
+    while let Some(w) = it.next() {
+        // These take a value, which must not be read as the subcommand (`-H status reboot`).
+        if ["-h", "-m", "-t", "-p", "-n", "-o", "--host", "--machine", "--type", "--property", "--lines", "--output"].contains(w) {
+            it.next();
+        } else if !w.starts_with('-') {
+            return ["is-active", "is-enabled", "is-failed", "status", "show", "cat", "list-units", "list-unit-files", "list-timers"].contains(&w.trim_end_matches(';'));
+        }
+    }
+    false
+}
+
 /// Commands worth a question even in Auto mode.
 pub fn risky(cmd: &str) -> bool {
-    let c = format!(" {} ", cmd.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" "));
+    let lower = cmd.to_lowercase();
+    let mut words: Vec<&str> = lower.split_whitespace().collect();
+    // J14: agents check on services all the time; only changing one is worth parking a run for.
+    for i in 0..words.len() {
+        if words[i] == "systemctl" && looks_at_units(&words[i + 1..]) {
+            words[i] = "systemctl-look";
+        }
+    }
+    let c = format!(" {} ", words.join(" "));
     [" rm -rf", " rm -fr", " rm -r ", " git push", " git reset --hard", " git clean", " git checkout -- ", " git restore", " sudo ", " mkfs", " dd ",
      " shutdown", " reboot", " systemctl ", " kill ", " pkill", " killall", " chmod -r", " chown -r", "| sh ", "| bash ", " npm publish", " cargo publish"]
         .iter().any(|r| c.contains(r))
@@ -362,7 +402,9 @@ fn approval(ctx: &Ctx, name: &str, args: &Value) -> Option<String> {
     match name {
         "write_file" | "edit_file" => {
             let p = normal(&resolve(&ctx.cwd, arg(args, "path")));
-            (!p.starts_with(&ctx.cwd) && !p.starts_with(&ctx.data)).then(|| format!("{name} outside the project: {}", p.display()))
+            // Auto's scratch files: commands may write there unasked, so the file tools may too.
+            let scratch = ctx.mode == Mode::Auto && (p.starts_with("/tmp") || p.starts_with(std::env::temp_dir()));
+            (!scratch && !p.starts_with(&ctx.cwd) && !p.starts_with(&ctx.data)).then(|| format!("{name} outside the project: {}", p.display()))
         }
         "run_command" => {
             let c = arg(args, "command");
@@ -861,6 +903,7 @@ impl Run<'_> {
                 Ok(None) | Err(RecvTimeoutError::Disconnected) => { self.closed = true; break String::new() }
                 // A reply from the board lands in the inbox while this isn't idle.
                 Err(RecvTimeoutError::Timeout) => {
+                    self.board.keep();
                     if let Some(m) = take_inbox(&self.ctx.data, &self.ctx.id).into_iter().next() {
                         println!("{m}");
                         break m.trim_start_matches("[Hot Swap]").trim().to_string();
@@ -1038,6 +1081,7 @@ pub fn main(args: &[String]) -> i32 {
                 Ok(Some(_)) => {}
                 Ok(None) | Err(RecvTimeoutError::Disconnected) => return 0,
                 Err(RecvTimeoutError::Timeout) => {
+                    run.board.keep();
                     let m = take_inbox(&run.ctx.data, &run.ctx.id);
                     if !m.is_empty() {
                         break m.into_iter().map(|t| (t, false)).collect();
@@ -1063,6 +1107,7 @@ mod tests {
         let a: Vec<String> = ["--model", "qwen3:8b", "--mode", "auto", "--host", "box:11435", "do", "it"].map(String::from).into();
         let o = parse_args(&a).unwrap();
         assert_eq!((o.model.as_str(), o.mode, o.host.as_deref(), o.prompt.as_str(), o.ctx), ("qwen3:8b", Mode::Auto, Some("box:11435"), "do it", DEFAULT_CTX));
+        assert_eq!(parse_args(&["--model".into(), "m".into()]).unwrap().mode, Mode::Auto);
         assert!(parse_args(&["x".into()]).is_err());
         assert!(parse_args(&["--model".into(), "m".into(), "--mode".into(), "yolo".into()]).is_err());
     }
@@ -1181,6 +1226,15 @@ mod tests {
         ctx.mode = Mode::Auto;
         assert!(approval(&ctx, "run_command", &run("cargo test")).is_none());
         assert!(approval(&ctx, "run_command", &run("git push")).is_some());
+        // J14: looking at a service or using /tmp must not park an auto run.
+        for c in ["systemctl --user status x --no-pager 2>&1 | head", "systemctl --user is-active x; systemctl show x -p MainPID", "systemctl list-units"] {
+            assert!(approval(&ctx, "run_command", &run(c)).is_none(), "{c}");
+        }
+        for c in ["systemctl --user restart x", "systemctl status x && systemctl stop x", "systemctl --user daemon-reload", "systemctl -H status reboot"] {
+            assert!(approval(&ctx, "run_command", &run(c)).is_some(), "{c}");
+        }
+        assert!(approval(&ctx, "write_file", &json!({ "path": "/tmp/check.py" })).is_none());
+        assert!(approval(&ctx, "write_file", &json!({ "path": "/tmp/../etc/x" })).is_some());
         // Commit and deploy (the hotswap-commit-all / hotswap-deploy steps) run unasked in Auto.
         for c in ["git add -A && git commit -m 'x'", "tools/web/publish.sh --note x", "npm run build && cargo test", "./deploy.sh"] {
             assert!(approval(&ctx, "run_command", &run(c)).is_none(), "{c}");
@@ -1222,5 +1276,28 @@ mod tests {
         let out = run_tool(&ctx, "run_command", &json!({"command":"sleep 5","timeout_secs":1}));
         assert!(out.contains("timed out"), "{out}");
         fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_reader_in_another_pid_namespace_keeps_the_state() {
+        let data = std::env::temp_dir().join(format!("hs-local-{}", uuid::Uuid::new_v4()));
+        let o = parse_args(&["--model".into(), "m".into()]).unwrap();
+        let mut b = Board::new(&data, &o, &data).unwrap();
+        // A sandboxed reader can't see our pid: it must not take that for death.
+        b.state.pid = u32::MAX - 1;
+        b.state.pid_ns = Some("pid:[1]".into());
+        b.save();
+        assert!(sessions(&data, &data, 0).is_empty());
+        assert!(b.path.exists());
+        // Its own namespace's dead agents are still swept.
+        b.state.pid_ns = pid_ns();
+        b.save();
+        sessions(&data, &data, 0);
+        assert!(!b.path.exists());
+        // And a live one whose file was removed puts it back while it waits.
+        b.keep();
+        assert!(b.path.exists());
+        drop(b);
+        fs::remove_dir_all(&data).unwrap();
     }
 }

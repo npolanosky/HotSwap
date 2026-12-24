@@ -44,6 +44,8 @@ For local models, open **Settings → Agents → Ollama**. Leave the host blank 
 
 For SubQ, install tmux and, unless you use the built-in agent, a recent Codex CLI. Save a key from the [SubQ console](https://console.subq.ai/) in **Settings → Agents → SubQ**. **Test** checks access to SubQ’s model API. Select **SubQ** in a Start, project or card picker to use Savant. To let the queue choose SubQ automatically, add it to a level under **Settings → Agents → Routing**.
 
+The built-in agent (Ollama and SubQ) runs in auto unless you choose full access. In auto it goes ahead without asking, except before risky commands (such as `git push`, `rm -r`, `sudo`, `kill`, or changing a service with `systemctl`) and before writing files outside the project and `/tmp`.
+
 The first-launch tour covers the desktop basics. **Settings → General → Agent skill** installs the skills used to report back, commit, and deploy. Under **Claude Code connections**, you can set up the usage meter and message hook separately. Each of these two integrations adds its own entry to Claude Code’s settings and keeps a backup.
 
 ## Run it as a website

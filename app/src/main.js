@@ -5276,7 +5276,7 @@ function renderSettings() {
           <td><select data-agentmode="${a}" class="small" aria-label="${label} permissions">${[['default', 'your defaults'], ['auto', 'auto'], ['full', 'full access']].map(([v, l]) => `<option value="${v}" ${sel(modeFor(a) === v)}>${l}</option>`).join('')}</select></td>
           <td><select data-agentmodel="${a}" class="small" aria-label="${label} model">${modelOptions(a, modelFor(a))}</select></td></tr>`).join('')}
         </tbody></table>`)}
-        <div class="set-help">Full access: no permission prompts, and Codex runs without its sandbox. You can change it for one run when starting.</div>`)}
+        <div class="set-help">Full access: no permission prompts, and Codex runs without its sandbox. You can change it for one run when starting. Hot Swap’s built-in Ollama and SubQ agent runs in auto unless set to full access.</div>`)}
       ${sec('sec-routing', 'Routing', `${wide(hierarchyHtml(state.settings.hierarchy, esc))}
         ${modelExclusionsHtml(state.models, state.settings.excluded_auto_models, esc)}`, {
         hid: 'hierarchyHead',

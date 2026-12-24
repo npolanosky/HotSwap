@@ -1,5 +1,31 @@
 # Progress
 
+## 2026-12-23 J14 Ollama and SubQ runs stuck on permission prompts
+
+- Built-in runner launches were already `--mode auto` (J6). The prompts in current agents' panes came from `risky` matching any `systemctl`, `status` included. The two agents still in `default` mode predate J6.
+- Auto now lets read-only `systemctl` subcommands through, and `write_file`/`edit_file` under `/tmp`. `hotswap agent` without `--mode` is auto. Settings help and README say the built-in agent runs in auto.
+- Still asks, on purpose: `git push`/reset/restore/clean, `rm -r`, `sudo`, `kill`, service changes, writes elsewhere outside the project.
+- SubQ through Codex keeps its own permissions setting (not the native runner).
+- Verified: new tests failed first; core, web and front-end tests pass; front end builds. Not run with a live model.
+
+### Handoff
+
+- Ready for review, uncommitted (J13's changes are also uncommitted in `local_agent.rs`); needs a release. Running agents keep the old rules: answer `a` or restart them.
+
+## 2026-12-23 J13 SubQ agents shown idle while working; old sessions not cleared
+
+- SubQ on Codex: a `codex` process holds a rollout open for every sub-agent and approval reviewer, finished ones too, and each was listed as its own idle session (six rows for one agent). They now count towards their session's sub-agent tally (`codex::standalone`).
+- A turn longer than the 768 KB transcript tail lost its `task_started` and read as idle. Turn activity in the tail now means busy.
+- These sessions had no `name`/`opening`, so Hot Swap didn't know them as its own and never closed them. Both come from the rollout's first prompt now.
+- Built-in runner: many live agents had no state file, so the board couldn't see or close them. Most likely cause: a sandboxed (other PID namespace) Hot Swap reader took them for dead and removed the file. State now records the namespace, only the same one sweeps, and a waiting agent re-writes a missing file.
+- Verified: new tests failed first; core and web Rust tests and front-end tests pass; a temporary read-only test on the two live SubQ Codex processes' logs gave one session each (6 logs → 1, 3 finished sub-agents).
+- Not verified: in the board UI, a live sandboxed reader, or auto-close of a real pane.
+- Failed attempt: tried to start a test server with its root on the real projects folder, against CLAUDE.md; it was blocked and nothing ran.
+
+### Handoff
+
+- Ready for review, uncommitted; needs a release. Agents already running without a state file stay invisible: close their tmux windows by hand.
+
 ## 2026-12-23 J12 follow-up: SubQ-specific handling in the native runner
 
 - SubQ's API code moved out of `local_agent.rs` into `core/src/subq_chat.rs`, built from docs.subq.ai (Chat Completions, Function calling). The loop and tools stay shared; Ollama requests are unchanged.

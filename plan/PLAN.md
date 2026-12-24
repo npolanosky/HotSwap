@@ -264,6 +264,7 @@ Done when:
 - [x] J11 Auto-tidy when changing timeframes on project view.
 - [x] J12 Error when running subQ with native runner
 - [x] J13 subq agents show idle when they are still working, or don't clean up old sessions
+- [x] J14 Ollama and SubQ native running still gets stuck on permission prompts - run in Auto mode by default.
 
 ## Mermaid chart/system block diagram tab
 
