@@ -20,12 +20,14 @@ export function runOf(s, con) {
 }
 
 /** H16: an idle session named for a card that has already left Running (handed off to Review,
- *  or done) is that card's finished run, not a stray "no plan card". Names read `Hot Swap: D82 …`. */
-export function handedOff(s, items) {
+ *  or done) is that card's finished run, not a stray "no plan card". Names read `Hot Swap: D82 …`;
+ *  Codex retitles its threads, but still opens with `[Hot Swap] D82 …` (J17). `rerun`: ids of
+ *  cards whose current run is in another pane (sent back and started again). */
+export function handedOff(s, items, rerun = []) {
   if (s.status !== 'idle') return false;
-  const id = /^\s*hot swap:\s*(\S+)/i.exec(s.name ?? '')?.[1];
+  const id = /^\s*hot swap:\s*(\S+)/i.exec(s.name ?? '')?.[1] ?? /^\s*\[hot swap\]\s*(\S+)/i.exec(s.opening ?? '')?.[1];
   const it = id && items.find((i) => i.id === id);
-  return !!it && (it.status === 'Review' || it.status === 'Done');
+  return !!it && (it.status === 'Review' || it.status === 'Done' || rerun.includes(id));
 }
 
 /** How much a session needs you: waiting on you, then working, idle, parked. Stale ones last. */

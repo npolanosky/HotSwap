@@ -947,11 +947,13 @@ function ticketCard(tk) {
 function strayAgents(squad, deploy) {
   const card = state.selected;
   if (!card || !state.sessionsLoaded) return [];
-  const panes = new Set([state.console.active, ...(state.console.also ?? []), ...(state.console.side_runs ?? [])].map((r) => r?.run?.pane).filter(Boolean));
+  const runs = [state.console.active, ...(state.console.also ?? []), ...(state.console.side_runs ?? [])].filter((r) => r?.run?.pane);
+  const panes = new Set(runs.map((r) => r.run.pane));
+  const rerun = runs.filter((r) => r.project_id === card.id).map((r) => r.item_id?.split('#')[1]).filter(Boolean);
   const name = card.name;
   const items = state.detail?.records?.items ?? [];
   const live = state.sessions.filter((s) => s.pane && ['busy', 'idle', 'blocked'].includes(s.status) && workingIn(s) === name &&
-    !panes.has(s.pane.id) && !deploy?.finished?.includes(s.session_id) && !handedOff(s, items));
+    !panes.has(s.pane.id) && !deploy?.finished?.includes(s.session_id) && !handedOff(s, items, rerun));
   const activeDeploy = deploySessionFor(deploy?.run, live);
   const loose = items.filter((i) => i.status === 'InProgress' && consoleSpot(i) == null && !ticketFor(squad, i)).length;
   const tickets = (squad?.tickets ?? []).filter((tk) => tk.stage === 'running').length;

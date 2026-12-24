@@ -350,29 +350,96 @@ fn standalone_tui(args: &[String], log: &Path) -> bool {
     })
 }
 
+/// Unix seconds each process started, from its age: `ps` has `etime` on Linux and macOS alike.
+fn started(pids: &[u32]) -> HashMap<u32, i64> {
+    if pids.is_empty() {
+        return HashMap::new();
+    }
+    let list = pids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    let Ok(ps) = Command::new("ps").args(["-o", "pid=,etime=", "-p", &list]).output() else { return HashMap::new() };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    String::from_utf8_lossy(&ps.stdout).lines().filter_map(|l| {
+        let (pid, age) = l.trim().split_once(' ')?;
+        Some((pid.parse().ok()?, now - elapsed(age.trim())?))
+    }).collect()
+}
+
+/// `[[dd-]hh:]mm:ss` in seconds.
+fn elapsed(etime: &str) -> Option<i64> {
+    let (days, time) = etime.split_once('-').unwrap_or(("0", etime));
+    let clock = time.split(':').try_fold(0, |t, n| Some(t * 60 + n.parse::<i64>().ok()?))?;
+    Some(days.parse::<i64>().ok()? * 86400 + clock)
+}
+
+/// A thread the app-server has loaded, as `assign` needs it.
+struct Thread<'a> {
+    id: &'a str,
+    cwd: &'a Path,
+    preview: &'a str,
+    subq: bool,
+    /// Unix seconds.
+    created: Option<i64>,
+}
+
+/// `ps` and the app-server round to seconds.
+const CLOCK_SLOP: i64 = 5;
+
 /// Which process has each thread open: by id, then launch prompt, else by folder (newest
 /// thread first). Prefer a known provider match before the general folder fallback.
-fn assign(threads: &[(String, PathBuf)], previews: &[&str], subq: &[bool], clients: &[(u32, Vec<String>, PathBuf)]) -> Vec<Option<u32>> {
+/// J17: a card sent back runs again with the same opening line, so the prompt alone gave the two
+/// runs each other's panes. A process opens its thread after it starts, never before.
+fn assign(threads: &[Thread], clients: &[&Client], started: &HashMap<u32, i64>) -> Vec<Option<u32>> {
     let mut out = vec![None; threads.len()];
     let mut used = vec![false; clients.len()];
-    for pass in 0..4 {
-        for (i, (id, cwd)) in threads.iter().enumerate() {
+    // Seconds from the process's start to the thread's.
+    let gap = |t: &Thread, c: &Client| Some(t.created? - started.get(&c.pid)?);
+    let launched = |c: &Client| c.args.iter().any(|a| a.starts_with("[Hot Swap] "));
+    for (i, t) in threads.iter().enumerate() {
+        if let Some(n) = (0..clients.len()).find(|&n| !used[n] && clients[n].args.iter().any(|a| a == t.id)) {
+            out[i] = Some(clients[n].pid);
+            used[n] = true;
+        }
+    }
+    // Same opening line: the closest start wins, whichever thread was active last.
+    let mut pairs = Vec::new();
+    for (i, t) in threads.iter().enumerate() {
+        let first = t.preview.lines().next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
+        if !first.starts_with("[Hot Swap] ") || first.len() <= 16 {
+            continue;
+        }
+        for (n, c) in clients.iter().enumerate().filter(|(_, c)| c.cwd == t.cwd && c.args.join(" ").contains(&first)) {
+            let g = gap(t, c);
+            if g.is_none_or(|g| g >= -CLOCK_SLOP) {
+                pairs.push((g.map_or(i64::MAX, i64::abs), i, n));
+            }
+        }
+    }
+    pairs.sort();
+    for (_, i, n) in pairs {
+        if out[i].is_none() && !used[n] {
+            out[i] = Some(clients[n].pid);
+            used[n] = true;
+        }
+    }
+    for pass in 0..3 {
+        for (i, t) in threads.iter().enumerate() {
             if out[i].is_some() {
                 continue;
             }
-            let found = clients.iter().enumerate().find(|(n, (_, args, dir))| {
-                !used[*n] && match pass {
-                    0 => args.contains(id),
-                    1 => dir == cwd && previews.get(i).is_some_and(|p| {
-                        let first = p.lines().next().unwrap_or("").split_whitespace().collect::<Vec<_>>().join(" ");
-                        first.starts_with("[Hot Swap] ") && first.len() > 16 && args.join(" ").contains(&first)
-                    }),
-                    2 => dir == cwd && subq_client(args) == subq.get(i).copied().unwrap_or(false),
-                    _ => dir == cwd,
+            let fits = |n: &usize| {
+                let c = clients[*n];
+                !used[*n] && c.cwd == t.cwd && (pass > 0 || subq_client(&c.args) == t.subq) && match gap(t, c) {
+                    None => true,
+                    Some(g) if g >= -CLOCK_SLOP => true,
+                    // An older thread, picked from the TUI's own list. A run Hot Swap launched
+                    // is on its own thread, or has none yet (still at a startup question).
+                    Some(_) => pass == 2 && !launched(c),
                 }
-            });
-            if let Some((n, c)) = found {
-                out[i] = Some(c.0);
+            };
+            // Of several, the last one started before the thread was.
+            let found = (0..clients.len()).filter(fits).min_by_key(|&n| gap(t, clients[n]).map_or(i64::MAX, i64::abs));
+            if let Some(n) = found {
+                out[i] = Some(clients[n].pid);
                 used[n] = true;
             }
         }
@@ -391,16 +458,19 @@ pub fn list(root: &Path, feed_lines: usize) -> Vec<Session> {
         .iter()
         .map(|t| (t["id"].as_str().unwrap_or("").to_string(), PathBuf::from(t["cwd"].as_str().unwrap_or(""))))
         .collect();
-    let open: Vec<_> = procs.iter().filter(|c| c.logs.is_empty()).map(|c| (c.pid, c.args.clone(), c.cwd.clone())).collect();
+    let open: Vec<&Client> = procs.iter().filter(|c| c.logs.is_empty()).collect();
     let mut out = Vec::new();
-    let previews: Vec<_> = threads.iter().map(|t| t["preview"].as_str().unwrap_or("")).collect();
-    let subq: Vec<_> = threads.iter().map(|t| t["modelProvider"] == "subq").collect();
-    for (((t, (id, cwd)), subq), pid) in threads.iter().zip(&keys).zip(&subq).zip(assign(&keys, &previews, &subq, &open)) {
+    let known: Vec<Thread> = threads.iter().zip(&keys).map(|(t, (id, cwd))| Thread {
+        id, cwd, preview: t["preview"].as_str().unwrap_or(""), subq: t["modelProvider"] == "subq", created: t["createdAt"].as_i64(),
+    }).collect();
+    let pids = assign(&known, &open, &started(&open.iter().map(|c| c.pid).collect::<Vec<_>>()));
+    for (((t, (id, cwd)), known), pid) in threads.iter().zip(&keys).zip(&known).zip(pids) {
         let flags = t["status"]["activeFlags"].as_array().cloned().unwrap_or_default();
         let status = match t["status"]["type"].as_str() {
             Some("active") if !flags.is_empty() => "blocked",
             Some("active") => "busy",
-            Some("idle") => "idle",
+            // Its last turn failed (a dropped stream, say); it is back at its prompt.
+            Some("idle" | "systemError") => "idle",
             _ => "other",
         };
         if id.is_empty() || (pid.is_none() && !matches!(status, "busy" | "blocked")) {
@@ -409,7 +479,7 @@ pub fn list(root: &Path, feed_lines: usize) -> Vec<Session> {
         let mut s = session(root, id, cwd.clone(), "interactive", status);
         s.pid = pid;
         s.ollama = t["modelProvider"].as_str() == Some("ollama");
-        s.model_provider = subq.then_some("subq");
+        s.model_provider = known.subq.then_some("subq");
         s.name = t["name"].as_str().or_else(|| t["preview"].as_str()).map(one_line).filter(|n| !n.is_empty());
         s.opening = t["preview"].as_str().map(|p| p.chars().take(40).collect());
         if status == "blocked" {
@@ -600,17 +670,65 @@ mod tests {
         assert_eq!(sent.len(), 208);
     }
 
+    fn thread<'a>(id: &'a str, dir: &'a str, created: i64) -> Thread<'a> {
+        Thread { id, cwd: Path::new(dir), preview: "", subq: false, created: Some(created) }
+    }
+
+    fn client(pid: u32, arg: &str, dir: &str) -> Client {
+        Client { pid, args: vec![arg.to_string()], cwd: dir.into(), logs: vec![] }
+    }
+
     #[test]
     fn threads_match_processes_by_id_then_folder() {
-        let t = |id: &str, dir: &str| (id.to_string(), PathBuf::from(dir));
-        let c = |pid: u32, arg: &str, dir: &str| (pid, vec![arg.to_string()], PathBuf::from(dir));
-        let threads = [t("new", "/p/a"), t("old", "/p/a"), t("closed", "/p/b")];
         let card = "[Hot Swap] D90 separate sessions";
-        assert_eq!(assign(&threads, &["", card], &[], &[c(1, card, "/p/a")]), vec![None, Some(1), None]);
-        assert_eq!(assign(&threads, &[], &[], &[c(1, "x", "/p/a")]), vec![Some(1), None, None]);
-        assert_eq!(assign(&threads, &[], &[], &[c(1, "old", "/elsewhere"), c(2, "x", "/p/a")]), vec![Some(2), Some(1), None]);
-        let clients = [c(1, "plain Codex", "/p/a"), c(2, "model_provider=\"subq\"", "/p/a")];
-        assert_eq!(assign(&threads, &[], &[true, false, false], &clients), vec![Some(2), Some(1), None]);
+        let threads = || [thread("new", "/p/a", 0), thread("old", "/p/a", 0), thread("closed", "/p/b", 0)];
+        let go = |threads: &[Thread], clients: &[Client]| assign(threads, &clients.iter().collect::<Vec<_>>(), &HashMap::new());
+        let mut named = threads();
+        named[1].preview = card;
+        assert_eq!(go(&named, &[client(1, card, "/p/a")]), vec![None, Some(1), None]);
+        assert_eq!(go(&threads(), &[client(1, "x", "/p/a")]), vec![Some(1), None, None]);
+        assert_eq!(go(&threads(), &[client(1, "old", "/elsewhere"), client(2, "x", "/p/a")]), vec![Some(2), Some(1), None]);
+        let mut subq = threads();
+        subq[0].subq = true;
+        let clients = [client(1, "plain Codex", "/p/a"), client(2, "model_provider=\"subq\"", "/p/a")];
+        assert_eq!(go(&subq, &clients), vec![Some(2), Some(1), None]);
+    }
+
+    #[test]
+    fn a_card_sent_back_keeps_each_run_in_its_own_pane() {
+        let card = "[Hot Swap] D141 project title and description (plan/PLAN.md#D141, own project)";
+        let run = |id, created| Thread { preview: card, ..thread(id, "/p/a", created) };
+        let (first, second) = (client(1, card, "/p/a"), client(2, card, "/p/a"));
+        let started = HashMap::from([(1, 1000), (2, 1300)]);
+        // Whichever thread was active last, and in either process order.
+        for clients in [[&first, &second], [&second, &first]] {
+            assert_eq!(assign(&[run("b", 1302), run("a", 1001)], &clients, &started), vec![Some(2), Some(1)]);
+            assert_eq!(assign(&[run("a", 1001), run("b", 1302)], &clients, &started), vec![Some(1), Some(2)]);
+        }
+        // The second run has closed, or hasn't opened its thread yet: the first keeps its own.
+        assert_eq!(assign(&[run("b", 1302), run("a", 1001)], &[&first], &started), vec![None, Some(1)]);
+        assert_eq!(assign(&[run("a", 1001)], &[&second, &first], &started), vec![Some(1)]);
+        // Only the new run is open, at a startup question: the closed one isn't it.
+        assert_eq!(assign(&[run("a", 1001), thread("x", "/p/a", 900)], &[&second], &started), vec![None, None]);
+    }
+
+    #[test]
+    fn your_own_codex_takes_the_newest_thread_since_it_started() {
+        let (a, b) = (client(1, "x", "/p/a"), client(2, "x", "/p/a"));
+        let started = HashMap::from([(1, 1000), (2, 1300)]);
+        assert_eq!(assign(&[thread("n", "/p/a", 1301), thread("o", "/p/a", 1001)], &[&a, &b], &started), vec![Some(2), Some(1)]);
+        // After /new, the thread it left stays loaded.
+        assert_eq!(assign(&[thread("n", "/p/a", 1200), thread("o", "/p/a", 1001)], &[&a], &started), vec![Some(1), None]);
+        // Picked from the resume list: older than the process.
+        assert_eq!(assign(&[thread("o", "/p/a", 500)], &[&a], &started), vec![Some(1)]);
+    }
+
+    #[test]
+    fn process_ages() {
+        assert_eq!(["00:07", "02:03", "01:00:01", "3-04:00:00", "x"].map(elapsed), [Some(7), Some(123), Some(3601), Some(273600), None]);
+        let me = std::process::id();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
+        assert!((0..3600).contains(&(now - started(&[me])[&me])));
     }
 
     #[test]

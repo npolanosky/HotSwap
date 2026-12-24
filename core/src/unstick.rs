@@ -127,6 +127,11 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[(String, i64)], 
         } else if s.status == "idle" && s.subagents.idle > 0 && idle_for.is_some_and(|t| t > IDLE) {
             let why = format!("Session {} is idle waiting on {} subagent(s) that stopped writing. Look at its pane.", name(s), s.subagents.idle);
             find(s, "stuck", "waiting on stalled subagents", Plan::Owner(why))
+        } else if let (Some(p), true) = (&pane, s.status == "idle" && s.kind == "interactive" && s.needs.is_none() && ours(s) && !open_run
+            && idle_for.is_some_and(|t| t > if in_review { REVIEW_HOLD } else { FINISHED }) && !s.messages.iter().any(|m| m.delivered_at.is_none())) {
+            // Ahead of the 2 h rule, which only a button press carries out (J17): the periodic pass
+            // can miss the first two hours (server down, someone looking at the pane).
+            Finding { auto: true, ..find(s, "idle", "finished: handed off and idle, closing its pane", Plan::Close(p.clone())) }
         } else if let (Some(p), true) = (&pane, idle_for.is_some_and(|t| t > EXCESS) && !s.messages.iter().any(|m| m.delivered_at.is_none())
             && (!open_run || s.status != "idle") && matches!(s.status.as_str(), "idle" | "busy" | "blocked") && s.kind == "interactive") {
             let hrs = idle_for.unwrap_or(0) / 3600;
@@ -137,9 +142,6 @@ pub fn assess(sessions: &[Session], runs: &[RunView], paused: &[(String, i64)], 
         } else if s.status == "busy" && idle_for.is_some_and(|t| t > STUCK) {
             let why = format!("Session {} says busy but has made no progress for {} min. Look at its pane.", name(s), idle_for.unwrap_or(0) / 60);
             find(s, "stuck", "busy with no progress for a long time", Plan::Owner(why))
-        } else if let (Some(p), true) = (&pane, s.status == "idle" && s.kind == "interactive" && ours(s) && !open_run
-            && idle_for.is_some_and(|t| t > if in_review { REVIEW_HOLD } else { FINISHED }) && !s.messages.iter().any(|m| m.delivered_at.is_none())) {
-            Finding { auto: true, ..find(s, "idle", "finished: handed off and idle, closing its pane", Plan::Close(p.clone())) }
         } else if ours(s) && pane.is_some() && s.status == "idle" && s.kind == "interactive" && !open_run && idle_for.is_some_and(|t| t > IDLE) {
             // Held for a send-back: say so, and that a start at the agent limit takes its place.
             find(s, "idle", "handed off, held for your review (closes after an hour, or sooner when a start needs its place)", Plan::None)
@@ -437,6 +439,11 @@ mod tests {
         assert_eq!(f[3].plan, Plan::Nudge("%23".into())); // its card is unfinished: nudged, never closed
         assert_eq!(f[4].plan, Plan::None);
         assert!(f[0].auto && f[1].auto); // only these closes are done by the periodic pass
+        // The periodic pass still closes one it missed for hours (J17).
+        let mut missed = session("t", "idle", Some("%26"), day);
+        missed.name = Some("[Hot Swap] D5 do a thing".into());
+        let f = assess(&[missed], &[], &[], now);
+        assert_eq!((&f[0].plan, f[0].auto), (&Plan::Close("%26".into()), true));
         // Waiting in Review: held for an hour before it is closed.
         let mut held = session("s", "idle", Some("%25"), soon);
         held.name = Some("Hot Swap: p".into());

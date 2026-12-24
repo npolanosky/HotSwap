@@ -93,6 +93,14 @@ test('H16 handedOff: an idle session of a card in Review or Done is not a stray'
   assert.equal(handedOff(s('Hot Swap: D1 thing', 'busy'), items), false);
   assert.equal(handedOff(s('Hot Swap: myproject'), items), false); // deploy or side task
   assert.equal(handedOff(s(undefined), items), false);
+  // J17: Codex retitles its thread; the opening still names the card.
+  const cx = (opening, status = 'idle') => ({ status, name: 'Enforce title limits', opening });
+  assert.equal(handedOff(cx('[Hot Swap] D1 thing'), items), true);
+  assert.equal(handedOff(cx('[Hot Swap] D2 thing'), items), false);
+  assert.equal(handedOff(cx('look at D1'), items), false);
+  // D2 was sent back and runs again in another pane: the first run's session is finished.
+  assert.equal(handedOff(cx('[Hot Swap] D2 thing'), items, ['D2']), true);
+  assert.equal(handedOff(cx('[Hot Swap] D2 thing', 'busy'), items, ['D2']), false);
 });
 
 test('the inbox puts permission prompts first and orders to-dos by their status', () => {
