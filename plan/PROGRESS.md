@@ -1,5 +1,15 @@
 # Progress
 
+## 2026-12-24 G20 Commit and push to GitHub
+
+- D144 was running in the same checkout with no tracked edits, so only committed work and the G20 plan line go out.
+- Checks on a clean export of 242d572: front-end build, 160 front-end tests, 200 + 1 + 5 Rust tests pass (1 ignored).
+- Pushing `web-server` and fast-forwarding `main` on origin, as in G19.
+
+### Handoff
+
+- Push result is in the Hot Swap log for G20. `upstream` untouched; no release published.
+
 ## 2026-12-24 D142 Documents tab for markdown and agent files
 
 - Added a Documents tab to the project window: file tree with search and switches for agent files and hidden/config files, tabs, reading and editing views, outline, backlinks, `[[wiki]]` and relative links, new document. Choices and omissions: `plan/decisions/0007-documents-tab.md`.

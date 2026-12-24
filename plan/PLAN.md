@@ -224,6 +224,7 @@ Done when:
 - [x] G17 cards are slow to respond to status updates; the review task will show in the console far sooner than it ends up in the review column.
 - [x] G18 Commit changes and push to github main.
 - [x] G19 Wait for current changes to settle and then commit + push to github
+- [ ] (doing) G20 commit and push to github
 
 ## scheduler
 
