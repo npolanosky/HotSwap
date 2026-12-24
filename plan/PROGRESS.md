@@ -1,5 +1,35 @@
 # Progress
 
+## 2026-12-24 J16 SubQ run never starts in a new project
+
+- Cause: Codex (0.179) opens on "Trust this folder?" in any folder it has no saved answer for, before it takes the prompt. The run had a pane but no session, so the board showed nothing. The three projects with stuck SubQ runs had no saved answer; the two where SubQ worked were trusted. It isn't SubQ-specific: every run that uses Codex as its harness gets the same prompt, for plan items and side tasks alike.
+- Fix: `core/src/codex_trust.rs`, used by Start. Codex runs get `-c projects={"<dir>"={trust_level="trusted"}}` for that launch only; nothing is saved to Codex's config. Trust lets a folder's `.codex` config, hooks and exec policies run code, so the question stays when the folder or a parent has a non-empty `.codex`, is a linked worktree, or has a saved answer (including `untrusted` on a parent).
+- Tried first: `trust_level="untrusted"`. It only swaps the prompt for "Open restricted", which also blocks.
+- Verified on a fixture server with its own tmux and Codex home, a dummy key and HTTPS blocked: New Project then Start with SubQ reached the prompt and tried the API; a folder with `.codex/hooks.json` still asked. 191 core tests, the fixture test and 5 web tests pass. Not verified: a live SubQ reply, and a plain Codex run past sign-in (the fixture had no login; it gets the same argument).
+
+### Handoff
+
+- Ready for review, uncommitted; needs a release. Panes already stuck on the question need an answer in the terminal, or closing. A folder with its own `.codex` settings still waits on the question without the board saying so.
+
+## 2026-12-24 D141 Review follow-up on Rust tests
+
+- Rechecked the project creation changes. Chromium passed at desktop and 390 px, including the title limits, full multiline README, creation with and without a plan, and requests from older clients. The production build, all 154 JavaScript tests, and 196 serial Rust tests passed (one Rust test ignored).
+- The clean pre-D141 checkout reproduced the logo test's `Text file busy` error twice in eight parallel runs, while launching a mock executable. Earlier pre-D141 logs already recorded the squad watchdog retry-count failure. That test's temporary directory is shared by concurrent suite processes.
+
+### Handoff
+
+- Ready for review. The Rust flakes affect parallel test reliability. Native desktop verification remains unavailable here because the GTK and WebKitGTK development libraries are missing.
+
+## 2026-12-24 D141 Project title and long description
+
+- New Project takes an optional multiline description and writes it in full to the new project's `README.md`, including for projects created without a plan. The board uses its existing README summary.
+- The project title must fit in a 255-byte folder name. The starter card accepts 297 characters because the plan reader includes the three-character `A1 ` prefix in its 300-character limit. The form limits input and the server checks both limits before creating the folder.
+- Verified the production build, 154 JavaScript tests, and 196 Rust tests (one ignored) with the final Rust suite run serially. The first boundary test exposed the starter prefix. Parallel Rust runs also hit intermittent retry-timing and logo-fixture failures. The sandbox blocked loopback, and two browser harness retries corrected its URL and response parsing. The isolated Chromium check then passed on desktop and at 390px, including full description persistence with and without a plan, title limits, and the older request shape.
+
+### Handoff
+
+- Ready for board review. Native desktop verification and a release were outside this run.
+
 ## 2026-12-24 Deploy: release with J15
 
 - Committing J15 and publishing with `tools/web/publish.sh`; 154 front-end tests, build and 188 + 1 + 5 Rust tests pass (1 ignored). The result is in the board handoff.

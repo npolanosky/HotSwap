@@ -179,6 +179,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D138 After board card creation, a double click should open Description & Agent window instead of rename. Rename still available in right click menu. Add editable title field at top of Description and Agent menu in order to make it renamable there too.
 - [x] D139 When deploying, add color highlight with breathe animation to Deploy/Deploying button
 - [x] D140 Improve MCP server configuration menu - Allow adding MCPs globally and include a GUI configuration screen from the existing settings menu. Support as many different types as possible and include connection test functionality. Should be able to write configs in correct format for any provider.
+- [x] D141 When creating a new project, allow for both title and long description. Enforce the character limit in the title because right now you can type as much as you want but it gets cut off when actually creating the project.
   Ollama already runs without Codex (built-in loop is the default). SubQ now can too: `hotswap agent --provider subq`, Settings › Agents › SubQ › Runs with. Untested against the live API.
   "Needs you" list at the top of the console (app/src/needs.js): blocked sessions (permission first), unanswered asks, and the open project's cards in review; click goes to the pane, answer box or review. Mobile badge counts it.
 
@@ -267,6 +268,8 @@ Done when:
 - [x] J13 subq agents show idle when they are still working, or don't clean up old sessions
 - [x] J14 Ollama and SubQ native running still gets stuck on permission prompts - run in Auto mode by default.
 - [x] J15 Terminal window contents can be too wide sometimes, with no way to scroll over to see the beginning of the line. Limit to window width and/or allow scroll.
+- [x] J16 SubQ agent failing to start when prompted from new project (and maybe normal todo?). Using Codex runner right now.
+- [ ] (doing) J17 Codex agents still getting stuck idle or not reporting running properly. Might not be reporting back and terminating correctly when tasks sent back from review. Send back may or may not be making it back to Codex either.
 
 ## Mermaid chart/system block diagram tab
 
