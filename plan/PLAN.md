@@ -216,7 +216,7 @@ Done when:
 - [x] G16 allow setting an active phase even if it has no cards in todo
 - [x] G17 cards are slow to respond to status updates; the review task will show in the console far sooner than it ends up in the review column.
 - [x] G18 Commit changes and push to github main.
-- [ ] (doing) G19 Wait for current changes to settle and then commit + push to github
+- [x] G19 Wait for current changes to settle and then commit + push to github
 
 ## scheduler
 
