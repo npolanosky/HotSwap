@@ -160,6 +160,8 @@ export const api = {
   integrationsStatus: () => invoke('integrations_status'),
   /** D75: MCP servers across providers; `check` runs Claude's (slow) health check. */
   mcpOverview: (check = false, id = null) => invoke('mcp_overview', { check, id }),
+  mcpAdd: (name, provider, draft) => invoke('mcp_add', { name, provider, draft }),
+  mcpTest: (name, provider, draft = null) => invoke('mcp_test', { name, provider, draft }),
   mcpCopy: (name, to) => invoke('mcp_copy', { name, to }),
   mcpRemove: (name, from) => invoke('mcp_remove', { name, from }),
   mcpLogin: (name, provider) => invoke('mcp_login', { name, provider }),

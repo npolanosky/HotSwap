@@ -1901,7 +1901,19 @@ async fn mcp_overview(app: State<'_, App>, check: bool, id: Option<String>) -> R
     tauri::async_runtime::spawn_blocking(move || hotswap_core::mcp::overview(&home(), cwd.as_deref().filter(|_| check))).await.map_err(err)
 }
 
-/// Copy a server to `to` (`claude` / `codex`) through that provider's CLI, user scope.
+/// Write one global user entry in the selected provider's format.
+#[tauri::command]
+async fn mcp_add(name: String, provider: String, draft: hotswap_core::mcp::Draft) -> Res<()> {
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::mcp::add(&home(), &name, &provider, draft)).await.map_err(err)?.map_err(err)
+}
+
+/// Test a draft or saved global entry, by itself.
+#[tauri::command]
+async fn mcp_test(name: String, provider: String, draft: Option<hotswap_core::mcp::Draft>) -> Res<hotswap_core::mcp::ConnectionTest> {
+    tauri::async_runtime::spawn_blocking(move || hotswap_core::mcp::test_connection(&home(), &name, &provider, draft)).await.map_err(err)?.map_err(err)
+}
+
+/// Copy a server to `to` (`claude` / `codex`), user scope.
 #[tauri::command]
 async fn mcp_copy(name: String, to: String) -> Res<()> {
     tauri::async_runtime::spawn_blocking(move || hotswap_core::mcp::copy(&home(), &name, &to)).await.map_err(err)?.map_err(err)

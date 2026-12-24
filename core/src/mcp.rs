@@ -1,13 +1,16 @@
 //! MCP servers across providers (D75): one list of the servers Claude Code and Codex know,
 //! copying a server from one to the other, sign-in state, and turning servers off per project.
 //!
-//! Each provider keeps its own config, and Hot Swap writes it only through that provider's
-//! own CLI (`claude mcp add-json` / `codex mcp add`), so their formats stay their business.
+//! Claude writes its user entries through `claude mcp add-json`. Codex uses native TOML
+//! so configuration fields beyond the CLI's add flags work too.
 //! The exception is a project's off list for Claude: `disabledMcpServers` under the project in
 //! `~/.claude.json`, the same key Claude's `/mcp` toggle writes. Codex has no per-project
 //! setting, so a Codex run started here gets `-c mcp_servers.<name>.enabled=false` instead.
 //! Hot Swap's own Ollama loop has no MCP client. Env and header values never leave this module:
 //! the page sees only their names.
+
+mod configure;
+pub use configure::{add, test_connection, ConnectionTest, Draft};
 
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -16,15 +19,35 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Mutex;
+
+static CONFIG_WRITE: Mutex<()> = Mutex::new(());
 
 /// A server definition, in neither provider's format.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Def {
     Stdio { command: String, args: Vec<String>, env: BTreeMap<String, String>, cwd: Option<String> },
-    /// Streamable HTTP (`sse`: the older SSE transport, which Codex lacks).
-    Http { url: String, headers: BTreeMap<String, String>, bearer_env: Option<String>, sse: bool },
+    Remote { url: String, headers: BTreeMap<String, String>, bearer_env: Option<String>, transport: Remote },
     /// Something only Claude has: a claude.ai connector or a plugin's server. Not copyable.
     Builtin { target: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Remote {
+    Http,
+    Sse,
+    Ws,
+}
+
+impl Remote {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Sse => "sse",
+            Self::Ws => "ws",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -41,14 +64,16 @@ pub struct Presence {
     pub cant_add: Option<String>,
     /// The provider can sign in to it (HTTP servers).
     pub can_login: bool,
+    /// A global entry that can be tested in isolation.
+    pub can_test: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Server {
     pub name: String,
-    /// `stdio`, `http`, `sse`, `connector` or `plugin`.
+    /// `stdio`, `http`, `sse`, `ws`, `connector` or `plugin`.
     pub kind: String,
-    /// Command line or URL (no env or header values).
+    /// Executable or endpoint, with URL credentials and query omitted.
     pub target: String,
     pub env_keys: Vec<String>,
     pub header_keys: Vec<String>,
@@ -114,8 +139,13 @@ pub fn from_claude(v: &Value) -> Option<Def> {
             env: str_map(&v["env"]),
             cwd: v["cwd"].as_str().map(str::to_string),
         }),
-        "http" | "sse" => Some(Def::Http { url: v["url"].as_str()?.to_string(), headers: str_map(&v["headers"]), bearer_env: None, sse: ty == "sse" }),
-        _ => None, // ws and newer kinds: shown as Claude-only
+        "http" | "sse" | "ws" => Some(Def::Remote {
+            url: v["url"].as_str()?.to_string(),
+            headers: str_map(&v["headers"]),
+            bearer_env: None,
+            transport: match ty { "sse" => Remote::Sse, "ws" => Remote::Ws, _ => Remote::Http },
+        }),
+        _ => None,
     }
 }
 
@@ -141,77 +171,31 @@ pub fn from_codex(v: &Value) -> Option<Def> {
             for (k, n) in str_map(&t["env_http_headers"]) {
                 headers.insert(k, format!("${{{n}}}"));
             }
-            Some(Def::Http { url: t["url"].as_str()?.to_string(), headers, bearer_env: t["bearer_token_env_var"].as_str().map(str::to_string), sse: false })
+            Some(Def::Remote { url: t["url"].as_str()?.to_string(), headers, bearer_env: t["bearer_token_env_var"].as_str().map(str::to_string), transport: Remote::Http })
         }
         _ => None,
     }
-}
-
-/// `Bearer ${NAME}`: a token from the environment, which Codex has its own field for.
-fn bearer_var(value: &str) -> Option<String> {
-    let rest = value.strip_prefix("Bearer ")?.trim();
-    let name = rest.strip_prefix("${")?.strip_suffix('}')?;
-    (!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then(|| name.to_string())
 }
 
 /// The JSON for `claude mcp add-json`.
 pub fn to_claude(d: &Def) -> Result<Value, String> {
     match d {
         Def::Stdio { command, args, env, cwd } => {
-            let mut v = json!({ "type": "stdio", "command": command, "args": args, "env": env });
-            if let Some(c) = cwd {
-                v["cwd"] = json!(c);
+            if cwd.is_some() {
+                return Err("Claude Code doesn't support setting a working directory for stdio".into());
             }
-            Ok(v)
+            Ok(json!({ "type": "stdio", "command": command, "args": args, "env": env }))
         }
-        Def::Http { url, headers, bearer_env, sse } => {
+        Def::Remote { url, headers, bearer_env, transport } => {
             let mut h = headers.clone();
             if let Some(n) = bearer_env {
                 h.insert("Authorization".into(), format!("Bearer ${{{n}}}"));
             }
-            let mut v = json!({ "type": if *sse { "sse" } else { "http" }, "url": url });
+            let mut v = json!({ "type": transport.name(), "url": url });
             if !h.is_empty() {
                 v["headers"] = json!(h);
             }
             Ok(v)
-        }
-        Def::Builtin { .. } => Err("a claude.ai connector or plugin server: Claude only".into()),
-    }
-}
-
-/// The arguments after `codex mcp add NAME`.
-pub fn to_codex(d: &Def) -> Result<Vec<String>, String> {
-    match d {
-        Def::Stdio { command, args, env, cwd } => {
-            if cwd.is_some() {
-                return Err("sets a working folder, which `codex mcp add` can't".into());
-            }
-            if let Some(k) = env.iter().find(|(_, v)| v.contains("${")).map(|(k, _)| k) {
-                return Err(format!("takes {k} from the environment, which `codex mcp add` can't pass through (add it to env_vars in ~/.codex/config.toml by hand)"));
-            }
-            let mut a = Vec::new();
-            for (k, v) in env {
-                a.extend(["--env".into(), format!("{k}={v}")]);
-            }
-            a.push("--".into());
-            a.push(command.clone());
-            a.extend(args.iter().cloned());
-            Ok(a)
-        }
-        Def::Http { sse: true, .. } => Err("uses SSE, which Codex doesn't support".into()),
-        Def::Http { url, headers, bearer_env, .. } => {
-            let mut bearer = bearer_env.clone();
-            for (k, v) in headers {
-                match (k.eq_ignore_ascii_case("authorization"), bearer_var(v)) {
-                    (true, Some(n)) if bearer.is_none() => bearer = Some(n),
-                    _ => return Err(format!("sends the header {k}, which `codex mcp add` can't set (add it to ~/.codex/config.toml by hand)")),
-                }
-            }
-            let mut a = vec!["--url".to_string(), url.clone()];
-            if let Some(n) = bearer {
-                a.extend(["--bearer-token-env-var".into(), n]);
-            }
-            Ok(a)
         }
         Def::Builtin { .. } => Err("a claude.ai connector or plugin server: Claude only".into()),
     }
@@ -284,16 +268,21 @@ fn claude_health(cwd: &Path) -> Vec<(String, String, String)> {
 fn kind(d: &Def) -> &'static str {
     match d {
         Def::Stdio { .. } => "stdio",
-        Def::Http { sse: true, .. } => "sse",
-        Def::Http { .. } => "http",
+        Def::Remote { transport, .. } => transport.name(),
         Def::Builtin { .. } => "connector",
     }
 }
 
 fn target(d: &Def) -> String {
     match d {
-        Def::Stdio { command, args, .. } => std::iter::once(command.as_str()).chain(args.iter().map(String::as_str)).collect::<Vec<_>>().join(" "),
-        Def::Http { url, .. } => url.clone(),
+        Def::Stdio { command, .. } => command.clone(),
+        Def::Remote { url, .. } => url::Url::parse(url).map(|mut url| {
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            url.set_query(None);
+            url.set_fragment(None);
+            url.to_string()
+        }).unwrap_or_else(|_| "Configured endpoint".into()),
         Def::Builtin { target } => target.clone(),
     }
 }
@@ -302,6 +291,7 @@ fn target(d: &Def) -> String {
 pub fn overview(home: &Path, check: Option<&Path>) -> Overview {
     let claude = claude_servers(home);
     let codex = codex_servers();
+    let codex_testable = configure::testable_codex_names(home);
     let health = match check {
         Some(cwd) if has("claude") => claude_health(cwd),
         _ => vec![],
@@ -326,19 +316,19 @@ pub fn overview(home: &Path, check: Option<&Path>) -> Overview {
             let k = if is_builtin && name.starts_with("plugin:") { "plugin" } else { kind(&d) };
             let (env_keys, header_keys) = match &d {
                 Def::Stdio { env, .. } => (env.keys().cloned().collect(), vec![]),
-                Def::Http { headers, bearer_env, .. } => (bearer_env.iter().cloned().collect(), headers.keys().cloned().collect()),
+                Def::Remote { headers, bearer_env, .. } => (bearer_env.iter().cloned().collect(), headers.keys().cloned().collect()),
                 Def::Builtin { .. } => (vec![], vec![]),
             };
-            let remote = matches!(d, Def::Http { .. }) || is_builtin;
+            let remote = matches!(d, Def::Remote { .. }) || is_builtin;
             let h = health.iter().find(|(n, _, _)| *n == name);
             let claude_p = if claude.contains_key(&name) || is_builtin {
-                Presence { present: true, auth: h.map_or("unknown", |(_, _, s)| claude_auth(s)).into(), detail: h.map(|(_, _, s)| s.clone()).unwrap_or_default(), can_login: remote, ..Default::default() }
+                Presence { present: true, auth: h.map_or("unknown", |(_, _, s)| claude_auth(s)).into(), detail: h.map(|(_, _, s)| s.clone()).unwrap_or_default(), can_login: remote && k != "ws", can_test: !is_builtin, ..Default::default() }
             } else {
                 Presence { cant_add: if has("claude") { to_claude(&d).err() } else { Some("Claude Code isn't installed".into()) }, ..Default::default() }
             };
             let codex_p = match codex.get(&name) {
-                Some((_, on, auth)) => Presence { present: true, disabled: !on, auth: codex_auth(auth).into(), detail: auth.clone(), can_login: remote, ..Default::default() },
-                None => Presence { cant_add: if has("codex") { to_codex(&d).err() } else { Some("Codex isn't installed".into()) }, ..Default::default() },
+                Some((def, on, auth)) => Presence { present: true, disabled: !on, auth: codex_auth(auth).into(), detail: auth.clone(), can_login: matches!(def, Def::Remote { .. }), can_test: *on && codex_testable.contains(&name), ..Default::default() },
+                None => Presence { cant_add: if has("codex") { configure::to_codex(&d).err() } else { Some("Codex isn't installed".into()) }, ..Default::default() },
             };
             Server { name, kind: k.into(), target: target(&d), env_keys, header_keys, claude: claude_p, codex: codex_p }
         })
@@ -369,23 +359,15 @@ pub fn copy(home: &Path, name: &str, to: &str) -> io::Result<()> {
         _ => return Err(io::Error::other("unknown provider")),
     }
     .ok_or_else(|| io::Error::other(format!("{name} isn't in the other provider's config")))?;
-    match to {
-        "claude" => {
-            let j = to_claude(&from).map_err(io::Error::other)?;
-            run(Command::new("claude").args(["mcp", "add-json", "-s", "user", name, &j.to_string()]))
-        }
-        _ => {
-            let a = to_codex(&from).map_err(io::Error::other)?;
-            run(Command::new("codex").args(["mcp", "add", name]).args(a))
-        }
-    }
+    configure::save(home, name, to, &from)
 }
 
 /// Remove `name` from one provider's user config.
 pub fn remove(name: &str, from: &str) -> io::Result<()> {
+    let _lock = CONFIG_WRITE.lock().map_err(|_| io::Error::other("MCP configuration lock is unavailable."))?;
     match from {
-        "claude" => run(Command::new("claude").args(["mcp", "remove", name, "-s", "user"])),
-        "codex" => run(Command::new("codex").args(["mcp", "remove", name])),
+        "claude" => run(Command::new("claude").args(["mcp", "remove", "-s", "user", "--", name])),
+        "codex" => run(Command::new("codex").args(["mcp", "remove", "--", name])),
         _ => Err(io::Error::other("unknown provider")),
     }
 }
@@ -393,8 +375,8 @@ pub fn remove(name: &str, from: &str) -> io::Result<()> {
 /// The command that signs in to `name`, for a terminal (it waits for a browser round trip).
 pub fn login_command(name: &str, provider: &str) -> io::Result<Vec<String>> {
     match provider {
-        "claude" => Ok(vec!["claude".into(), "mcp".into(), "login".into(), "--no-browser".into(), name.into()]),
-        "codex" => Ok(vec!["codex".into(), "mcp".into(), "login".into(), name.into()]),
+        "claude" => Ok(vec!["claude".into(), "mcp".into(), "login".into(), "--no-browser".into(), "--".into(), name.into()]),
+        "codex" => Ok(vec!["codex".into(), "mcp".into(), "login".into(), "--".into(), name.into()]),
         _ => Err(io::Error::other("unknown provider")),
     }
 }
@@ -502,6 +484,7 @@ pub fn project(home: &Path, data: &Path, dir: &Path) -> ProjectMcp {
 /// Turn `name` on or off for runs in `dir`: Hot Swap's list (read when starting Codex) and
 /// Claude's own per-project list in `~/.claude.json`, when Claude is set up.
 pub fn set_project(home: &Path, data: &Path, dir: &Path, name: &str, on: bool) -> io::Result<ProjectMcp> {
+    let _lock = CONFIG_WRITE.lock().map_err(|_| io::Error::other("MCP configuration lock is unavailable."))?;
     let key = project_key(dir);
     let edit = |list: &mut Value| {
         let mut l = str_list(list);
@@ -602,22 +585,12 @@ mod tests {
 
     #[test]
     fn translates_between_providers() {
-        // Claude's bearer header becomes Codex's env var, and back.
-        let c = from_claude(&json!({"type": "http", "url": "https://x/mcp", "headers": {"Authorization": "Bearer ${TOK}"}})).unwrap();
-        assert_eq!(to_codex(&c).unwrap(), ["--url", "https://x/mcp", "--bearer-token-env-var", "TOK"]);
-        let x = from_codex(&json!({"name": "x", "transport": {"type": "streamable_http", "url": "https://x/mcp", "bearer_token_env_var": "TOK"}})).unwrap();
-        assert_eq!(to_claude(&x).unwrap(), json!({"type": "http", "url": "https://x/mcp", "headers": {"Authorization": "Bearer ${TOK}"}}));
-        // stdio with env; Codex pass-through names become ${NAME} for Claude.
-        let s = from_codex(&json!({"transport": {"type": "stdio", "command": "run", "args": ["a"], "env": {"A": "1"}, "env_vars": ["B"]}})).unwrap();
-        assert_eq!(to_claude(&s).unwrap(), json!({"type": "stdio", "command": "run", "args": ["a"], "env": {"A": "1", "B": "${B}"}}));
-        assert!(to_codex(&s).unwrap_err().contains("B from the environment"));
-        let lit = from_claude(&json!({"command": "run", "args": ["a"], "env": {"A": "1"}})).unwrap();
-        assert_eq!(to_codex(&lit).unwrap(), ["--env", "A=1", "--", "run", "a"]);
-        // What Codex can't take is said, not dropped.
-        assert!(to_codex(&from_claude(&json!({"type": "sse", "url": "u"})).unwrap()).unwrap_err().contains("SSE"));
-        assert!(to_codex(&from_claude(&json!({"type": "http", "url": "u", "headers": {"X-Key": "k"}})).unwrap()).unwrap_err().contains("X-Key"));
-        // No type and a url: http.
+        let t = json!({"transport": {"type": "streamable_http", "url": "https://x/mcp",
+            "bearer_token_env_var": "TOK", "env_http_headers": {"X-Team": "TEAM"}}});
+        let d = from_codex(&t).unwrap();
+        assert_eq!(to_claude(&d).unwrap()["headers"], json!({"Authorization": "Bearer ${TOK}", "X-Team": "${TEAM}"}));
         assert_eq!(kind(&from_claude(&json!({"url": "u"})).unwrap()), "http");
+        assert_eq!(kind(&from_claude(&json!({"type": "ws", "url": "wss://x"})).unwrap()), "ws");
     }
 
     #[test]

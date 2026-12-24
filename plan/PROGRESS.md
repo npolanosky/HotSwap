@@ -1,5 +1,59 @@
 # Progress
 
+## 2026-12-24 K5 More vertical space for the diagram page
+
+- The canvas now fills the workspace: `.diag-canvas-wrap` grows with `flex: 1 1 auto; min-height: 300px` and `.diag-canvas` lost its `max-height: 480px`. At 1600×1000 the canvas is 704px tall (was 452), about 81% of the 871px work area, and the page no longer scrolls on load (was 1606px of content in 871px).
+- Everything else is more compact: toolbar, canvas bar, legend, Mermaid source, side list and lower cards use smaller paddings, fonts, input heights and list max-heights; the diagram list column is 210px (was 230px).
+- Diagram settings, the node editor, nodes, connections and add node now sit in a collapsible `Edit diagram` details, closed by default so the chart dominates; its open state is kept across redraws (`editorOpen`, like `codeOpen`). Clicking a node in the chart opens it (`selectNode`), so picking a block still shows its edit form.
+- K4's trackpad work (`bindPinchZoom`/`clampZoom` import and calls, `overscroll-behavior: contain` on `.diag-canvas`) was kept; both changed the same two files in parallel.
+- Verified: `npm --prefix app run build`; `node --test app/test/*.test.js` (152 pass); `cargo test -p hotswap-core -p hotswap-web` (188 + 1 + 5 pass, 1 ignored). One first Rust run failed `squad::tests::watchdog_kills_a_silent_worker_and_retries_once` (timing flake, passed on rerun and on the final run) — unrelated to this change.
+- Verified in headless Chromium on a fixture (project `machines/CNC/mill-post`): 1600×1000, 1280×800, 1024×768 and 390×844; opening/closing the editor and Mermaid source, clicking a chart node, zoom buttons/fit width, editing Mermaid source (canvas re-renders), the roles legend, a source-only sequence diagram and the empty state. Checked element rects and scroll heights; no clipping on mobile. Not verified: a physical trackpad/touch device, Safari, or a desktop Tauri window (no GTK/WebKit dev libs here). No automated test added: the change is CSS plus DOM structure and the existing front-end suite only covers the pure functions.
+
+### Handoff
+
+- Ready for review, uncommitted. Note that `app/src/diagrams.js` and `app/src/style.css` also carry K4's uncommitted changes (`app/src/diagpan.js` is new and untracked). Needs a release to reach the live server.
+- Reviewer look-at points: `app/src/diagrams.js` (`diagramHtml`, `draw`, `selectNode`, `stateFor`) and the K1/K5 CSS block in `app/src/style.css`.
+
+## 2026-12-23 K4 Trackpad controls on the Diagrams tab
+
+- Pinch (Ctrl/⌘+wheel in Chrome and Firefox, gesture events in Safari) now zooms the diagram around the pointer instead of zooming the page. New `app/src/diagpan.js`; the zoom range stays 50–250%.
+- Two-finger scrolling already panned the canvas; it no longer carries on into the page at the drawing's edge (`overscroll-behavior: contain`).
+- Verified: new tests failed first (module missing); front-end tests (152) and build pass. Headless Chromium on a fixture: synthetic pinch in and out, pan, pan past the edge and Ctrl+wheel. Not tried on a physical trackpad or in Safari.
+- K5 ran alongside in the same files; its changes are in the working tree too.
+
+### Handoff
+
+- Ready for review, uncommitted; needs a release.
+
+## 2026-12-24 D140 Global MCP setup
+
+- Added Settings › MCP › Add server for Claude Code and Codex. Both support stdio and Streamable HTTP in the form. Claude also supports legacy SSE and WebSocket. The form supports arguments, credential environment references, static headers and Codex working directories.
+- Claude saves through its CLI. Codex writes its native TOML, preserving existing entries and comments. Both reject duplicate global names. Draft and saved connection tests run one provider client at a time in a temporary configuration with a deadline. Saved OAuth sessions are unavailable there.
+- Verified all six provider and transport combinations against local fixtures, including credentials, a failed connection and duplicate rejection. Chromium covered test and save from Settings at desktop and mobile widths. The frontend build and tests pass.
+- The sandbox blocked the first loopback attempt and the fixture ran with local socket access on retry. A native Tauri check was blocked by missing GTK and WebKit development packages. Existing logo, squad watchdog and SubQ retry tests failed intermittently during Rust suite runs. The final serial run passed 194 Rust tests with one ignored.
+
+### Handoff
+
+- Ready for review. Test commands run with the Hot Swap host user's permissions.
+
+## 2026-12-24 Queue order for D140 / K4 / K5 (side task, read-only)
+
+- Tried: read PLAN.md items D140/K4/K5 and the files each touches; wrote the grouping to
+  `~/.local/share/hotswap/queue-order-86092040-f8bc-4a05-a40d-4f28ee100c78.json`.
+- Result: order is `[["D140","K4"],["K5"]]`. D140 touches core/src/mcp.rs + new
+  core/src/mcp/configure.rs (add/test_connection, toml_edit+url deps), app/src/mcp.js,
+  app/src/api.js (mcpAdd/mcpTest already stubbed) and the tauri command list — disjoint from
+  K4's new app/src/diagpan.js + app/test/diagpan.test.js and diagrams.js wiring. K5 restyles
+  the diagram canvas (.diag-canvas max-height in style.css, zoom layout in diagrams.js),
+  which K4 also touches, so it goes in the second group after K4.
+- Changed: nothing else; no code touched, no commit.
+
+### Handoff
+
+- The queue-order JSON is written and final. Working tree already carries D140/K4 in-progress
+  edits (core/src/mcp.rs modified, core/Cargo.toml deps, untracked diagpan.js + test); whoever
+  runs the groups should claim those paths before editing.
+
 ## 2026-12-24 Deploy: release 0.7.5+20261224020159.2daebec (J13 + J14)
 
 - Committed the uncommitted J13/J14 work as `2daebec` after the documented checks passed (core 186 tests, web 6, front-end build + tests).

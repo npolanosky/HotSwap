@@ -178,6 +178,8 @@ fn main() {
             inbox_hook_installed,
             integrations_status,
             mcp_overview,
+            mcp_add,
+            mcp_test,
             mcp_copy,
             mcp_remove,
             mcp_login,

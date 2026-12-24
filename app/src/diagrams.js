@@ -5,6 +5,8 @@
 // rendered Mermaid diagram. The Rust store owns change detection and creates/refreshes owner
 // to-dos from added or changed nodes.
 
+import { bindPinchZoom, clampZoom } from './diagpan.js';
+
 const KEYWORDS = new Set(['flowchart', 'graph', 'subgraph', 'end', 'direction', 'classdef', 'class', 'style', 'linkstyle', 'click', 'acctitle', 'accdescr']);
 const ARROWS = ['<-.->', '<-->', '<==>', '-.->', '<--', '<->', '==>', '-->', '---', '--o', '--x', '==o', '==x', '-.-', '==', '->', '--'];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -572,6 +574,7 @@ function stateFor(projectId) {
       renderError: '',
       zoom: 1,
       codeOpen: false,
+      editorOpen: false,
       tagFilter: '',
       renderSeq: 0,
       codeTimer: null,
@@ -772,18 +775,23 @@ function diagramHtml(s) {
       <summary>Mermaid source <span class="dim small">edit directly or paste a chart</span></summary>
       <textarea id="diagSource" spellcheck="false" aria-label="Mermaid source">${esc(draft.source)}</textarea>
     </details>
-    <div class="diag-lower">
-      <section class="diag-card diag-diagram-info">
-        <h4>Diagram</h4>
-        <label>Description<textarea rows="2" data-diag-description placeholder="What this diagram explains">${esc(draft.description)}</textarea></label>
-        <label>Tags<input type="text" data-diag-tags value="${esc(draft.tags.join(', '))}" placeholder="architecture, backend, roadmap"></label>
-        <div class="diag-field-row"><label>Color<input type="text" data-diag-color value="${esc(draft.color ?? '')}" placeholder="#6fd3c4 or blank"></label><input type="color" value="${esc(draft.color || '#6fd3c4')}" data-diag-diagram-color aria-label="Pick diagram color"></div>
-        <label class="diag-check"><input type="checkbox" data-diag-auto-todo ${draft.auto_todo ? 'checked' : ''}> Automatically create to-dos from diagram changes</label>
-        <div class="row"><button type="button" class="small" data-diag-replace-source>Duplicate as new diagram</button></div>
-      </section>
-      ${editable ? inspectorHtml(s, nodes, edges) : sourceOnlyHtml(type)}
-    </div>
-    <div id="diagAddNodeHost">${editable ? addNodeHtml() : ''}</div>`;
+    <details class="diag-editor" ${s.editorOpen ? 'open' : ''}>
+      <summary>Edit diagram <span class="dim small">settings, nodes, connections, add node</span></summary>
+      <div class="diag-editor-body">
+        <div class="diag-lower">
+          <section class="diag-card diag-diagram-info">
+            <h4>Diagram</h4>
+            <label>Description<textarea rows="2" data-diag-description placeholder="What this diagram explains">${esc(draft.description)}</textarea></label>
+            <label>Tags<input type="text" data-diag-tags value="${esc(draft.tags.join(', '))}" placeholder="architecture, backend, roadmap"></label>
+            <div class="diag-field-row"><label>Color<input type="text" data-diag-color value="${esc(draft.color ?? '')}" placeholder="#6fd3c4 or blank"></label><input type="color" value="${esc(draft.color || '#6fd3c4')}" data-diag-diagram-color aria-label="Pick diagram color"></div>
+            <label class="diag-check"><input type="checkbox" data-diag-auto-todo ${draft.auto_todo ? 'checked' : ''}> Automatically create to-dos from diagram changes</label>
+            <div class="row"><button type="button" class="small" data-diag-replace-source>Duplicate as new diagram</button></div>
+          </section>
+          ${editable ? inspectorHtml(s, nodes, edges) : sourceOnlyHtml(type)}
+        </div>
+        <div id="diagAddNodeHost">${editable ? addNodeHtml() : ''}</div>
+      </div>
+    </details>`;
 }
 
 function draw(root, s, ctx) {
@@ -791,9 +799,11 @@ function draw(root, s, ctx) {
   const prevWork = root.querySelector('.diag-work');
   const prevSide = root.querySelector('.diag-side');
   const prevCode = root.querySelector('.diag-code');
+  const prevEditor = root.querySelector('.diag-editor');
   if (prevWork) s.workScroll = prevWork.scrollTop;
   if (prevSide) s.sideScroll = prevSide.scrollTop;
   if (prevCode) s.codeOpen = prevCode.open;
+  if (prevEditor) s.editorOpen = prevEditor.open;
   if (s.library === null) {
     root.innerHTML = `<div class="diag-shell"><aside class="diag-side"><div class="diag-side-head"><b>Diagrams</b></div><div class="dim small">${s.error ? 'Could not load' : 'Loading…'}</div></aside><section class="diag-work">${s.error ? `<div class="notice">${esc(s.error)} <button type="button" class="small" data-diag-reload>Retry</button></div>` : '<div class="notice">Loading diagrams…</div>'}</section></div>`;
     return;
@@ -845,6 +855,9 @@ function draw(root, s, ctx) {
 
 function selectNode(root, s, id) {
   s.selectedNode = id;
+  // Picking a node means editing it: show the editor instead of leaving it behind a toggle.
+  const editor = root.querySelector('.diag-editor');
+  if (editor && !editor.open) { editor.open = true; s.editorOpen = true; }
   draw(root, s, s._ctx);
 }
 
@@ -1124,6 +1137,7 @@ export function mountDiagrams(root, project, ctx) {
   if (!root) return;
   const s = stateFor(project.id);
   s._ctx = ctx;
+  bindPinchZoom(root, { getZoom: () => s.zoom, setZoom: (z) => { s.zoom = z; applyZoom(root, s); } });
 
   root.onclick = async (event) => {
     const t = event.target.closest?.('button, [data-diag-node]');
@@ -1156,7 +1170,7 @@ export function mountDiagrams(root, project, ctx) {
     }
     if (t.hasAttribute('data-diag-export')) { exportSvg(root, ctx); return; }
     if (t.dataset.diagZoom) {
-      s.zoom = t.dataset.diagZoom === 'reset' ? 1 : Math.max(0.5, Math.min(2.5, s.zoom + (t.dataset.diagZoom === 'in' ? 0.15 : -0.15)));
+      s.zoom = t.dataset.diagZoom === 'reset' ? 1 : clampZoom(s.zoom + (t.dataset.diagZoom === 'in' ? 0.15 : -0.15));
       applyZoom(root, s);
       return;
     }

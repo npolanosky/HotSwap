@@ -273,3 +273,5 @@ Done when:
 - [x] K1 Add Mermaid chart/system block diagram tab
 - [x] K2 Add "create from project" button when creating the first mermaid/block diagram in a project to effectively import the project and build it as selected type
 - [x] K3 show agents working on diagrams in queue/console
+- [x] K4 Add trackpad controls to diagram page
+- [x] K5 adjust diagram page to give more vertical working space
