@@ -168,6 +168,9 @@ pub fn prompt(project: &str, objective: &str, item: Option<&str>, external: bool
         // Without the skill file, its "showing output" rule is not in front of the agent.
         p.push_str(" When the result is more than a few lines of text (a report, a page or chart, a table, a data export), write it to a file (.md, .html, .csv, .tsv, .json or .svg) in the project, under plan/ for an own project, and name its path in your log: the user views it in Hot Swap's viewer once it is attached to the card. Plain answers stay as text.");
     }
+    if let Some(key) = item.filter(|_| !external) {
+        p.push_str(&format!(" For each independent output that needs its own review, run `{cli} log --item \"{key}\" --review-card \"Output title\" --tried … --outcome … --next …`. Give each output a distinct title and name its files in the outcome. Finish the parent with a regular log."));
+    }
     p.push_str(&owner);
     p.push_str(&format!("\n{}", crate::chat::instructions(cli)));
     p

@@ -49,6 +49,16 @@ Add any of these to `log` when it applies; Review shows them as a warning above 
 
 One sentence each, in plain words. Leave them off when there is nothing to warn about. The newest handoff's flags are what the card shows, so repeat any that still apply when you log again.
 
+### Independent outputs
+
+When an own-project plan task produces outputs the user needs to accept or send back separately, post each output with its own title and handoff while the parent is Running.
+
+```
+{cli} log --item "plan/PLAN.md#A1" --review-card "Output title" --tried "…" --outcome "…" --next "…"
+```
+
+Use a distinct title for each output and name its files in the outcome. Hot Swap puts the new card in Review in the parent's phase and prints its item key. The parent keeps running and retains its chat claims. Repeating the same title while its card is in Review returns the same item key. If the user sends an output back, use that output's item key on the next handoff. Finish the parent with a regular `log` using the parent's item key.
+
 ## Owner to-dos
 
 For a nonblocking action or research only the owner can do, check `{cli} todo list`, then use `{cli} todo add "Check the device label for the hardware revision" --item "plan/PLAN.md#A1"` with your own card key. Use `--phase "Exact heading"` instead to target a different phase. Without either, the running card or active phase supplies the group. Keep working. Use `ask` for decisions that need an answer. Keep sensitive details out of titles.

@@ -5,8 +5,12 @@
 
 use crate::check::{git, head};
 use crate::start::Run;
-use crate::HistoryEntry;
+use crate::records::{self, Status};
+use crate::store::now_utc;
+use crate::{HistoryEntry, QueueRef, Store};
 use serde::{Deserialize, Serialize};
+use std::fs::OpenOptions;
+use std::io;
 use std::path::Path;
 
 const MAX_COMMITS: usize = 30;
@@ -45,8 +49,70 @@ pub struct Snapshot {
 
 /// The newest snapshot for a plan item (`source#id`, or a bare id matching its end).
 pub fn latest<'a>(snaps: &'a [Snapshot], project_id: &str, item: &str) -> Option<&'a Snapshot> {
-    let id = item.rsplit('#').next().unwrap_or(item);
-    snaps.iter().rev().find(|s| s.project_id == project_id && (s.item == item || s.item.rsplit('#').next() == Some(id)))
+    snaps.iter().rev().find(|s| s.project_id == project_id && (
+        s.item == item || (!item.contains('#') && s.item.rsplit('#').next() == Some(item))
+    ))
+}
+
+/// Post a separate output to the existing plan-based Review flow. Give it its own history
+/// key so the scheduler still sees the parent as running.
+pub(crate) fn post_part(store: &Store, dir: &Path, parent: &QueueRef, title: &str, mut entry: HistoryEntry) -> io::Result<String> {
+    let (Some(run), Some((source, parent_id))) = (parent.run.as_ref(), parent.item_id.as_deref().and_then(|k| k.split_once('#'))) else {
+        return Err(io::Error::other("--review-card needs a running parent plan card"));
+    };
+    let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let label = format!("Review of {parent_id} · {title}");
+    if records::clean(&title).is_empty() || label.chars().count() > records::MAX_TITLE - 16 {
+        return Err(io::Error::other("Give the review output a short, nonempty title"));
+    }
+
+    // Serialize concurrent part submissions before reading the plan or allocating an ID.
+    let lock = OpenOptions::new().write(true).create(true).truncate(false).open(store.dir().join("review-parts.lock"))?;
+    lock.lock()?;
+    let plan = records::read(dir);
+    let parent_item = plan.items.iter().find(|i| i.source == source && i.id == parent_id && i.status == Status::InProgress)
+        .ok_or_else(|| io::Error::other("The parent plan card must still be In progress"))?;
+    let in_phase = |i: &&records::WorkItem| i.source == source && i.phase == parent_item.phase;
+    let normalized = records::clean(&label);
+    let existing = plan.items.iter().chain(&plan.archived_items).find(|i| {
+        i.source == source && (i.title == normalized || i.title.strip_prefix(&format!("{} ", i.id)) == Some(normalized.as_str()))
+    });
+    let mut history = store.history();
+    let item = if let Some(item) = existing {
+        if item.status != Status::Review {
+            return Err(io::Error::other(format!("{} already exists. Address it by item ID.", item.id)));
+        }
+        item.clone()
+    } else {
+        let mut used: Vec<String> = history.iter().filter(|h| h.project_id == parent.project_id).filter_map(|h| h.item_id.clone()).collect();
+        let state = &store.state;
+        used.extend(state.active.iter().chain(&state.also).chain(&state.queue)
+            .filter(|a| a.project_id == parent.project_id).filter_map(|a| a.item_id.clone()));
+        records::add_item_avoiding(dir, source, parent_item.phase.as_deref(), &label, Status::Review, None,
+            plan.items.iter().filter(in_phase).count(), &used).map_err(|e| io::Error::other(e.to_string()))?
+    };
+    let key = format!("{source}#{}", item.id);
+    // A retry of the same title keeps the first handoff. If a process stopped between the
+    // plan write and the history append, the retry fills in the missing handoff.
+    let same_card = |h: &HistoryEntry| h.project_id == parent.project_id && h.item_id.as_deref() == Some(key.as_str()) && h.actor != "me";
+    if existing.is_none() || !history.iter().any(same_card) {
+        entry.item_id = Some(key.clone());
+        if entry.actor == "me" {
+            entry.actor = run.agent.key().into();
+        }
+        if let Err(e) = store.append_history(&entry) {
+            if existing.is_none() {
+                records::remove_item(dir, source, &item.id, item.line)
+                    .map_err(|undo| io::Error::other(format!("{e}; couldn't undo creation of {key}: {undo}")))?;
+            }
+            return Err(e);
+        }
+        history.push(entry);
+        let snapshot = review(dir, &history, &parent.project_id, Some(&key), run);
+        // History is the fallback if the optional git snapshot can't be saved.
+        let _ = store.append_review(&Snapshot { at: now_utc(), project_id: parent.project_id.clone(), item: key.clone(), review: snapshot });
+    }
+    Ok(key)
 }
 
 const MAX_DIFF: usize = 200_000;
@@ -143,6 +209,45 @@ mod tests {
     }
 
     #[test]
+    fn independent_outputs_keep_the_parent_running_and_retry_without_duplicate_cards() {
+        let dir = std::env::temp_dir().join(format!("hs-review-parts-{}", uuid::Uuid::new_v4()));
+        let store = Store::open(&dir.join("data")).unwrap();
+        fs::write(dir.join("PLAN.md"), "## Ship\n- [ ] (doing) A1 Project deliverables\n").unwrap();
+        let parent = QueueRef {
+            project_id: "p".into(), item_id: Some("PLAN.md#A1".into()), label: "Project deliverables".into(),
+            run: Some(Run {
+                scheduled: false, agent: Agent::Codex, model: None, mode: Mode::Default, target: "hotswap:1".into(),
+                pane: None, started_at: "2026-12-15T11:00:00Z".into(), base: None, sent_back_at: None, dirty_at_start: vec![],
+            }),
+            feedback: None, squad: None, par: None,
+        };
+        let post = |title, tried| {
+            let mut handoff = entry("2026-12-15T11:10:00Z", "codex", "p");
+            handoff.tried = tried;
+            post_part(&store, &dir, &parent, title, handoff)
+        };
+        // A failed append leaves the plan as it was, so a retry can create the card.
+        let history = store.dir().join("history.jsonl");
+        fs::create_dir(&history).unwrap();
+        assert!(post("Report", "failed".into()).is_err());
+        assert_eq!(records::read(&dir).items.len(), 1);
+        fs::remove_dir(&history).unwrap();
+
+        assert_eq!(post("Report", "wrote the report".into()).unwrap(), "PLAN.md#A2");
+        assert_eq!(post("Data export", "exported the data".into()).unwrap(), "PLAN.md#A3");
+        assert_eq!(post("Report", "retry".into()).unwrap(), "PLAN.md#A2");
+        let items = records::read(&dir).items;
+        assert_eq!(items.iter().map(|i| i.status).collect::<Vec<_>>(), [Status::InProgress, Status::Review, Status::Review]);
+        let history = store.history();
+        assert!(review(&dir, &history, "p", parent.item_id.as_deref(), parent.run.as_ref().unwrap()).handoffs.is_empty());
+        let snapshots = store.reviews();
+        assert_eq!(snapshots.len(), 2);
+        assert_eq!(latest(&snapshots, "p", "A2").unwrap().review.handoffs[0].tried, "wrote the report");
+        assert_eq!(latest(&snapshots, "p", "A3").unwrap().review.handoffs[0].tried, "exported the data");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn lists_commits_since_base_and_uncommitted_files() {
         let dir = std::env::temp_dir().join("hotswap-tests-review");
         let _ = fs::remove_dir_all(&dir);
@@ -180,6 +285,7 @@ mod tests {
         assert_eq!(latest(&snaps, "p", "plan/PLAN.md#F1").map(|s| s.at.as_str()), Some("3"));
         assert_eq!(latest(&snaps, "p", "F2").map(|s| s.at.as_str()), Some("2"));
         assert!(latest(&snaps, "p", "F9").is_none());
+        assert!(latest(&snaps, "p", "TASKS.md#F1").is_none());
         // Round-trips through the store's JSON lines.
         let back: Snapshot = serde_json::from_str(&serde_json::to_string(&snaps[0]).unwrap()).unwrap();
         assert_eq!(back, snaps[0]);

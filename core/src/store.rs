@@ -464,9 +464,7 @@ impl Store {
 
     /// Append one entry. Earlier entries are never rewritten.
     pub fn append_history(&self, entry: &HistoryEntry) -> io::Result<()> {
-        let line = serde_json::to_string(entry).map_err(io::Error::other)?;
-        let mut f = OpenOptions::new().create(true).append(true).open(self.history_path())?;
-        writeln!(f, "{line}")
+        self.append_line("history.jsonl", entry)
     }
 
     /// Attach existing history to the card's new key without rewriting concurrent CLI logs.
@@ -478,9 +476,10 @@ impl Store {
     }
 
     fn append_line(&self, file: &str, value: &impl Serialize) -> io::Result<()> {
-        let line = serde_json::to_string(value).map_err(io::Error::other)?;
+        let mut line = serde_json::to_vec(value).map_err(io::Error::other)?;
+        line.push(b'\n');
         let mut f = OpenOptions::new().create(true).append(true).open(self.dir.join(file))?;
-        writeln!(f, "{line}")
+        f.write_all(&line)
     }
 
     /// Record a question for the user. Empty text is refused.

@@ -26,6 +26,8 @@ const USAGE: &str = "hotswap: post back to Hot Swap (the user's project board)
   hotswap log --tried TEXT [--outcome TEXT] [--next TEXT] [--item ID] [--link REF]
               [--danger TEXT] [--conflict TEXT] [--recommend TEXT]
       Record a handoff in the project's history and move the matching run to Review.
+      Add --review-card TITLE with --item PARENT to post an independent output to its own
+      Review card in the parent's phase. The parent run and its chat claims stay open.
       Flag what the reviewer must see first: --danger (risky or destructive), --conflict
       (a problem or contradiction found), --recommend (a different approach).
   hotswap ask TEXT [--item ID]
@@ -88,7 +90,7 @@ fn main() {
             Some(k) if ["here", "wait", "remove"].contains(&k) => {
                 flags.insert(k.to_string(), String::from("1"));
             }
-            Some(k) if ["tried", "outcome", "next", "danger", "conflict", "recommend", "item", "link", "project", "actor", "worker", "model", "file", "base", "job", "kind", "note", "lines", "phase", "detail", "source", "title", "description", "tags", "color", "auto-todo"].contains(&k) => {
+            Some(k) if ["tried", "outcome", "next", "danger", "conflict", "recommend", "item", "link", "review-card", "project", "actor", "worker", "model", "file", "base", "job", "kind", "note", "lines", "phase", "detail", "source", "title", "description", "tags", "color", "auto-todo"].contains(&k) => {
                 let v = args.next().unwrap_or_else(|| die(&format!("--{k} needs a value")));
                 flags.insert(k.to_string(), v);
             }
@@ -98,6 +100,9 @@ fn main() {
     }
     if !["log", "ask", "questions", "todo", "diagram", "chat", "squad", "link", "links", "supervisor"].contains(&cmd.as_str()) {
         return println!("{USAGE}");
+    }
+    if cmd != "log" && flags.contains_key("review-card") {
+        die("--review-card is an option for log");
     }
     let get = |k: &str| flags.get(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
 
@@ -188,8 +193,7 @@ fn main() {
             // H12: --item may be short (`H12`) or name a run that already left the queue: resolve it
             // against the plan so the handoff is found by item and the card still reaches Review.
             let item = active.and_then(|a| a.item_id.clone()).or_else(|| requested.as_deref().map(|k| full_key(&root.join(&name), k)));
-            let status = format!("Handoff {}. Claims released.", item.as_deref().unwrap_or("project task"));
-            store.append_history(&HistoryEntry {
+            let entry = HistoryEntry {
                 at: now_utc(),
                 actor,
                 project_id: id.clone(),
@@ -199,11 +203,30 @@ fn main() {
                 next: get("next").unwrap_or_default(),
                 link: get("link"),
                 concerns: concerns(&get),
-            }).map(|()| {
-                crate::chat::event(store.dir(), &id, &nick, &status, true);
-                snapshot(&store, &id, &root.join(&name), active);
-                format!("Logged to {name}.{}", to_review(item_for_review(active, item.as_deref()), &root.join(&name)))
-            })
+            };
+            let dir = root.join(&name);
+            if flags.contains_key("review-card") {
+                let title = get("review-card").unwrap_or_else(|| die("--review-card needs a title"));
+                if store.state.projects[&name].external {
+                    die("This project is marked external: Hot Swap won't write a Review card to it");
+                }
+                if get("item").is_none() {
+                    die("Use --item PARENT with --review-card to select the running plan card");
+                }
+                let parent = active.filter(|a| a.item_id.is_some())
+                    .unwrap_or_else(|| die("--review-card needs a running parent plan card"));
+                crate::review::post_part(&store, &dir, parent, &title, entry).map(|card| {
+                    crate::chat::event(store.dir(), &id, &nick, &format!("{card} posted for review"), false);
+                    format!("{card} is in Review on {name}.")
+                })
+            } else {
+                let status = format!("Handoff {}. Claims released.", item.as_deref().unwrap_or("project task"));
+                store.append_history(&entry).map(|()| {
+                    crate::chat::event(store.dir(), &id, &nick, &status, true);
+                    snapshot(&store, &id, &dir, active);
+                    format!("Logged to {name}.{}", to_review(item_for_review(active, item.as_deref()), &dir))
+                })
+            }
         }
         "ask" => {
             let item = get("item").or(side_item).map(|k| full_key(&root.join(&name), &k)).or_else(|| running(&store, &id).and_then(|a| a.item_id.clone()));

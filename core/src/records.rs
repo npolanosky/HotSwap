@@ -386,7 +386,7 @@ pub fn describe(dir: &Path) -> Option<String> {
 const ACTIVE_KEYS: &[&str] = &["active phase:", "current phase:", "current milestone:", "active milestone:", "active checkpoint:"];
 const OBJECTIVE_KEYS: &[&str] = &["objective:", "current objective:"];
 
-fn clean(s: &str) -> String {
+pub(crate) fn clean(s: &str) -> String {
     let s = plain(s.trim());
     let s = s.trim();
     let mut out: String = s.chars().take(MAX_TITLE).collect();
