@@ -11,6 +11,7 @@ import '@xterm/xterm/css/xterm.css';
 import { api } from './api.js';
 import { initTermBar, touchScroll } from './mterm.js';
 import { clipboardProvider } from './termclip.js';
+import { fitOnLook } from './termfit.js';
 
 const views = new Map();
 // Told when a view's tmux client exits (its pane or window closed): `(pane)`. The page then
@@ -35,6 +36,8 @@ function setZoom(z) {
     refit(v);
   }
 }
+
+const claim = fitOnLook(() => views.values(), (id, d) => api.termWrite(id, d).catch(() => {}));
 
 // The phone's quick keys (mterm.js) act on the view you can see.
 initTermBar((root) => {
@@ -102,6 +105,7 @@ function create(key, pane) {
       term.write(`\r\n\x1b[31mcouldn't paste the image: ${String(err)}\x1b[0m\r\n`);
     }
   }, true);
+  host.addEventListener('pointerdown', () => claim(v), true);
   if (document.body.classList.contains('mobile')) touchScroll(host, term, (d) => { if (v.id) api.termWrite(v.id, d).catch(() => {}); });
   // Zoom keys are the view's, not the agent's.
   term.attachCustomKeyEventHandler((e) => {

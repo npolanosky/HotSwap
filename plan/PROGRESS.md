@@ -1,5 +1,24 @@
 # Progress
 
+## 2026-12-24 Deploy: release with J15
+
+- Committing J15 and publishing with `tools/web/publish.sh`; 154 front-end tests, build and 188 + 1 + 5 Rust tests pass (1 ignored). The result is in the board handoff.
+
+### Handoff
+
+- Install from Settings › About › Server (auto-update is off).
+
+## 2026-12-24 J15 Terminal lines cut off with no way to scroll back
+
+- Cause, reproduced on a private tmux server: under `window-size latest`, a window stays as wide as the last client used (e.g. your own terminal). The Hot Swap view then shows a crop that follows the cursor, so line beginnings go off the left with nothing to scroll.
+- Fix: clicking a terminal view, or coming back to the page, sends a focus-in from the view's client, so tmux fits the window to the view. It types nothing into the pane (checked with `cat -v`). New `app/src/termfit.js`, hooked in `term.js`. No auto-refit on output or redraws, which would fight the other terminal.
+- Second, smaller cause: xterm's fit counted `.term`'s padding and border, putting text up to 6px past the right edge. `.term` is now content-box, and the leftover part-row is painted with the theme background instead of xterm's black.
+- Verified: new tests failed first; 154 front-end tests, build, 188 + 1 + 5 Rust tests pass (1 ignored; `logo::tests::codex_falls_back_to_its_image_folder` failed once and passed on rerun; no Rust changed). Headless Chromium on a fixture with private tmux: view 155 cols, other client widens to 250, click or page focus returns 155. Not tried on a phone.
+
+### Handoff
+
+- Ready for review, uncommitted; needs a release. While another terminal is being typed in, the view is cropped again until clicked.
+
 ## 2026-12-24 G19 Push the settled work to GitHub
 
 - Waited for the running diagram side task to hand off (it and a second one edit no project files); the only uncommitted change was the G19 plan line.

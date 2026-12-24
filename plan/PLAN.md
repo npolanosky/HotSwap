@@ -266,6 +266,7 @@ Done when:
 - [x] J12 Error when running subQ with native runner
 - [x] J13 subq agents show idle when they are still working, or don't clean up old sessions
 - [x] J14 Ollama and SubQ native running still gets stuck on permission prompts - run in Auto mode by default.
+- [x] J15 Terminal window contents can be too wide sometimes, with no way to scroll over to see the beginning of the line. Limit to window width and/or allow scroll.
 
 ## Mermaid chart/system block diagram tab
 
