@@ -1,5 +1,15 @@
 # Progress
 
+## 2026-12-24 Deploy: release 0.7.5+20261224020159.2daebec (J13 + J14)
+
+- Committed the uncommitted J13/J14 work as `2daebec` after the documented checks passed (core 186 tests, web 6, front-end build + tests).
+- Published with `tools/web/publish.sh --note "J13/J14: SubQ session cleanup, auto-mode permission rules"` per CLAUDE.md; auto-update installed it.
+- Verified: service PID 265956 runs the new binary (`current` → the new release).
+
+### Handoff
+
+- Deployed and verified. Rollback: pick an earlier release in Settings › About › Server (e.g. `0.7.5+20261224013630.2c42b3e`). Running agents keep the old permission rules until restarted.
+
 ## 2026-12-23 J14 Ollama and SubQ runs stuck on permission prompts
 
 - Built-in runner launches were already `--mode auto` (J6). The prompts in current agents' panes came from `risky` matching any `systemctl`, `status` included. The two agents still in `default` mode predate J6.
