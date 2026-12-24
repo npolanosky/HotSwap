@@ -263,7 +263,7 @@ Done when:
 - [x] J10 Issue not resolved
 - [x] J11 Auto-tidy when changing timeframes on project view.
 - [x] J12 Error when running subQ with native runner
-- [ ] J13 subq agents show idle when they are still working, or don't clean up old sessions
+- [x] J13 subq agents show idle when they are still working, or don't clean up old sessions
 
 ## Mermaid chart/system block diagram tab
 
