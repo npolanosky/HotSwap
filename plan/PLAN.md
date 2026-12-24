@@ -181,9 +181,11 @@ Done when: the open items below are done or consciously dropped.
 - [x] D140 Improve MCP server configuration menu - Allow adding MCPs globally and include a GUI configuration screen from the existing settings menu. Support as many different types as possible and include connection test functionality. Should be able to write configs in correct format for any provider.
 - [x] D141 When creating a new project, allow for both title and long description. Enforce the character limit in the title because right now you can type as much as you want but it gets cut off when actually creating the project.
 - [x] D142 Add Documents tab for viewing and editing markdown documents created by agents. Should also be able to show agent metadata/settings files like agents.md, mcp configs, and other normally hidden files. Style similar to Obsidian in layout and functionality.
+- [x] D143 Allow agents to create multiple review cards if required to cover multi-part tasks with independent outputs that need to be reviewed
   Ollama already runs without Codex (built-in loop is the default). SubQ now can too: `hotswap agent --provider subq`, Settings › Agents › SubQ › Runs with. Untested against the live API.
   "Needs you" list at the top of the console (app/src/needs.js): blocked sessions (permission first), unanswered asks, and the open project's cards in review; click goes to the pane, answer box or review. Mobile badge counts it.
-- [ ] D144 User sign-ins and access control, with admin and user roles
+- [ ] (doing) D144 User sign-ins and access control, with admin and user roles
+- [ ] D145 Add ability to add responses, notes, and subtasks to user tasks so I can track own progress and give feedback to agents from which to continue work related to to-do. Allow launch an agent to respond to answers to to-do items. Review why some requests are ending up in user todo vs decision column
   Admins set up users and decide who is a user or an admin.
   Kept per user: cosmetic and sorting options, GitHub attribution, and other personalized settings.
 
@@ -274,6 +276,7 @@ Done when:
 - [x] J15 Terminal window contents can be too wide sometimes, with no way to scroll over to see the beginning of the line. Limit to window width and/or allow scroll.
 - [x] J16 SubQ agent failing to start when prompted from new project (and maybe normal todo?). Using Codex runner right now.
 - [x] J17 Codex agents still getting stuck idle or not reporting running properly. Might not be reporting back and terminating correctly when tasks sent back from review. Send back may or may not be making it back to Codex either.
+- [ ] (doing) J18 This is still not working quite right and especially codex and ollama windows can end up over-width with no way to correct or at least scroll. Is this a tmux setting or something we are doing in hotswap?
 
 ## Mermaid chart/system block diagram tab
 

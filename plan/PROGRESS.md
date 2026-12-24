@@ -10,6 +10,60 @@
 
 - Sent back with a request to commit: committed on its own (other uncommitted cards left out; the staged tree passed 160 JavaScript tests, the Rust core and web tests and the build). Added D144 (user sign-ins and roles) to the plan. Needs a release.
 
+## 2026-12-24 D143 Independent output reviews
+
+- Added `hotswap log --item PARENT --review-card "Output title"` for running cards in own projects. It creates a Review card in the parent's phase with its own handoff and snapshot. The parent keeps running and retains its chat claims until a regular handoff. Retrying an output title returns its existing Review card.
+- The first build caught an error converting the plan writer's error type. Fixed the conversion and added regression coverage for retries, distinct handoffs, and rollback if history cannot be written.
+- The sandbox blocked loopback sockets, so the CLI and web API fixture ran with loopback access and temporary projects. It verified concurrent posts, a duplicate retry, independent Accept and Send back, parent claims and final handoff, and refusal in an external project. The production web build and JavaScript and Rust suites passed.
+
+### Handoff
+
+- Ready for review. Verification used the web API and an isolated fixture. Native desktop and the live service were outside verification.
+
+## 2026-12-24 J18 Review follow-up on keeping the pane fitted
+
+- The live windows use tmux's `latest` sizing policy. Hot Swap now sets `window-size smallest` on a viewed window that inherits `latest` or `largest`. The window follows the smallest attached client, so a wider client cannot take over the browser view. The window-local setting lasts until the window closes or its option is changed. Explicit per-window policies and inherited manual sizing keep the pan controls available.
+- Tried restoring the previous policy on the last disconnect. tmux 3.4 could dispatch a simultaneous detach to another viewer's session hook, leaving a detached viewer behind. The final implementation uses tmux's built-in viewer cleanup and a window-local sizing policy.
+- Verified in a private tmux server with Chromium and a real 250-column tmux client. The pane stayed at 69 columns and wrapped output while the wider client typed. The native client regained 250 columns when the browser closed and after the fixture server was killed with a phone-sized viewer attached. A manually sized window still panned, the delayed resize still worked, and the global sizing policy stayed `latest`. The web build and 200 Rust tests passed (1 ignored).
+
+### Handoff
+
+- Ready for review and release. Uncommitted and unpublished. Live agent sessions, the native Hot Swap app and physical phones were outside verification.
+
+## 2026-12-24 J18 Recover horizontal overflow in terminal views
+
+- tmux crops a shared window to the viewer's columns before handing output to Hot Swap. The running tmux server uses `window-size latest` and `aggressive-resize on`. J15's click-to-refit still works with that sizing policy, but a wider active client can bring the crop back, and a manually sized window stays wide. Hot Swap could also miss a panel resize between sending the open request and receiving the terminal ID.
+- Added Pan left, Pan right and Follow cursor to the terminal view. They use `refresh-client` on the viewer's own PTY to move its crop without resizing the window or sending input to the pane. The terminal also sends its current dimensions after connecting if they changed while the open request was in flight.
+- The sandbox blocked direct tmux socket access, so live inspection was read-only and verification used a private tmux socket and fixture server. Chromium verified that desktop and 390 px touch viewers could reach either edge independently under a 250-column manual window. It also verified panning and click-to-refit under the live sizing settings and replay of a delayed resize. The production build, 154 JavaScript tests and 200 Rust tests passed (1 Rust test ignored).
+
+### Handoff
+
+- Ready for review and release. Changes are uncommitted. The native desktop app, physical phones and live Codex or Ollama sessions were outside fixture verification.
+
+## 2026-12-24 J17 Codex runs shown idle, or not closing, after a send-back
+
+- Main cause: Send back on a Review card queues it for a fresh run by design (D45), while the first Codex stays open. Both runs open with the same line, and `codex::assign` matched threads to processes by that line alone, so the two swapped panes. Seen live on D141: the card's pane showed the first, idle session while the new one worked. Reminders and messages could then go to the wrong run.
+- Fix (`codex.rs`): matching also uses when each process and thread started. A Codex still at a startup question no longer takes an old closed thread. A thread whose last turn failed (`systemError`) counts as idle, so reminders and tidying see it.
+- Not closing (`unstick.rs`): a finished Hot Swap session idle past 2 hours fell under the rule that only a button press carries out, so the periodic pass never closed one it had missed. One SubQ pane had sat there 19 hours. The finished rule now comes first; this applies to Claude sessions too.
+- "No plan card" entries (`phonemodel.js`, `main.js`): a finished Codex session is now recognized by its opening line, and the earlier run of a card that is running again in another pane is no longer listed.
+- Send back does reach Codex: all 33 logged deliveries to Codex sessions are in their session logs. When it was idle, it started at once.
+- Ruled out: the hung `tmux send-keys` from 2026-12-18 is on Claude's typing path, and that card was delivered again minutes later.
+- Verified: against the live sessions (read-only), both D141 sessions now match their panes' own titles, and the 19-hour pane is marked for closing. New tests cover the pane matching, the tidy rule and the stray list. Not verified: a full send-back on a running server, the board in a browser, a real failed Codex turn, or macOS.
+
+### Handoff
+
+- Ready for review, uncommitted; needs a release. With Tidy on, the first pass after installing will close finished sessions that have been idle for hours.
+
+## 2026-12-24 Deploy: release with J16 and D141
+
+- Committed J16 (`0171f97`), D141 (`737602d`) and the plan (`af48a7e`); published `0.7.5+20261224192949.af48a7e` with `tools/web/publish.sh`. 154 front-end tests, build and 191 + 1 + 5 Rust tests (serial, 1 ignored) pass.
+- Auto-update was on: the server installed it, restarted and answers on the new release.
+- Seen, not touched: a `tmux send-keys` client from 2026-12-18 (D13 prompt) is still waiting in the service's cgroup. Possibly related to J17.
+
+### Handoff
+
+- Live. To roll back, turn auto-update off first, then install the earlier release from Settings › About › Server. This entry is uncommitted.
+
 ## 2026-12-24 J16 SubQ run never starts in a new project
 
 - Cause: Codex (0.179) opens on "Trust this folder?" in any folder it has no saved answer for, before it takes the prompt. The run had a pane but no session, so the board showed nothing. The three projects with stuck SubQ runs had no saved answer; the two where SubQ worked were trusted. It isn't SubQ-specific: every run that uses Codex as its harness gets the same prompt, for plan items and side tasks alike.
