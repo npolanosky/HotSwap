@@ -530,6 +530,9 @@ struct Console {
     /// Runs beside the active slot (D30).
     #[serde(default)]
     also: Vec<QueueRef>,
+    /// Side agents to show in the console, such as diagram updates.
+    #[serde(default)]
+    side_runs: Vec<QueueRef>,
 }
 
 // Include every console writer, including review and runner changes.
@@ -548,20 +551,54 @@ fn get_console(app: State<'_, App>) -> Res<Console> {
         hotswap_core::supervisor::drain(&mut store, &app.root).map_err(err)?;
     }
     let mut handed_off = Vec::new();
-    let st = &store.state;
-    if st.active.is_some() || !st.also.is_empty() {
-        let history = store.history();
-        for (index, a) in std::iter::once(st.active.as_ref()).chain(st.also.iter().map(Some)).enumerate() {
-            let Some(a) = a else { continue };
-            let Some(run) = &a.run else { continue };
-            let since = run.sent_back_at.as_ref().unwrap_or(&run.started_at);
-            if history.iter().rev().any(|h| h.actor != "me" && h.project_id == a.project_id && h.item_id == a.item_id && &h.at >= since) {
-                handed_off.push(index);
+    let needs_history = store.state.active.is_some() || !store.state.also.is_empty() || !store.state.side_runs.is_empty();
+    let history = if needs_history { store.history() } else { Vec::new() };
+    {
+        let st = &store.state;
+        if st.active.is_some() || !st.also.is_empty() {
+            for (index, a) in std::iter::once(st.active.as_ref()).chain(st.also.iter().map(Some)).enumerate() {
+                let Some(a) = a else { continue };
+                let Some(run) = &a.run else { continue };
+                let since = run.sent_back_at.as_ref().unwrap_or(&run.started_at);
+                if history.iter().rev().any(|h| h.actor != "me" && h.project_id == a.project_id && h.item_id == a.item_id && &h.at >= since) {
+                    handed_off.push(index);
+                }
             }
         }
     }
+    // Side agents leave the console once they post their handoff. Their history stays in the project.
+    let side_before = store.state.side_runs.len();
+    store.state.side_runs.retain(|side| {
+        let Some(run) = &side.run else { return false };
+        let since = run.sent_back_at.as_ref().unwrap_or(&run.started_at);
+        !history.iter().rev().any(|h| h.actor != "me" && h.project_id == side.project_id && h.item_id == side.item_id && &h.at >= since)
+    });
+    if store.state.side_runs.len() != side_before {
+        store.save().map_err(err)?;
+    }
     let stalled = hotswap_core::recovery::stalled(&store, &handed_off);
-    Ok(Console { revision: console_revision(st)?, handed_off, stalled, dispatches: st.dispatches, queue: store.state.queue.clone(), active: store.state.active.clone(), also: store.state.also.clone() })
+    Ok(Console {
+        revision: console_revision(&store.state)?,
+        handed_off,
+        stalled,
+        dispatches: store.state.dispatches,
+        queue: store.state.queue.clone(),
+        active: store.state.active.clone(),
+        also: store.state.also.clone(),
+        side_runs: store.state.side_runs.clone(),
+    })
+}
+
+/// Dismiss a stale side-agent row without touching its history or the main queue.
+#[tauri::command]
+fn dismiss_side_run(app: State<'_, App>, project_id: String, item_id: String) -> Res<()> {
+    let mut store = app.store.lock().map_err(err)?;
+    let before = store.state.side_runs.len();
+    store.state.side_runs.retain(|r| !(r.project_id == project_id && r.item_id.as_deref() == Some(item_id.as_str())));
+    if store.state.side_runs.len() != before {
+        store.save().map_err(err)?;
+    }
+    Ok(())
 }
 
 /// Every card's description / agent / model, keyed `<project id>|<source>#<item id>`.
@@ -1290,6 +1327,10 @@ struct SideRun {
     /// D85: the model the scheduler hierarchy picked; None = the agent's default in Settings.
     #[serde(default)]
     model: Option<String>,
+    /// When set, show this side agent in the console under this label (for example a diagram
+    /// update) and persist the row until its handoff or dismissal.
+    #[serde(default)]
+    console_label: Option<String>,
 }
 
 impl SideRun {
@@ -1367,7 +1408,25 @@ async fn start_side(app: State<'_, App>, req: SideRun) -> Res<serde_json::Value>
     let launch_item = item.clone();
     let run = tauri::async_runtime::spawn_blocking(move || start::start(&dir, &n, Some(&launch_item), "", agent, mode, &prompt, model.as_deref(), ollama.as_deref())).await.map_err(err)?.map_err(err)?;
     let who = req.agent.key();
-    hotswap_core::chat::event(&data_dir(&app)?, &req.project_id, "hotswap", &format!("Started {who} on a side task"), false);
+    let console_label = req.console_label.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(|v| start::one_line(v, 80));
+    if let Some(label) = &console_label {
+        let mut store = app.store.lock().map_err(err)?;
+        store.state.side_runs.push(QueueRef {
+            project_id: req.project_id.clone(),
+            item_id: Some(item.clone()),
+            label: label.clone(),
+            run: Some(run.clone()),
+            feedback: None,
+            squad: None,
+            par: None,
+        });
+        store.save().map_err(err)?;
+    }
+    let started = match &console_label {
+        Some(label) => format!("Started {who} on {label}"),
+        None => format!("Started {who} on a side task"),
+    };
+    hotswap_core::chat::event(&data_dir(&app)?, &req.project_id, "hotswap", &started, false);
     app.store
         .lock()
         .map_err(err)?
@@ -1384,7 +1443,7 @@ async fn start_side(app: State<'_, App>, req: SideRun) -> Res<serde_json::Value>
         })
         .map_err(err)?;
     let message = format!("Started {who} in tmux {}", run.target);
-    Ok(if req.track { serde_json::json!({"message": message, "pane":run.pane, "item":item}) } else { serde_json::json!(message) })
+    Ok(if req.track || console_label.is_some() { serde_json::json!({"message": message, "pane":run.pane, "item":item}) } else { serde_json::json!(message) })
 }
 
 /// The `hotswap` command agents use: this binary (it runs `log`/`ask` and exits).

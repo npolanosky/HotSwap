@@ -191,6 +191,10 @@ pub struct State {
     /// Runs going on beside the active slot (D30): started, then another item took the slot.
     /// Click one in the console to bring it back to the slot for review.
     pub also: Vec<QueueRef>,
+    /// Lightweight side agents that should stay visible in the console, such as diagram updates.
+    /// They are not part of the main queue or review flow.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub side_runs: Vec<QueueRef>,
     pub settings: Settings,
     /// The last Accept, so a slip can be undone: the item as it was in the active slot, and the
     /// plan item (`source#id`) the accept marked done, if it did.
@@ -227,7 +231,7 @@ impl ItemPref {
 
 impl Default for State {
     fn default() -> Self {
-        State { version: SCHEMA, dispatches: 0, projects: BTreeMap::new(), queue: Vec::new(), active: None, also: Vec::new(), settings: Settings::default(), undo: None, item_prefs: BTreeMap::new(), attribution: BTreeMap::new(), launches: Vec::new() }
+        State { version: SCHEMA, dispatches: 0, projects: BTreeMap::new(), queue: Vec::new(), active: None, also: Vec::new(), side_runs: Vec::new(), settings: Settings::default(), undo: None, item_prefs: BTreeMap::new(), attribution: BTreeMap::new(), launches: Vec::new() }
     }
 }
 

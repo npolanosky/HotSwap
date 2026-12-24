@@ -102,6 +102,7 @@ export const api = {
   moveItem: (change) => invoke('move_item', { change }),
   removeItem: (change) => invoke('remove_item', { change }),
   startSide: (req) => invoke('start_side', { req }),
+  dismissSideRun: (project_id, item_id) => invoke('dismiss_side_run', { projectId: project_id, itemId: item_id }),
   supervisorWorkspace: () => invoke('supervisor_workspace'),
   supervisorStatus: (projectId = null) => invoke('supervisor_status', { projectId }),
   startSupervisor: (projectId = null, agent, model) => invoke('start_supervisor', { projectId, agent, model }),

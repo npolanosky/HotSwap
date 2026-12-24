@@ -1,5 +1,76 @@
 # Progress
 
+## 2026-12-23 J12 follow-up: SubQ-specific handling in the native runner
+
+- SubQ's API code moved out of `local_agent.rs` into `core/src/subq_chat.rs`, built from docs.subq.ai (Chat Completions, Function calling). The loop and tools stay shared; Ollama requests are unchanged.
+- Requests: each reply's encrypted `reasoning` is sent back unchanged, tool schemas are strict, the session id is the `prompt_cache_key`, effort is `high` (the docs' level for agent loops). The undocumented `stream_options` is no longer sent, so token use is estimated from text size unless SubQ reports it.
+- Context: 4M by default for SubQ (was Ollama's 32k); `--ctx` still overrides. When the API says the window is full, old output is left out and the request is sent once more.
+- Failures: 429, 5xx, lost connections and streams without `[DONE]` are retried up to 5 times, `Retry-After` first (over 5 minutes is reported instead), else backoff with jitter. Other errors stop with the API's message and code. Retries show in the session feed.
+- Both providers: a tool call whose arguments aren't valid JSON is returned to the model as an error; before, it ran with no arguments.
+- Docs conflict: the function-calling example leaves `reasoning` out of the replayed message; the Chat Completions reference says to include it. Followed the reference.
+- Verified: core (183), web (5) and front-end (145) tests; the debug binary against a stand-in `curl` that checks each request against those rules and plays a 429, parallel calls, a cut-off stream, broken arguments and a full context.
+- Not verified: the live SubQ API.
+
+### Handoff
+
+- Ready for review, uncommitted. Needs a release before installed servers get it.
+
+## 2026-12-23 K3 Show diagram agents in queue/console
+
+- Added persisted `side_runs` to Hot Swap's store and `get_console` response without putting diagram agents into the main active/review queue. `start_side` accepts an optional `console_label`; **Create from project** and **Update with agent** send `Diagram · <title>`, and the launched run is stored under the **DIAGRAM AGENTS** heading in the Console.
+- Added `app/src/sideruns.js` to match side runs to their live sessions and status. Console rows show project, agent/model, live status, **Open** and **Dismiss**. Polling updates the row, closing its pane dismisses it, and posting a handoff removes it automatically while leaving project history intact. Dismiss only hides the row; it does not stop the agent. Side runs are excluded from duplicate stray-agent cards and idle-agent reuse.
+- Checked: `node --test app/test/*.test.js` (27 test files pass), `cargo test -p hotswap-core -p hotswap-web` (179 core passed, 1 ignored; 1 fixture; 5 web), `npm --prefix app run build`, and `git diff --check`. In headless Chromium, persisted rows rendered with project, agent/model, “working” status and enabled Open for matching sessions; Dismiss removed only the chosen row; a history handoff automatically removed its row. A second isolated server with fake `tmux`/`codex` exercised the real `start_side` command and showed the row immediately after **Create from project**; no real agent session was started.
+- Failed attempt: the first Playwright check read the `start_side` request as a flat object, but `api.js` wraps command arguments as `{ req }`; corrected the assertion to inspect `req.console_label`. No product failure was found.
+- Not checked: clicking **Open** into a real terminal (the matching-session/button state was verified, using the existing `openSessionPane` path), a live model completing a diagram handoff, and the native Tauri window (GTK/WebKit development libraries are unavailable here).
+
+### Handoff
+
+- Ready for K3 review. Changes are uncommitted in the new `app/src/sideruns.js` and `app/test/sideruns.test.js`, plus `core/src/store.rs`, `app/src-tauri/src/commands.rs`, `app/src-tauri/src/main.rs`, `app/src/api.js`, `app/src/main.js`, `app/src/style.css`, `app/index.html`, `README.md`, `plan/PLAN.md`, and `plan/PROGRESS.md`. No commit or push was made.
+
+## 2026-12-23 J12 SubQ error with the native runner
+
+- Cause: the built-in runner sent SubQ the sampling values tuned for small Ollama models (`temperature` 0.6, `top_p` 0.95, `max_tokens` 8192). SubQ's docs (docs.subq.ai, chat completions) fix temperature at 1 and answer anything else with a 400. They also say `max_tokens` counts reasoning and should be above 16,000 or omitted.
+- `subq_body` in `core/src/local_agent.rs` now omits all three. Ollama requests are unchanged. The session feed now says "SubQ error" instead of "Ollama error" when SubQ fails.
+- Verified: a new regression test failed before the fix and passes after; `cargo test -p hotswap-core -p hotswap-web -- --test-threads=1` passes. The debug binary completed a tool-call turn on a fixture against a stand-in `curl` that enforces the temperature rule.
+- Not verified: a request to the live SubQ API.
+- Noticed, not changed: SubQ's docs ask for each assistant message's encrypted `reasoning` to be sent back, which the runner drops. It also trims SubQ conversations to the 32k Ollama default although Savant has a 4M context.
+
+### Handoff
+
+- Ready for review, uncommitted. Installed servers need a new release before native SubQ runs work; until then Settings › Agents › SubQ › Runs with: Codex avoids this code.
+
+## 2026-12-23 J11 Auto-tidy when changing project timeframes
+
+- The project board now reuses Tidy after applying a different activity timeframe. It packs the cards and fits the board before the next render, so newly visible cards cannot stretch floor areas from their previous positions. Auto-tidy applies to the project board. Startup still uses its existing Tidy after loading the cards.
+- Verified with three regression cases, the frontend suite (26 test files), and a production build. An isolated Chromium fixture exercised widening and narrowing the dropdown in Floor areas and Racks, starting with a remembered one-day filter. With auto-tidy disabled in the fixture, older cards kept their deliberately distant positions. With the change, both group footprints stayed clear of each other.
+- Failed attempts: Chromium could not launch in the default workspace sandbox and ran successfully with approved access. The first browser fixture omitted the limit-guard response fields, causing a startup error. Added the fields and reran both styles successfully.
+
+### Handoff
+
+- Ready for Hot Swap review. The changes are local and uncommitted.
+
+## 2026-12-23 K2 Create from project for the first diagram
+
+- Added a first-diagram type selector (Mermaid chart by default, or Block diagram) and **Create from project** action in the Diagrams empty state. It saves the chosen diagram type and starts a side agent with a project-import brief that inspects the repository, replaces the starter content, keeps the selected kind, and updates the diagram through `hotswap diagram set`.
+- Added `projectImportBrief` and wired the new `createFromProject` callback through the project modal to `start_side`. The import action only appears while the project has no diagrams; the existing blank Mermaid and block starters remain available.
+- Checked: `node --test app/test/*.test.js` (26 files, 0 failures), `npm --prefix app run build`, `git diff --check`, and headless Chromium on an isolated fixture. In the browser flow, choosing Block diagram and pressing **Create from project** saved a `block` diagram, removed the first-diagram action, and sent a block-specific import brief; the agent-start request was intercepted. `cargo test -p hotswap-core -p hotswap-web -- --test-threads=1` passed (178 core tests, 1 ignored; 1 fixture test; 5 web tests).
+- Failed attempt: the initial parallel `cargo test -p hotswap-core -p hotswap-web` hit the existing `ExecutableFileBusy` race in `logo::tests::claude_reads_the_prompt_from_stdin_and_returns_svg`; the serial rerun passed all tests.
+
+### Handoff
+
+- Ready for K2 review. Changes are uncommitted in `app/src/diagrams.js`, `app/src/main.js`, `app/test/diagrams.test.js`, `README.md`, and `plan/PROGRESS.md`. No commit or push was made.
+
+## 2026-12-23 Deploy: commit K1 follow-ups and publish release
+
+- Committed the uncommitted K1 fixes (after `5d9ddd6`) as `0f0bce8` "K1 follow-ups: revision-guarded diagram saves, task reconciliation, owner to-do metadata" — 14 files, +1026/−243. Reviewed the diff against the K1 progress entry; no secrets or machine-specific details. Checks before committing: `node --test app/test/*.test.js` (138 pass), `cargo test -p hotswap-core -p hotswap-web` (178+1 fixture+5 web pass, 1 ignored), `git diff --check` clean.
+- Ran the documented deploy procedure (`CLAUDE.md` → `tools/web/publish.sh --note "K1 diagram tab fixes: …"`). Published release `0.7.5+20261223235211.0f0bce8`; auto-update is on and the server installed it within ~10 s.
+- Verified: `~/.local/share/hotswap-web/current` → the new release, and the live server process (port 8655) now runs `releases/0.7.5+20261223235211.0f0bce8/hotswap-web`. The `/api/_server` endpoint answers "signed out" without a token, so the process/release check is the verification.
+- Rollback if needed: Settings › About › Server can switch back to `0.7.5+20261223224825.5d9ddd6` (kept in releases/).
+
+### Handoff
+
+- Deployed and verified. Note for the owner: K1's card asked for no commit unless requested; this deploy task was authorized by the Deploy button, so the commit and publish were made on that authority. The earlier `5d9ddd6` snapshot is superseded by `0f0bce8`.
+
 ## 2026-12-23 K1 Mermaid chart/system block diagram tab
 
 - Added a **Diagrams** tab to each project window with a project library, lazy-loaded Mermaid rendering, and a visual editor for flowcharts and block diagrams. Clicking a rendered block selects it for title, description, tags, color and automatic-to-do controls. Users can add/delete nodes, add/remove labelled links, Undo graphical edits, filter nodes, zoom or fit width, edit Mermaid source directly, copy source, export SVG, duplicate or delete diagrams, and preview structural changes before saving.

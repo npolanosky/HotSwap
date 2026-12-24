@@ -10,7 +10,7 @@ Hot Swap stores its data on the machine running the desktop app or web server. Y
 - **Kanban per project:** reads `plan/PLAN.md`, `TASKS.md`, `TODO.md` or a similar checklist and shows the items as cards (To do, Queued, Running, Review, Done). Moving a card edits that one checklist line.
 - **Console:** queue work or dock a card in the active slot for a manual start. Concurrent runs appear under **Also running**. Open a live session’s **Terminal** tab to read output and type into tmux. A finished run lands in **Review**, where you can accept it or send it back with a note.
 - **Queued tasks start automatically while a board is open**, using each agent’s configured permissions. Turn on **Settings → Agents → Queue → Auto-route queued tasks** for complexity and quota based model selection. This can send work to cloud providers. Pin an agent and model in the card’s **Description & agent** dialog to require them.
-- **Agents:** Claude Code, Codex, Ollama (driven by Hot Swap's own agent loop, Codex or Claude Code), and SubQ Savant through Codex.
+- **Agents:** Claude Code, Codex, Ollama (driven by Hot Swap's own agent loop, Codex or Claude Code), and SubQ Savant (through Codex or Hot Swap's own agent loop).
 - **Squad (run together):** split several items between agents in separate Git worktrees. See **Squads** below.
 - **Service status:** Claude and Codex show activity and plan usage. Ollama or Ollama Herd shows activity and whether the configured server’s model list is reachable. Open a service bar on desktop or **More** on phone for details.
 
@@ -42,7 +42,7 @@ The app checks for these when it first starts and tells you what's missing.
 
 For local models, open **Settings → Agents → Ollama**. Leave the host blank for local Ollama on port 11434, or enter the full URL of a remote Ollama or Herd server. **Test** checks the address in the field and asks the configured model for a short reply. Select **Hot Swap (built in)** under **Runs with** to use the built-in agent.
 
-For SubQ, install a recent Codex CLI and tmux. Save a key from the [SubQ console](https://console.subq.ai/) in **Settings → Agents → SubQ**. **Test** checks access to SubQ’s model API. Select **SubQ** in a Start, project or card picker to use Savant. To let the queue choose SubQ automatically, add it to a level under **Settings → Agents → Routing**.
+For SubQ, install tmux and, unless you use the built-in agent, a recent Codex CLI. Save a key from the [SubQ console](https://console.subq.ai/) in **Settings → Agents → SubQ**. **Test** checks access to SubQ’s model API. Select **SubQ** in a Start, project or card picker to use Savant. To let the queue choose SubQ automatically, add it to a level under **Settings → Agents → Routing**.
 
 The first-launch tour covers the desktop basics. **Settings → General → Agent skill** installs the skills used to report back, commit, and deploy. Under **Claude Code connections**, you can set up the usage meter and message hook separately. Each of these two integrations adds its own entry to Claude Code’s settings and keeps a backup.
 
@@ -112,7 +112,7 @@ The owner's tasks are consolidated on their own **For you** board, the first tab
 
 ## System diagrams
 
-Each project window has a **Diagrams** tab for Mermaid charts and system block diagrams. Create a Mermaid chart or a block diagram, then use the rendered chart as an editor: click a block to edit its title, description, tags and colour, add or remove nodes and labelled links, filter nodes by text or tag, zoom the view, or edit the Mermaid source directly. The diagram can also be exported as SVG. A diagram colour accents the canvas frame and its library swatch; each node’s colour styles its rendered block and feeds the role legend.
+Each project window has a **Diagrams** tab for Mermaid charts and system block diagrams. When a project has no diagrams, choose Mermaid chart or Block diagram and select **Create from project**: Hot Swap starts an agent that inspects the repository and builds the first diagram as that type. The blank starter buttons remain available. Once created, use the rendered chart as an editor: click a block to edit its title, description, tags and colour, add or remove nodes and labelled links, filter nodes by text or tag, zoom the view, or edit the Mermaid source directly. The diagram can also be exported as SVG. A diagram colour accents the canvas frame and its library swatch; each node’s colour styles its rendered block and feeds the role legend.
 
 Mermaid source stays the source of truth. Hot Swap stores each project's diagrams in its own project data (outside the repository), and structured node metadata is ordinary Mermaid comment syntax:
 
@@ -135,7 +135,7 @@ hotswap diagram set ID --description none --tags none --color none
 hotswap diagram remove ID
 ```
 
-The tab's **Update with agent** button starts an agent beside the current task with instructions to inspect the repository and update the active diagram through those CLI commands. **Copy agent brief** copies the same instructions for an external agent.
+The tab's **Update with agent** button starts an agent beside the current task with instructions to inspect the repository and update the active diagram through those CLI commands. **Copy agent brief** copies the same instructions for an external agent. Agents started by **Create from project** or **Update with agent** appear under **Diagram agents** in the Console with their project, agent/model, live session status, **Open** and **Dismiss** controls. The row follows the agent’s session and leaves automatically after its handoff. Dismiss only hides the row; it does not stop the agent.
 
 ## Project chat
 

@@ -12,6 +12,7 @@ import {
   cleanTags,
   cleanColor,
   agentBrief,
+  projectImportBrief,
   mermaidType,
   matchRenderedNode,
   syncColorClasses,
@@ -107,6 +108,21 @@ test('tags, colours and agent brief are normalised safely', () => {
   const brief = agentBrief({ id: 'd1', title: 'Architecture' });
   assert.match(brief, /hotswap diagram show d1/);
   assert.match(brief, /hotswap diagram set d1 --source/);
+});
+
+test('project import brief builds the first diagram from project contents as the selected type', () => {
+  const mermaid = projectImportBrief({ id: 'd1', title: 'System architecture', kind: 'mermaid' });
+  assert.match(mermaid, /Create the first Hot Swap project diagram/);
+  assert.match(mermaid, /importing this project as a Mermaid chart/);
+  assert.match(mermaid, /kind mermaid/);
+  assert.match(mermaid, /hotswap diagram set d1 --kind mermaid --source/);
+  assert.match(mermaid, /Inspect the repository/);
+
+  const block = projectImportBrief({ id: 'd2', title: 'System block diagram', kind: 'block' });
+  assert.match(block, /as a system block diagram/);
+  assert.match(block, /kind block/);
+  assert.match(block, /subgraph … end/);
+  assert.match(block, /hotswap diagram set d2 --kind block --source/);
 });
 
 test('removing an edge keeps its endpoint nodes and removing a middle node keeps isolated survivors', () => {

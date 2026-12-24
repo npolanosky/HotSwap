@@ -26,7 +26,8 @@ import { MOBILE_QUERY, wantMobile, renderMobileList, decorateKanban, setMobileBa
 import { initPhone, setPhone } from './phone.js';
 import { startWebWatch, serverSettingsHtml, wireServerSettings } from './web.js';
 import { mountAssets } from './assets.js';
-import { mountDiagrams, agentBrief } from './diagrams.js';
+import { mountDiagrams, agentBrief, projectImportBrief } from './diagrams.js';
+import { sideRunRow, sideRunSignature } from './sideruns.js';
 import { logoImage, mountLogo } from './logo.js';
 import { mountCardAttach } from './cardattach.js';
 import { mcpSettingsHtml, wireMcpSettings, mountMcpProject } from './mcp.js';
@@ -945,7 +946,7 @@ function ticketCard(tk) {
 function strayAgents(squad, deploy) {
   const card = state.selected;
   if (!card || !state.sessionsLoaded) return [];
-  const panes = new Set([state.console.active, ...(state.console.also ?? [])].map((r) => r?.run?.pane).filter(Boolean));
+  const panes = new Set([state.console.active, ...(state.console.also ?? []), ...(state.console.side_runs ?? [])].map((r) => r?.run?.pane).filter(Boolean));
   const name = card.name;
   const items = state.detail?.records?.items ?? [];
   const live = state.sessions.filter((s) => s.pane && ['busy', 'idle', 'blocked'].includes(s.status) && workingIn(s) === name &&
@@ -998,6 +999,25 @@ async function launchSkill(card, deploy) {
     renderModal();
   }
   setTimeout(pollSessions, 2500);
+}
+
+/** Start a diagram side task, persist its console row, and refresh the console immediately. */
+async function startDiagramAgent(card, diagram, objective) {
+  const agent = card.settings?.agent || startPick().agent || 'claude';
+  const started = await api.startSide({
+    project_id: card.id,
+    agent,
+    mode: modeFor(agent),
+    objective,
+    console_label: `Diagram · ${diagram.title || 'Untitled diagram'}`,
+  });
+  try {
+    state.console = await api.getConsole();
+    state.sideSig = sideRunSignature(state.console.side_runs, state.sessions);
+    renderConsole();
+  } catch { /* the agent started; the next poll will pick the console row up */ }
+  setTimeout(pollSessions, 1200);
+  return started?.message ?? started;
 }
 
 /** H11: a card marked "Deploy after complete" starts the project's Deploy once it is accepted.
@@ -1549,10 +1569,8 @@ function renderModalNow() {
   if (state.modalTab === 'assets') mountAssets($('#modalAssets'), card, all.map((i) => ({ key: itemKey(i), title: `${i.id} ${i.title}` })), { toast, guard });
   if (state.modalTab === 'diagrams') mountDiagrams($('#modalDiagrams'), card, {
     api, toast, guard,
-    updateWithAgent: (diagram) => {
-      const agent = card.settings?.agent || startPick().agent || 'claude';
-      return api.startSide({ project_id: card.id, agent, mode: modeFor(agent), objective: agentBrief(diagram) });
-    },
+    updateWithAgent: (diagram) => startDiagramAgent(card, diagram, agentBrief(diagram)),
+    createFromProject: (diagram) => startDiagramAgent(card, diagram, projectImportBrief(diagram)),
     onSaved: () => loadDetail(true),
   });
   if (state.focusKey && !state.adding && !state.editing) m.querySelector(`li[data-key="${CSS.escape(state.focusKey)}"]`)?.focus();
@@ -2869,10 +2887,48 @@ function drawAlso() {
   });
 }
 
+/** Side agents shown in the console, separate from the reviewable active/also slots. */
+function drawSideRuns() {
+  const list = state.console.side_runs ?? [];
+  const box = $('#sideRuns');
+  if (!box) return;
+  const rows = list.map((side) => sideRunRow(side, state.sessions));
+  box.hidden = !rows.length;
+  if (!rows.length) { box.innerHTML = ''; return; }
+  box.innerHTML = `<div class="slotlabel">DIAGRAM AGENTS</div><ul class="plain">${rows.map((row, i) => {
+    const live = row.session?.pane;
+    const status = live ? statusWord(row.session) : row.status === 'starting' ? 'starting' : 'not running';
+    const agent = [row.agent, row.model].filter(Boolean).join(' / ');
+    return `<li class="siderun st-${esc(row.status)}" data-side="${i}" tabindex="0" title="${live ? 'Open this diagram agent’s terminal' : 'This diagram agent has no live terminal'}">
+      <div class="siderun-top"><i class="dot"></i><span class="proj">${esc(nameOf(row.side.project_id))}</span><span class="agent">${esc(agent)}</span><span class="status">${esc(status)}</span></div>
+      <div class="siderun-main"><span class="t">${esc(row.label)}</span><button type="button" class="small" data-side-open ${live ? '' : 'disabled'}>Open</button><button type="button" class="small" data-side-dismiss title="Remove this row from the console">×</button></div>
+    </li>`;
+  }).join('')}</ul>`;
+  const open = (row) => {
+    if (row.session?.pane) openSessionPane(row.session.session_id, row.session.pane.id);
+    else toast('This diagram agent has no live terminal');
+  };
+  box.querySelectorAll('li[data-side]').forEach((li) => {
+    const row = rows[+li.dataset.side];
+    li.onclick = (e) => { if (!e.target.closest('button')) open(row); };
+    li.onkeydown = (e) => { if (e.key === 'Enter') open(row); };
+    li.querySelector('[data-side-open]').onclick = () => open(row);
+    li.querySelector('[data-side-dismiss]').onclick = async (e) => {
+      e.stopPropagation();
+      try {
+        await api.dismissSideRun(row.side.project_id, row.side.item_id);
+        state.console = await api.getConsole();
+        renderConsole();
+      } catch (err) { toast(String(err)); }
+    };
+  });
+}
+
 function drawConsole() {
   const { queue, active } = state.console;
   if (active) state.undoAccept = false;
   drawAlso();
+  drawSideRuns();
   const a = $('#active');
   const sel = queueSel();
   a.classList.toggle('filled', !!active || sel.length > 1);
@@ -3977,6 +4033,13 @@ async function pollSessionsOnce() {
   const firstLoad = !state.sessionsLoaded;
   let fresh = false;
   try { state.sessions = await api.sessions(); state.sessionsLoaded = fresh = true; } catch { /* keep state.sessions */ }
+  if (fresh) {
+    const sideSig = sideRunSignature(state.console.side_runs, state.sessions);
+    if (sideSig !== state.sideSig) {
+      state.sideSig = sideSig;
+      if (!uiBusy()) renderConsole();
+    }
+  }
   adoptAgents();
   try { state.hookInstalled = await api.inboxHookInstalled(); } catch { state.hookInstalled = false; }
   const live = new Map();
@@ -4057,6 +4120,7 @@ function idleAll(projectId) {
     && !s.needs && !s.subagents?.running && !s.subagents?.idle && workingIn(s) === name
     && !state.limits?.paused.some(p => p.session_id === s.session_id)
     && !s.messages?.some(m => !m.delivered_at)
+    && !(state.console.side_runs ?? []).some((r) => r?.run?.pane === s.pane.id)
     && ![active, ...also].some((a, i) => a?.run?.pane === s.pane.id && !handed_off.includes(i)));
 }
 
@@ -4259,6 +4323,12 @@ const closingPanes = new Set();
  *  Running. A run that already logged its handoff stays for review. */
 async function releaseClosedRun(pane) {
   const c = await api.getConsole();
+  const side = (c.side_runs ?? []).find((r) => r?.run?.pane === pane);
+  if (side) {
+    try { await api.dismissSideRun(side.project_id, side.item_id); } catch { /* keep the row for manual dismiss */ }
+    state.console = await api.getConsole();
+    renderConsole();
+  }
   const runs = [c.active, ...(c.also ?? [])];
   const i = runs.findIndex((r) => r?.run?.pane === pane);
   if (i < 0 || c.handed_off?.includes(i) || runs[i].squad) return;

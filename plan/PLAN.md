@@ -178,6 +178,7 @@ Done when: the open items below are done or consciously dropped.
 - [x] D137 User to-do items should be consolidated on their own board (as well as showing in the phase they were created in). Should show at the far left before phases. Should have similar columns for tracking progress, but adjusted for user interaction and workflow instead of agents.
 - [x] D138 After board card creation, a double click should open Description & Agent window instead of rename. Rename still available in right click menu. Add editable title field at top of Description and Agent menu in order to make it renamable there too.
 - [x] D139 When deploying, add color highlight with breathe animation to Deploy/Deploying button
+- [ ] D140 Improve MCP server configuration menu - Allow adding MCPs globally and include a GUI configuration screen from the existing settings menu. Support as many different types as possible and include connection test functionality. Should be able to write configs in correct format for any provider.
   Ollama already runs without Codex (built-in loop is the default). SubQ now can too: `hotswap agent --provider subq`, Settings › Agents › SubQ › Runs with. Untested against the live API.
   "Needs you" list at the top of the console (app/src/needs.js): blocked sessions (permission first), unanswered asks, and the open project's cards in review; click goes to the pane, answer box or review. Mobile badge counts it.
 
@@ -261,9 +262,13 @@ Done when:
 - [x] J9 Additional Ollama Permissions issue
 - [x] J10 Issue not resolved
 - [x] J11 Auto-tidy when changing timeframes on project view.
+- [x] J12 Error when running subQ with native runner
+- [ ] J13 subq agents show idle when they are still working, or don't clean up old sessions
 
 ## Mermaid chart/system block diagram tab
 
 Done when:
 
 - [x] K1 Add Mermaid chart/system block diagram tab
+- [x] K2 Add "create from project" button when creating the first mermaid/block diagram in a project to effectively import the project and build it as selected type
+- [x] K3 show agents working on diagrams in queue/console

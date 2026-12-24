@@ -129,6 +129,7 @@ fn main() {
             move_item,
             remove_item,
             start_side,
+            dismiss_side_run,
             start_supervisor,
             supervisor_status,
             supervisor_workspace,

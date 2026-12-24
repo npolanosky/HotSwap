@@ -771,6 +771,27 @@ body.mobile #settings { width: 100vw; max-width: 100vw; }
 #also .alsorun .p { max-width: 35%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #also .alsorun .small { white-space: nowrap; }
 #also .alsorun .dot { flex: none; }
+/* K3: diagram agents are side runs, visible in the console without entering the review queue. */
+#sideRuns { margin: 6px 0 8px; padding: 7px 8px; border: 1px solid var(--line); border-radius: 7px; background: color-mix(in srgb, var(--panel2) 62%, transparent); }
+#sideRuns .slotlabel { margin-bottom: 5px; color: var(--dim); font-size: 11px; letter-spacing: .12em; }
+#sideRuns ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 5px; }
+#sideRuns .siderun { padding: 6px 7px; border: 1px solid var(--line); border-left: 3px solid var(--dim); border-radius: 6px; background: var(--panel2); cursor: pointer; }
+#sideRuns .siderun:hover { border-color: var(--accent); }
+#sideRuns .siderun.st-busy { border-left-color: var(--accent); }
+#sideRuns .siderun.st-idle { border-left-color: var(--ok); }
+#sideRuns .siderun.st-blocked { border-left-color: var(--warn); }
+#sideRuns .siderun-top { display: flex; align-items: center; gap: 5px; color: var(--dim); font-size: 11px; }
+#sideRuns .siderun-top .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); flex: none; }
+#sideRuns .siderun.st-busy .dot { background: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
+#sideRuns .siderun.st-idle .dot { background: var(--ok); }
+#sideRuns .siderun.st-blocked .dot { background: var(--warn); animation: blink 1s steps(2, start) infinite; }
+#sideRuns .siderun-top .proj { max-width: 38%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
+#sideRuns .siderun-top .agent { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sideRuns .siderun-top .status { color: var(--ink); white-space: nowrap; }
+#sideRuns .siderun-main { display: flex; align-items: center; gap: 5px; margin-top: 4px; }
+#sideRuns .siderun-main .t { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+#sideRuns .siderun-main button { flex: none; padding: 0 5px; font-size: 11px; }
+@media (prefers-reduced-motion: reduce) { #sideRuns .siderun-top .dot { animation: none !important; } }
 
 /* Pace dot beside a meter (D32): green = lasts until the reset, red = runs out first */
 .meter .pace { width: 10px; height: 10px; border-radius: 50%; box-shadow: inset 0 1px 0 #fff5, 0 0 0 1px #0006; }

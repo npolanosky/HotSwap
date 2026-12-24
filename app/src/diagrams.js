@@ -566,6 +566,7 @@ function stateFor(projectId) {
       dirty: false,
       loading: false,
       saving: false,
+      starting: false,
       error: '',
       savedNote: '',
       renderError: '',
@@ -801,7 +802,16 @@ function draw(root, s, ctx) {
     root.innerHTML = `<div class="diag-empty">
       <h3>System diagrams</h3>
       <p class="dim">Map a system as a Mermaid chart or block diagram, edit it visually, and turn changes into to-dos for yourself or an agent.</p>
-      <div class="row"><button type="button" class="primary" data-diag-create="mermaid">＋ New Mermaid chart</button><button type="button" data-diag-create="block">＋ New block diagram</button></div>
+      <div class="row">
+        <span class="dim small">Build from this project as</span>
+        <select class="small" data-diag-project-kind aria-label="Type of diagram to create from this project" ${s.starting ? 'disabled' : ''}>
+          <option value="mermaid">Mermaid chart</option>
+          <option value="block">Block diagram</option>
+        </select>
+        <button type="button" class="primary" data-diag-create-from-project ${s.starting ? 'disabled' : ''}>${s.starting ? 'Starting project import…' : 'Create from project'}</button>
+      </div>
+      <p class="dim small">Create from project starts an agent that inspects the repository and builds the first diagram in the selected type.</p>
+      <div class="row"><button type="button" data-diag-create="mermaid" ${s.starting ? 'disabled' : ''}>＋ New Mermaid chart</button><button type="button" data-diag-create="block" ${s.starting ? 'disabled' : ''}>＋ New block diagram</button></div>
       <p class="dim small">Mermaid source is stored in Hot Swap's project data, outside the repository. Agents can read and update it with <code>hotswap diagram list</code>, <code>hotswap diagram show ID</code> and <code>hotswap diagram set ID --source FILE</code>.</p>
       ${s.error ? `<div class="banner">${esc(s.error)}</div>` : ''}
     </div>`;
@@ -1015,6 +1025,7 @@ async function persist(root, s, ctx, { quiet = false } = {}) {
 }
 
 async function createDiagram(root, s, ctx, kind) {
+  if (s.starting) return;
   if (s.dirty && !window.confirm('Discard unsaved changes and create a new diagram?')) return;
   const title = uniqueTitle(s.library ?? [], kind === 'block' ? 'System block diagram' : 'System architecture');
   try {
@@ -1024,6 +1035,49 @@ async function createDiagram(root, s, ctx, kind) {
     ctx.toast(`Created ${title}`);
     draw(root, s, ctx);
   } catch (e) { s.error = String(e); ctx.toast(s.error); draw(root, s, ctx); }
+}
+
+async function createDiagramFromProject(root, s, ctx, kind) {
+  if (s.starting) return;
+  if (s.dirty && !window.confirm('Discard unsaved changes and create a new diagram?')) return;
+  if (typeof ctx.createFromProject !== 'function') {
+    const message = 'Project import is not available in this view';
+    s.error = message;
+    ctx.toast(message);
+    draw(root, s, ctx);
+    return;
+  }
+  const selectedKind = kind === 'block' ? 'block' : 'mermaid';
+  const title = uniqueTitle(s.library ?? [], selectedKind === 'block' ? 'System block diagram' : 'System architecture');
+  s.starting = true;
+  s.error = '';
+  draw(root, s, ctx);
+  let diagram;
+  try {
+    const reply = await ctx.api.saveDiagram(s.projectId, { id: '', title, kind: selectedKind, source: starter(selectedKind), description: '', tags: [], color: null, auto_todo: true });
+    diagram = reply?.diagram;
+    if (!diagram) throw new Error('Hot Swap did not return the new diagram');
+    s.library = [...(s.library ?? []), diagram];
+    selectDiagram(s, diagram.id);
+  } catch (e) {
+    s.error = String(e);
+    ctx.toast(s.error);
+    s.starting = false;
+    draw(root, s, ctx);
+    return;
+  }
+  draw(root, s, ctx);
+  try {
+    const started = await ctx.createFromProject(diagram);
+    const message = typeof started === 'string' ? started : started?.message;
+    ctx.toast(message || `Started building “${title}” from this project`);
+  } catch (e) {
+    s.error = `Diagram created, but the project import could not start: ${String(e)}`;
+    ctx.toast(s.error);
+    draw(root, s, ctx);
+  } finally {
+    s.starting = false;
+  }
 }
 
 async function deleteDiagram(root, s, ctx) {
@@ -1043,6 +1097,12 @@ export function agentBrief(d) {
   return `Update Hot Swap diagram “${d.title}” (id ${d.id}) from this project's current structure.\n\n1. Read the current source with: hotswap diagram show ${d.id}\n2. Inspect the repository structure, inputs/outputs, components and data flows.\n3. Preserve intentional existing detail. Add/rename/reconnect nodes, subgraphs and flows where the code now differs.\n4. Add metadata comments for important nodes, for example:\n   %% hotswap-node api {"description":"Request entry point","tags":["backend","public"],"color":"#4f8cff"}\n5. Write the complete Mermaid source to /tmp/hotswap-diagram-${d.id}.mmd, then run:\n   hotswap diagram set ${d.id} --source /tmp/hotswap-diagram-${d.id}.mmd\n6. Do not modify project files. Saving the diagram automatically creates or refreshes owner to-dos for added or changed nodes and links (set "todo":false or tag a reference node to opt out).`;
 }
 
+export function projectImportBrief(d) {
+  const kind = d.kind === 'block' ? 'block' : 'mermaid';
+  const kindLabel = kind === 'block' ? 'system block diagram' : 'Mermaid chart';
+  return `Create the first Hot Swap project diagram “${d.title}” (id ${d.id}) by importing this project as a ${kindLabel}.\n\n1. Inspect the repository structure, entry points, inputs/outputs, components, services and data flows. Build the diagram from what is actually in the project; replace the starter example rather than preserving it.\n2. Keep this diagram as ${kindLabel} (kind ${kind}) and use Mermaid flowchart syntax${kind === 'block' ? ', grouping related system blocks with subgraph … end where helpful' : ''}.\n3. Add metadata comments for important nodes, for example:\n   %% hotswap-node api {"description":"Request entry point","tags":["backend","public"],"color":"#4f8cff"}\n4. Write the complete Mermaid source to /tmp/hotswap-diagram-${d.id}.mmd, then run:\n   hotswap diagram set ${d.id} --kind ${kind} --source /tmp/hotswap-diagram-${d.id}.mmd\n5. Do not modify project files or commit anything. Saving the diagram automatically creates or refreshes owner to-dos for added or changed nodes and links (set "todo":false or tag a reference node to opt out).`;
+}
+
 function exportSvg(root, ctx) {
   const svg = root.querySelector('#diagCanvas svg');
   if (!svg) { ctx.toast('Nothing rendered yet'); return; }
@@ -1059,7 +1119,7 @@ function exportSvg(root, ctx) {
   ctx.toast('SVG exported');
 }
 
-/** Mount the Diagrams tab. `ctx` = { api, toast, guard, updateWithAgent, onSaved }. */
+/** Mount the Diagrams tab. `ctx` = { api, toast, guard, updateWithAgent, createFromProject, onSaved }. */
 export function mountDiagrams(root, project, ctx) {
   if (!root) return;
   const s = stateFor(project.id);
@@ -1072,6 +1132,10 @@ export function mountDiagrams(root, project, ctx) {
       if (s.dirty && !window.confirm('Discard unsaved changes in the current diagram?')) return;
       selectDiagram(s, t.dataset.diagOpen);
       draw(root, s, ctx);
+      return;
+    }
+    if (t.hasAttribute('data-diag-create-from-project')) {
+      await createDiagramFromProject(root, s, ctx, root.querySelector('[data-diag-project-kind]')?.value);
       return;
     }
     if (t.dataset.diagCreate) { await createDiagram(root, s, ctx, t.dataset.diagCreate); return; }

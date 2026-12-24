@@ -1042,11 +1042,14 @@ export class Board {
   // ---------- filter / selection ----------
 
   setFilter({ query = this.query, showHidden = this.showHidden, within = this.within } = {}) {
+    const retidy = within !== this.within && !this.sandbox && this.carts.size > 0;
     this.query = query.trim().toLowerCase();
     this.showHidden = showHidden;
     this.within = within;
     this.zones.showHidden = showHidden;
     this.applyFilter();
+    // Pack before the next render so newly visible carts never stretch their floor areas.
+    if (retidy) this.tidy({ animate: false });
   }
 
   /** Active recently enough (D27)? Projects with no sign of work at all count as old. */

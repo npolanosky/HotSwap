@@ -36,6 +36,7 @@ pub mod squad;
 pub mod sessions;
 pub mod start;
 pub mod subq;
+pub mod subq_chat;
 pub mod supervisor;
 pub mod unstick;
 pub mod usage;
